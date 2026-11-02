@@ -36,6 +36,7 @@
 // - 更新の間隔が短いので、fetchStatus から呼ばれる処理を重くすると画面全体が遅くなります。
 // =========================================================================
 
+// ページの部品がそろってから画面の処理を始める。部品の取得や、ボタンの処理の登録は、ほとんどがこの中にある
 document.addEventListener('DOMContentLoaded', () => {
     // Discovery Scan Logic
     const scanStartIp = document.getElementById('scan-start-ip');
@@ -50,6 +51,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let scannedHosts = {};   // スキャンで分かった機器の情報 (IP アドレスがキー)
 
     if (scanStartBtn) {
+        // 「スキャン開始」: 入力された範囲を /api/scan で調べ、応答した機器を一覧に出す
         scanStartBtn.addEventListener('click', async () => {
             const start = scanStartIp.value.trim();
             const end = scanEndIp.value.trim();
@@ -124,6 +126,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (scanAddSelectedBtn) {
+        // 検索結果で選んだ機器を /api/devices/bulk でまとめて登録する。グループは Scanned、コミュニティ名は public で始める
         scanAddSelectedBtn.addEventListener('click', async () => {
             const selectedIps = Array.from(scanResultsList.querySelectorAll('input:checked')).map(cb => cb.value);
             if (selectedIps.length === 0) return;
@@ -361,6 +364,7 @@ return 'http://' + u;
 
     // Group select change handler
     if (devGroupSelect) {
+        // グループの選択: 実際に保存するのは devGroupInput の値。「新規」を選んだときだけ入力欄を出す
         devGroupSelect.addEventListener('change', () => {
             const v = devGroupSelect.value;
             if (v === '__new__') {
@@ -374,6 +378,7 @@ return 'http://' + u;
     }
     // Keep hidden input in sync as user types a new group name
     if (devGroupNew) {
+        // 新しいグループ名の入力を、保存用の devGroupInput にそのまま写す
         devGroupNew.addEventListener('input', () => {
             if (devGroupInput && devGroupSelect && devGroupSelect.value === '__new__') {
                 devGroupInput.value = devGroupNew.value.trim();
@@ -418,6 +423,7 @@ return 'http://' + u;
                 </div>
                 <button type="button" class="btn secondary-btn small danger-text" data-idx="${idx}" style="padding:2px 6px; font-size:0.75rem;" title="コマンドを削除">🗑</button>
             `;
+            // 登録コマンドを 1 件消して表示を作り直す。サーバーへ送るのは、機器を保存したとき
             item.querySelector('button').addEventListener('click', (e) => {
                 e.preventDefault();
                 currentFormRemoteCommands.splice(idx, 1);
@@ -452,6 +458,7 @@ return 'http://' + u;
     }
 
     if (devRemoteEnabled) {
+        // リモート管理を有効にしたときだけ、詳しい設定の欄を出す
         devRemoteEnabled.addEventListener('change', () => {
             if (devRemoteCollapsible) {
                 devRemoteCollapsible.classList.toggle('hidden', !devRemoteEnabled.checked);
@@ -466,6 +473,7 @@ return 'http://' + u;
     }
 
     if (btnAddRemoteCmd) {
+        // 登録コマンドをフォームの一覧に足す。id は一覧の中で区別するために、時刻と乱数で作る。サーバーへ送るのは機器を保存したとき
         btnAddRemoteCmd.addEventListener('click', () => {
             const name = devCmdNameInput ? devCmdNameInput.value.trim() : '';
             const cmdStr = devCmdStringInput ? devCmdStringInput.value.trim() : '';
@@ -806,6 +814,7 @@ return 'http://' + u;
             muteUntilTimestamp = Date.now() + 10 * 60 * 1000; // 10分
             updateMuteButtonUI();
             if (muteTimerInterval) clearInterval(muteTimerInterval);
+            // 消音中は 1 秒ごとにボタンの表示を更新し、消音時間が終わったら知らせる
             muteTimerInterval = setInterval(() => {
                 if (!isAlertMuted()) {
                     updateMuteButtonUI();
@@ -865,6 +874,7 @@ return 'http://' + u;
     // Sound Test Button
     const btnTestSound = document.getElementById('btn-test-sound');
     if (btnTestSound) {
+        // 試聴: 画面の音量で警告音を鳴らす。設定の保存はしないが、このページが持つ systemConfig の音量と ON/OFF は書き換わる
         btnTestSound.addEventListener('click', () => {
             const vol = parseFloat(document.getElementById('modal-sound-volume').value) || 0.5;
             systemConfig.soundVolume = vol;
@@ -876,6 +886,7 @@ return 'http://' + u;
     const modalSoundVol = document.getElementById('modal-sound-volume');
     const modalSoundVolLabel = document.getElementById('modal-sound-vol-label');
     if (modalSoundVol && modalSoundVolLabel) {
+        // 音量のつまみに合わせて「○%」の表示を更新する
         modalSoundVol.addEventListener('input', () => {
             modalSoundVolLabel.textContent = `${Math.round(modalSoundVol.value * 100)}%`;
         });
@@ -955,6 +966,7 @@ return 'http://' + u;
     const shutdownCompleteOverlay = document.getElementById('shutdown-complete-overlay');
 
     if (btnShutdownSession && shutdownModal) {
+        // 「監視終了」: すぐには止めず、確認の画面を出す
         btnShutdownSession.addEventListener('click', () => {
             shutdownModal.style.display = 'flex';
         });
@@ -969,6 +981,7 @@ return 'http://' + u;
     if (cancelShutdownBtn) cancelShutdownBtn.addEventListener('click', closeShutdownConfirmModal);
 
     if (confirmShutdownBtn) {
+        // 終了の確認で「はい」: レポートを別のタブで開く → 終了の画面を出す → サーバーへ終了を頼む
         confirmShutdownBtn.addEventListener('click', async () => {
             closeShutdownConfirmModal();
             // 1. 最新の点検報告書を新規タブで開く
@@ -1252,6 +1265,7 @@ return 'http://' + u;
     // Modal Poll Interval change handler
     const modalPollIntervalSel = document.getElementById('modal-config-poll-interval');
     if (modalPollIntervalSel) {
+        // 監視の間隔が 0.1 秒以下のときだけ、高頻度で監視する機器の選択欄を出す
         modalPollIntervalSel.addEventListener('change', () => {
             const isUltra = parseInt(modalPollIntervalSel.value) <= 100;
             const container = document.getElementById('modal-highfreq-target-container');
@@ -1261,6 +1275,7 @@ return 'http://' + u;
 
     // Modal Config Tabs switching
     document.querySelectorAll('.config-tab-btn').forEach(btn => {
+        // 設定画面のタブの切り替え。控えの一覧と前提の診断は通信が要るので、そのタブを開いたときに読み込む
         btn.addEventListener('click', () => {
             document.querySelectorAll('.config-tab-btn').forEach(b => b.classList.remove('active'));
             document.querySelectorAll('.config-tab-content').forEach(c => c.classList.remove('active'));
@@ -1314,6 +1329,7 @@ return 'http://' + u;
             listEl.innerHTML = html;
 
             listEl.querySelectorAll('.btn-rollback-snapshot').forEach(btn => {
+                // 控えへのロールバック: 確認のあと /api/snapshots/restore で復元する
                 btn.addEventListener('click', async (e) => {
                     const fName = e.currentTarget.getAttribute('data-file');
                     if (!fName) return;
@@ -1353,6 +1369,7 @@ return 'http://' + u;
 
     const btnRefreshSnapshots = document.getElementById('btn-refresh-snapshots');
     if (btnRefreshSnapshots) {
+        // 控えの一覧を読み直す。通知は読み込みの完了を待たずに出る
         btnRefreshSnapshots.addEventListener('click', () => {
             loadSnapshotsList();
             showToast('info', 'スナップショット更新', '最新のスナップショット履歴を取得しました。', 2000);
@@ -1532,6 +1549,7 @@ return 'http://' + u;
 
     const btnRefreshPrereq = document.getElementById('btn-refresh-prereq');
     if (btnRefreshPrereq) {
+        // 前提の診断をやり直す。通知は診断の完了を待たずに出る
         btnRefreshPrereq.addEventListener('click', () => {
             fetchPrerequisites();
             showToast('info', '再診断実行', '最新のモジュール・前提環境状態を取得しました。', 2000);
@@ -1550,6 +1568,7 @@ return 'http://' + u;
 
     // Save System Config
     if (saveSystemConfigBtn) {
+        // 設定画面の「保存」: 入力欄の値を集めて /api/config へ送る。高頻度の対象は、間隔が 0.1 秒以下のときだけ送る
         saveSystemConfigBtn.addEventListener('click', async () => {
             const newInterval = parseInt(document.getElementById('modal-config-poll-interval').value) || 1000;
             const isUltra = newInterval <= 100;
@@ -1624,6 +1643,7 @@ return 'http://' + u;
     // Modal Email Test Button
     const modalBtnTestEmail = document.getElementById('modal-btn-test-email');
     if (modalBtnTestEmail) {
+        // テストメール: 保存前でも試せるように、入力欄の今の値を /api/email/test へ送る
         modalBtnTestEmail.addEventListener('click', async () => {
             modalBtnTestEmail.disabled = true;
             modalBtnTestEmail.textContent = '送信中...';
@@ -1660,6 +1680,7 @@ return 'http://' + u;
     // Webhook Test Button
     const btnTestWebhook = document.getElementById('btn-test-webhook');
     if (btnTestWebhook) {
+        // Webhook のテスト: 入力欄の URL へ /api/webhook/test でテスト通知を送る
         btnTestWebhook.addEventListener('click', async () => {
             const url = (document.getElementById('modal-webhook-url').value || '').trim();
             if (!url) {
@@ -1692,6 +1713,7 @@ return 'http://' + u;
     // ── Backup Export / Import Handlers ──────────────────────────────────────
     const btnExportBackup = document.getElementById('btn-export-backup');
     if (btnExportBackup) {
+        // バックアップの書き出し: この URL へ移動すると、サーバーがファイルとして返すのでダウンロードになる
         btnExportBackup.addEventListener('click', () => {
             window.location.href = '/api/config/export';
             showToast('info', '📥 バックアップダウンロード', 'バックアップ JSON ファイルの保存を開始しました。', 3000);
@@ -1701,6 +1723,7 @@ return 'http://' + u;
     const btnImportBackup = document.getElementById('btn-import-backup');
     const backupFileInput = document.getElementById('backup-file-input');
     if (btnImportBackup && backupFileInput) {
+        // バックアップからの復元: 選んだファイルをブラウザで読み、JSON として正しければ /api/config/import へ送る
         btnImportBackup.addEventListener('click', async () => {
             const file = backupFileInput.files[0];
             if (!file) {
@@ -1708,6 +1731,7 @@ return 'http://' + u;
                 return;
             }
             const reader = new FileReader();
+            // ファイルを読み終わったときの処理。JSON として読めなければ、送らずにエラーを表示する
             reader.onload = async (e) => {
                 try {
                     const jsonPayload = JSON.parse(e.target.result);
@@ -1779,10 +1803,12 @@ return 'http://' + u;
     if (closeGuideModalBtn) closeGuideModalBtn.addEventListener('click', closeGuideModal);
     if (closeGuideModalFooterBtn) closeGuideModalFooterBtn.addEventListener('click', closeGuideModal);
     if (guideModal) {
+        // 画面の外側 (暗い部分) を押したら閉じる。中身を押したときは閉じない
         guideModal.addEventListener('click', (e) => {
             if (e.target === guideModal) closeGuideModal();
         });
         guideModal.querySelectorAll('[data-guide-tab]').forEach(btn => {
+            // 使い方の画面のタブの切り替え
             btn.addEventListener('click', () => {
                 switchGuideTab(btn.dataset.guideTab);
             });
@@ -1796,6 +1822,7 @@ return 'http://' + u;
     const logRetentionInp = document.getElementById('modal-config-log-retention');
     if (retentionPresets.length > 0 && logRetentionInp) {
         retentionPresets.forEach(btn => {
+            // 保存日数の「30 日」などのボタン: 入力欄に日数を入れて、押したボタンを強調する。保存は「保存」ボタンで行う
             btn.addEventListener('click', () => {
                 const days = btn.dataset.days;
                 logRetentionInp.value = days;
@@ -1804,6 +1831,7 @@ return 'http://' + u;
             });
         });
 
+        // 日数を手で入力したときは、同じ日数のボタンだけを強調する
         logRetentionInp.addEventListener('input', () => {
             const currentVal = logRetentionInp.value;
             retentionPresets.forEach(b => {
@@ -1815,6 +1843,7 @@ return 'http://' + u;
     const btnManualCleanup = document.getElementById('btn-manual-cleanup-reports');
     const manualCleanupStatus = document.getElementById('manual-cleanup-status');
     if (btnManualCleanup) {
+        // 古いレポートの手動削除: 確認のあと /api/system/cleanup-reports を呼ぶ。動作中のセッションはサーバーが残す
         btnManualCleanup.addEventListener('click', async () => {
             const days = parseInt(logRetentionInp ? logRetentionInp.value : 30) || 30;
             const confirmMsg = days > 0
@@ -1855,6 +1884,7 @@ return 'http://' + u;
 
     // Logging Toggle Button in Sidebar
     if (loggingToggleBtn) {
+        // CSV 記録の ON/OFF: 先に表示を変えてから保存する。保存に失敗したら理由を表示する
         loggingToggleBtn.addEventListener('click', async () => {
             const newLogging = !isLoggingEnabled;
             updateLoggingToggleUI(newLogging);
@@ -1980,13 +2010,16 @@ return 'http://' + u;
     }
 
     if (configPingSizeInput) {
+        // 入力欄を選んでいる間だけ、Ping のサイズの説明を出す
         configPingSizeInput.addEventListener('focus', () => {
             if (configPingSizeHint) configPingSizeHint.style.display = 'block';
         });
+        // 入力欄から離れたら説明を消して保存する
         configPingSizeInput.addEventListener('blur', () => {
             if (configPingSizeHint) configPingSizeHint.style.display = 'none';
             saveConfig();
         });
+        // Enter でも「入力欄から離れた」ことにして、上の保存の処理を動かす
         configPingSizeInput.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
                 e.preventDefault();
@@ -1996,6 +2029,7 @@ return 'http://' + u;
     }
 
     if (configPollIntervalInput) {
+        // 監視の間隔を変えたらすぐ保存する。0.1 秒以下は負荷が高いので、対象の機器を選ぶよう知らせる
         configPollIntervalInput.addEventListener('change', () => {
             updateHighFreqUI();
             if (parseInt(configPollIntervalInput.value) <= 100) {
@@ -2006,15 +2040,18 @@ return 'http://' + u;
     }
     // Update high-freq targets immediately when either dropdown changes
     if (highFreqTargetSelect1) {
+        // 高頻度で監視する機器を変えたらすぐ保存する
         highFreqTargetSelect1.addEventListener('change', () => { saveConfig(); });
     }
     if (highFreqTargetSelect2) {
+        // 同上 (2 台目)
         highFreqTargetSelect2.addEventListener('change', () => { saveConfig(); });
     }
 
     // ── Outage threshold inputs: confirm on Enter/Tab/blur ──────────────────
     [configOutageThresh1, configOutageThresh2].forEach((el, idx) => {
         if (!el) return;
+        // 断のしきい値: 入力欄から離れたら、範囲内の値に直して保存する (サーバー側の範囲と同じ。1 つ目は 100〜60000、2 つ目は 100〜600000 ms)
         el.addEventListener('blur', () => {
             const min = idx === 0 ? 100 : 100;
             const max = idx === 0 ? 60000 : 600000;
@@ -2025,6 +2062,7 @@ return 'http://' + u;
             el.value = v;
             saveConfig();
         });
+        // Enter や Tab でも「入力欄から離れた」ことにして、上の保存の処理を動かす
         el.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' || e.key === 'Tab') {
                 e.preventDefault();
@@ -2353,6 +2391,7 @@ return 'http://' + u;
 
     // Toggle click handler
     if (themeToggleBtn) {
+        // 昼と夜の表示を切り替える
         themeToggleBtn.addEventListener('click', () => {
             const currentTheme = document.documentElement.getAttribute('data-theme') || 'night';
             const newTheme = currentTheme === 'day' ? 'night' : 'day';
@@ -2624,6 +2663,7 @@ return 'http://' + u;
             }
         }
 
+        // 表示の大きさが変わったあと、少し待ってから構成図を描き直して全体が入るようにする
         setTimeout(() => {
             if (networkInstance) {
                 networkInstance.redraw();
@@ -2662,6 +2702,7 @@ return 'http://' + u;
         }
     }
 
+    // 構成図の全画面表示は Esc でも終われるようにする
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape' && isTheaterMode) {
             toggleTheaterMode();
@@ -2755,8 +2796,10 @@ return 'http://' + u;
         }
     }
     let resizeDebounceTimer = null;
+    // 窓の大きさを変えている間は何度も呼ばれるので、タイマーを置き直して、動きが止まってから 1 回だけ下の処理を行う
     window.addEventListener('resize', () => {
         clearTimeout(resizeDebounceTimer);
+        // 構成図とグラフを新しい大きさに合わせる
         resizeDebounceTimer = setTimeout(() => {
             if (typeof topologyNetwork !== 'undefined' && topologyNetwork) {
                 topologyNetwork.fit();
@@ -2839,6 +2882,7 @@ return 'http://' + u;
             card.classList.toggle('selected');
         });
 
+        // ドラッグの開始: 機器の札か、グループの見出しか、どちらを動かすのかを覚える。選んでいない札なら、その札だけを選び直す
         deviceListEl.addEventListener('dragstart', (e) => {
             const card = e.target.closest('.device-card');
             if (card) {
@@ -2851,6 +2895,7 @@ return 'http://' + u;
                 draggedItem = card;
                 draggedItemsArray = Array.from(document.querySelectorAll('.device-card.selected'));
                 e.dataTransfer.effectAllowed = 'move';
+                // 少し遅らせて薄くする。すぐ変えると、ドラッグ中に表示される画像まで薄くなるため
                 setTimeout(() => { 
                     draggedItemsArray.forEach(c => c.style.opacity = '0.5');
                 }, 0);
@@ -2861,10 +2906,12 @@ return 'http://' + u;
             if (header) {
                 draggedGroupHeader = header;
                 e.dataTransfer.effectAllowed = 'move';
+                // 少し遅らせて薄くする (理由は機器の札の場合と同じ)
                 setTimeout(() => { header.closest('.group-section').style.opacity = '0.5'; }, 0);
             }
         });
 
+        // ドラッグの終了: 見た目を戻して、新しい並び順を保存する
         deviceListEl.addEventListener('dragend', (e) => {
             if (draggedGroupHeader) {
                 draggedGroupHeader.closest('.group-section').style.opacity = '1';
@@ -2891,6 +2938,7 @@ return 'http://' + u;
             saveReorderedDevices();
         });
 
+        // ドラッグの途中: マウスの位置から入れる場所を決めて、表示の上で移動させる。e.preventDefault() が無いと、ここに落とせない
         deviceListEl.addEventListener('dragover', (e) => {
             e.preventDefault();
             
@@ -2982,11 +3030,15 @@ return 'http://' + u;
     const devCheckTypeGlobal = document.getElementById('dev-check-type');
     const devPortGroupGlobal = document.getElementById('dev-tcp-port-group');
     if (devCheckTypeGlobal && devPortGroupGlobal) {
+        // 監視の方式が TCP のときだけ、ポート番号の欄を出す
         devCheckTypeGlobal.addEventListener('change', () => {
             devPortGroupGlobal.classList.toggle('hidden', devCheckTypeGlobal.value !== 'tcp');
         });
     }
 
+    // 機器のフォームの保存。編集中の機器があれば /api/device/edit、新しい機器なら /api/devices/bulk へ送る
+    // IP の欄は「192.168.1.1, コアルーター」のように名前も一緒に書ける
+    // 変更するときの注意: 項目を増やしたら、編集と新規の 2 か所の送信内容 (payload と payloads) を両方直すこと
     deviceForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         
@@ -3204,6 +3256,7 @@ return 'http://' + u;
                     </div>
                 `;
                 
+                // 一覧の「編集」: フォームにこの機器の内容を入れて、どの行を編集中かを色で示す
                 li.querySelector('.edit-dev-btn').addEventListener('click', (e) => {
                     e.preventDefault();
                     openDeviceModal(d);
@@ -3211,6 +3264,7 @@ return 'http://' + u;
                     li.style.background = 'rgba(59, 130, 246, 0.15)';
                 });
                 
+                // 一覧の「監視の ON/OFF」: 切り替えたあと、機器一覧を読み直す
                 li.querySelector('.toggle-dev-btn').addEventListener('click', async (e) => {
                     e.preventDefault();
                     try {
@@ -3231,6 +3285,7 @@ return 'http://' + u;
                 li.setAttribute('draggable', 'true');
                 li.setAttribute('data-ip', d.ip);
                 
+                // 一覧の「削除」: 確認のあと削除して、機器一覧を読み直す
                 li.querySelector('.delete-dev-btn').addEventListener('click', async (e) => {
                     e.preventDefault();
                     if (confirm(`${d.ip} を削除してもよろしいですか？`)) {
@@ -3254,16 +3309,20 @@ return 'http://' + u;
         // Add Drag & Drop listeners for manage list (only for .manage-item, not headers)
         let draggedManageItem = null;
         manageDeviceList.querySelectorAll('li.manage-item').forEach(li => {
+            // 管理画面の一覧の並べ替え: 動かす行を覚える
             li.addEventListener('dragstart', (e) => {
                 draggedManageItem = li;
                 e.dataTransfer.effectAllowed = 'move';
+                // 少し遅らせて薄くする。すぐ変えると、ドラッグ中に表示される画像まで薄くなるため
                 setTimeout(() => { li.style.opacity = '0.5'; }, 0);
             });
+            // 落としたら見た目を戻して、新しい順番を保存する
             li.addEventListener('dragend', (e) => {
                 draggedManageItem = null;
                 li.style.opacity = '1';
                 saveManageReorderedDevices();
             });
+            // マウスが相手の行の下半分にあれば後ろへ、上半分なら前へ入れる
             li.addEventListener('dragover', (e) => {
                 e.preventDefault();
                 const targetLi = e.target.closest('li.manage-item');
@@ -3370,6 +3429,7 @@ return 'http://' + u;
         const dismissBtn = document.getElementById('btn-dismiss-conflict');
         if (dismissBtn && !dismissBtn._hasListener) {
             dismissBtn._hasListener = true;
+            // IP の重複の知らせを閉じる。今の機器を確認済みとして覚え、同じ重複では再び出さない
             dismissBtn.addEventListener('click', () => {
                 activeConflicts.forEach(c => dismissedConflicts.add(c.ip));
                 banner.style.display = 'none';
@@ -3389,6 +3449,7 @@ return 'http://' + u;
         }
         statusAbortController = new AbortController();
         const currentController = statusAbortController;
+        // 応答が 4 秒無ければ、この問い合わせを打ち切る。待ち続けて次の更新が止まらないようにするため
         const timeoutId = setTimeout(() => {
             try { currentController.abort(); } catch (e) {}
         }, 4000);
@@ -3449,6 +3510,7 @@ return 'http://' + u;
 
     const bannerReconnectBtn = document.getElementById('btn-banner-reconnect');
     if (bannerReconnectBtn) {
+        // 「再接続」: 待っている問い合わせをやめて、すぐ状態を取り直す
         bannerReconnectBtn.addEventListener('click', () => {
             if (statusAbortController) {
                 try { statusAbortController.abort(); } catch (e) {}
@@ -3495,6 +3557,7 @@ return 'http://' + u;
                 const btn = document.createElement('button');
                 btn.className = `btn secondary-btn dashboard-tab-btn ${activeTab === tab ? 'active' : ''}`;
                 btn.textContent = tab === 'all' ? 'すべてのグループ' : tab;
+                // 選んだタブを覚えて (次に開いたときも同じタブにする)、表示を作り直す
                 btn.addEventListener('click', () => { localStorage.setItem('activeDashboardTab', tab); renderDeviceGrid(); });
                 tabsContainer.appendChild(btn);
             });
@@ -3583,6 +3646,7 @@ return 'http://' + u;
 
                 const detailBtn = row.querySelector('.device-detail-btn');
                 if (detailBtn) {
+                    // 詳細を開く。e.stopPropagation() は、行そのもののクリックの処理まで動かないようにするため
                     detailBtn.addEventListener('click', (e) => {
                         e.stopPropagation();
                         openSnmpDetailsModal(d);
@@ -3591,6 +3655,7 @@ return 'http://' + u;
 
                 const obrHistoryBtn = row.querySelector('.obr-history-btn');
                 if (obrHistoryBtn) {
+                    // OBR の無線の履歴を開く
                     obrHistoryBtn.addEventListener('click', (e) => {
                         e.stopPropagation();
                         openObrHistoryModal(ip, d.name || ip);
@@ -3599,6 +3664,7 @@ return 'http://' + u;
                     obrHistoryBtn.addEventListener('dblclick', (e) => e.stopPropagation());
                 }
 
+                // 監視の ON/OFF を切り替えて、機器一覧を読み直す
                 row.querySelector('.toggle-monitor-btn').addEventListener('click', async (e) => {
                     e.stopPropagation();
                     const res = await fetch('/api/device/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: ip }) });
@@ -4218,6 +4284,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
             }
         }
     };
+    // 別のタブから戻ったとき: すぐ接続の合図を送り、表示中の構成図のアニメーションやグラフを最新に戻す
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden) {
             sendImmediateHeartbeat();
@@ -4249,6 +4316,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
     };
 
     window.addEventListener('beforeunload', sendShutdownBeacon);
+    // e.persisted は「戻る」ボタンで復帰できるように保存された場合で、閉じたわけではないので終了の合図を送らない
     window.addEventListener('pagehide', (e) => {
         if (e && e.persisted) return;
         sendShutdownBeacon(e);
@@ -4256,6 +4324,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
     // File Upload event listeners
     if (devImageFile) {
+        // 機器の画像を選んだらすぐ /api/device/upload-image で送り、返った URL をフォームに入れる
         devImageFile.addEventListener('change', async (e) => {
             const file = e.target.files[0];
             if (!file) return;
@@ -4299,6 +4368,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
     }
 
     if (devImageType) {
+        // 画像の種類で「アップロード」を選んだときだけ、ファイルの選択欄を出す
         devImageType.addEventListener('change', () => {
             if (devImageType.value === 'upload') {
                 devImageUploadContainer.style.display = 'flex';
@@ -4367,6 +4437,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
     let iperfUseCustomTarget = false;
 
     if (iperfToggleCustomBtn) {
+        // 計測の相手を「登録した機器から選ぶ」か「手で入力する」かを切り替える
         iperfToggleCustomBtn.addEventListener('click', () => {
             iperfUseCustomTarget = !iperfUseCustomTarget;
             if (iperfUseCustomTarget) {
@@ -4404,6 +4475,8 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
     }
 
     if (runIperfViewBtn) {
+        // 帯域の計測の開始: /api/iperf で開始 → 0.2 秒ごとに action=status で出力を読んで表示 → 終わるか止められたら結果を表示する
+        // 停止ボタンの処理は、この中で _stopHandler に入れる (計測ごとの変数を使うため)
         runIperfViewBtn.addEventListener('click', async () => {
             const ip = iperfUseCustomTarget ? iperfCustomTargetInput.value.trim() : iperfTargetSelect.value;
             if (!ip) {
@@ -4504,6 +4577,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
             // Countdown timer
             let remaining = duration + 2;
             iperfViewCountdown.textContent = remaining;
+            // 残り秒数の表示を 1 秒ごとに減らす。表示だけで、計測の実際の進み具合とは連動しない
             const timer = setInterval(() => {
                 remaining--;
                 if (remaining >= 0) iperfViewCountdown.textContent = remaining;
@@ -4633,6 +4707,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
     // Stop button: delegates to per-run handler via closure
     if (stopIperfViewBtn) {
+        // 停止の中身は、計測の開始時に _stopHandler へ入れた処理
         stopIperfViewBtn.addEventListener('click', () => {
             if (stopIperfViewBtn._stopHandler) {
                 stopIperfViewBtn._stopHandler();
@@ -4776,6 +4851,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
     }
 
     if (iperfServerStartBtn) {
+        // iperf3 サーバーの開始: 入力されたポート (標準は 5201) で /api/iperf/server/start を呼ぶ
         iperfServerStartBtn.addEventListener('click', async () => {
             const port = iperfServerPort ? parseInt(iperfServerPort.value, 10) || 5201 : 5201;
             iperfServerStartBtn.disabled = true;
@@ -4804,6 +4880,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
     }
 
     if (iperfServerStopBtn) {
+        // iperf3 サーバーの停止: 止めたら状態の読み取りもやめる
         iperfServerStopBtn.addEventListener('click', async () => {
             iperfServerStopBtn.disabled = true;
             iperfServerStopBtn.textContent = '停止中...';
@@ -4824,6 +4901,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
     }
 
     if (iperfServerClearLogBtn) {
+        // サーバーの出力の表示を消す。ログのファイルは消えない
         iperfServerClearLogBtn.addEventListener('click', async () => {
             await fetch('/api/iperf/server/clear-log', { method: 'POST' });
             if (iperfServerLiveConsole) {
@@ -4835,6 +4913,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
     const topoFitBtn = document.getElementById('topo-fit-btn');
     if (topoFitBtn) {
+        // 編集のモードを終えて、構成図の全体が見えるようにする
         topoFitBtn.addEventListener('click', () => {
             deactivateAllModes();
             if (networkInstance) networkInstance.fit();
@@ -6042,6 +6121,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
         // Setup visual topology controls
         const treeLayoutBtn = document.getElementById('topo-tree-layout-btn');
+        // 構成図のボタン: 親子の順に並べ直す / 全画面表示 / 通信の流れのアニメーションの ON/OFF
         if (treeLayoutBtn) {
             treeLayoutBtn.onclick = () => applyHierarchicalTreeLayout();
         }
@@ -6293,6 +6373,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
     // Link mode toggle
     const topoLinkBtn = document.getElementById('topo-link-btn');
     if (topoLinkBtn) {
+        // リンクの追加のモードを切り替える。ON の間は、機器から機器へ線を引くと接続先として登録する (削除のモードとは同時に使えない)
         topoLinkBtn.addEventListener('click', () => {
             if (!networkInstance) return;
             if (isLinkMode) {
@@ -6317,6 +6398,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
     // Unlink button
     const topoUnlinkBtn = document.getElementById('topo-unlink-btn');
     if (topoUnlinkBtn) {
+        // リンクの削除のモードを切り替える。ON にした時点で機器や線を選んでいれば、すぐそれを解除する
         topoUnlinkBtn.addEventListener('click', () => {
             if (!networkInstance) return;
             if (isUnlinkMode) {
@@ -6365,6 +6447,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
     // Context Menu operations
     const ctxUnlinkBtn = document.getElementById('ctx-unlink');
     if (ctxUnlinkBtn) {
+        // 右クリックのメニューのリンクの解除: 押した機器または線の接続を外す
         ctxUnlinkBtn.addEventListener('click', async (e) => {
             e.stopPropagation(); // prevent document click from hiding menu before we act
             const ctxMenu = document.getElementById('topo-context-menu');
@@ -6393,6 +6476,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
 
     const ctxTraceBtn = document.getElementById('ctx-trace');
     if (ctxTraceBtn) {
+        // 右クリックのメニューの経路の確認
         ctxTraceBtn.addEventListener('click', () => {
             const ctxMenu = document.getElementById('topo-context-menu');
             const nodeId = ctxMenu ? ctxMenu.dataset.nodeId : '';
@@ -6403,6 +6487,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
 
     const ctxEditBtn = document.getElementById('ctx-edit');
     if (ctxEditBtn) {
+        // 右クリックのメニューの編集: 管理のタブへ移り、編集フォームにこの機器の内容を入れる
         ctxEditBtn.addEventListener('click', (e) => {
             e.stopPropagation(); // prevent document click from hiding menu before we act
             const ctxMenu = document.getElementById('topo-context-menu');
@@ -6467,6 +6552,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
     // Register New Device button handler
     const manageNewDeviceBtn = document.getElementById('manage-new-device-btn');
     if (manageNewDeviceBtn) {
+        // 新しい機器の登録: 編集中の内容を消して、フォームを新規登録の状態に戻す
         manageNewDeviceBtn.addEventListener('click', (e) => {
             e.preventDefault();
             deviceForm.reset();
@@ -6497,6 +6583,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
     // Topology Edit Panel Event Listeners & Helper Functions
     const topoClosePanelBtn = document.getElementById('topo-close-panel-btn');
     if (topoClosePanelBtn) {
+        // 構成図の編集パネルを閉じて、モードと選択を解除する
         topoClosePanelBtn.addEventListener('click', () => {
             deactivateAllModes();
             const panel = document.getElementById('topology-edit-panel');
@@ -6511,6 +6598,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
     const topoImageUrl = document.getElementById('topo-image-url');
 
     if (topoImageType) {
+        // 画像の種類で「アップロード」を選んだときだけ、ファイルの選択欄を出す
         topoImageType.addEventListener('change', () => {
             if (topoImageType.value === 'upload') {
                 topoImageUploadContainer.style.display = 'flex';
@@ -6522,6 +6610,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
     }
 
     if (topoImageFile) {
+        // 構成図の編集パネルから画像を送る。フォームの画像アップロードと同じ API を使う
         topoImageFile.addEventListener('change', async (e) => {
             const file = e.target.files[0];
             if (!file) return;
@@ -6634,6 +6723,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
 
     const topoNodeForm = document.getElementById('topo-node-form');
     if (topoNodeForm) {
+        // 構成図の編集パネルの保存: /api/device/edit で送る
         topoNodeForm.addEventListener('submit', async (e) => {
             e.preventDefault();
 
@@ -6716,6 +6806,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
     const iperfExecutedCommand = document.getElementById('iperf-executed-command');
 
     if (runIperfBtn) {
+        // 機器の詳細画面からの帯域の計測: /api/iperf で開始し、action=status で経過を読んで表示する
         runIperfBtn.addEventListener('click', async () => {
             if (!currentSnmpIp) return;
             const duration = iperfDurationInput ? (iperfDurationInput.value || 5) : 5;
@@ -6815,6 +6906,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
     if (closeSnmpBtn) closeSnmpBtn.addEventListener('click', closeSnmpModal);
     if (closeSnmpFooterBtn) closeSnmpFooterBtn.addEventListener('click', closeSnmpModal);
     if (snmpModal) {
+        // 画面の外側 (暗い部分) を押したら閉じる。中身を押したときは閉じない
         snmpModal.addEventListener('click', (e) => {
             if (e.target === snmpModal) {
                 closeSnmpModal();
@@ -6827,6 +6919,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
     const snmpTabContents = document.querySelectorAll('.snmp-tab-content');
 
     snmpTabBtns.forEach(btn => {
+        // 機器の詳細画面のタブの切り替え
         btn.addEventListener('click', () => {
             const targetTab = btn.getAttribute('data-tab');
             
@@ -6931,6 +7024,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
 
         // Start real-time polling every 3 seconds
         if (snmpPollInterval) clearInterval(snmpPollInterval);
+        // 詳細画面を開いている間、3 秒ごとに情報を読み直す
         snmpPollInterval = setInterval(async () => {
             // 前回の取得 (全インターフェース・経路表の走査で数秒〜数十秒かかる) が終わるまで次を送らない
             // 重なるとサーバーの作業スレッドを占有し、機器にも問い合わせが殺到して取得失敗の原因になる
@@ -7300,12 +7394,14 @@ const activeDevices = devices.filter(d => d.enabled !== false);
 
         // Intercept global errors
         const oldOnError = window.onerror;
+        // 自動テストの間に起きたエラーを記録する。元の処理があれば、それも呼ぶ
         window.onerror = (message, source, lineno, colno, error) => {
             captureError(`${message} at ${source}:${lineno}:${colno}`);
             if (oldOnError) oldOnError(message, source, lineno, colno, error);
             return false;
         };
         const oldOnRejection = window.onunhandledrejection;
+        // await の失敗で、どこにも受け止められなかったものも同じように記録する
         window.onunhandledrejection = (event) => {
             captureError(`Unhandled Promise Rejection: ${event.reason}`);
             if (oldOnRejection) oldOnRejection(event);
@@ -7455,6 +7551,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
     // =========================================================
     const exportBtn = document.getElementById('export-devices-btn');
     if (exportBtn) {
+        // 機器一覧を JSON のファイルで保存する。サーバーへの通信はせず、画面が持っている devices をそのまま書き出す
         exportBtn.addEventListener('click', () => {
             const data = JSON.stringify(devices, null, 2);
             const blob = new Blob([data], { type: 'application/json' });
@@ -7469,6 +7566,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
 
     const importFile = document.getElementById('import-devices-file');
     if (importFile) {
+        // 機器一覧の JSON の取り込み: 確認のあと /api/devices/import へ送る (今の機器一覧は置き換わる)
         importFile.addEventListener('change', async (e) => {
             const file = e.target.files[0];
             if (!file) return;
@@ -7632,6 +7730,7 @@ else if (['無効', 'off', 'false', '0'].includes(flag)) item.enabled = false;
 
     const exportCsvBtn = document.getElementById('export-devices-csv-btn');
     if (exportCsvBtn) {
+        // 機器一覧を CSV のファイルで保存する。列は CSV_COLUMNS で決まる
         exportCsvBtn.addEventListener('click', () => {
             const lines = [CSV_COLUMNS.map(c => c.label).join(',')];
             devices.forEach(d => {
@@ -7654,6 +7753,7 @@ return toCsvCell(d[c.key]);
 
     const importCsvFile = document.getElementById('import-devices-csv-file');
     if (importCsvFile) {
+        // 機器一覧の CSV の取り込み: 読めない行を知らせ、確認のあと /api/devices/bulk で登録・更新する
         importCsvFile.addEventListener('change', async (e) => {
             const file = e.target.files[0];
             if (!file) return;
@@ -7701,6 +7801,7 @@ return toCsvCell(d[c.key]);
 
     const devObrEnabled = document.getElementById('dev-obr-enabled');
     if (devObrEnabled) {
+        // OBR の確認を有効にしたときだけ、パスワードなどの欄を出す
         devObrEnabled.addEventListener('change', () => {
             const obrGroupEl = document.getElementById('dev-obr-group');
             if (obrGroupEl) obrGroupEl.classList.toggle('hidden', !devObrEnabled.checked);
@@ -7708,12 +7809,14 @@ return toCsvCell(d[c.key]);
     }
 
     if (devSnmpVersion && snmpv3Fields) {
+        // SNMPv3 を選んだときだけ、ユーザー名や認証の欄を出す
         devSnmpVersion.addEventListener('change', () => {
             snmpv3Fields.classList.toggle('hidden', devSnmpVersion.value !== 'v3');
         });
     }
 
     if (devSnmpPrivProto && snmpv3PrivPassGroup) {
+        // 暗号化の方式が「なし」のときは、暗号化のパスワードの欄を隠す
         devSnmpPrivProto.addEventListener('change', () => {
             snmpv3PrivPassGroup.style.display = devSnmpPrivProto.value === 'none' ? 'none' : 'block';
         });
@@ -7725,16 +7828,17 @@ return toCsvCell(d[c.key]);
     let bulkSelectedIps = new Set();
 
     // 選択した機器の台数に合わせて、一括操作の帯を表示する。
+    // 入力: bulkSelectedIps の台数  結果: 1 台以上なら帯と台数を表示し、0 台なら隠す
+    // なぜ hidden の付け外しか: index.html の帯には hidden が付いている。style.css の .hidden は !important なので、
+    // style.display を変えても帯は表示されない。この小窓 (グループ変更) も同じなので、同じ方法にそろえている
     function updateBulkBar() {
         const bar = document.getElementById('bulk-action-bar');
         const label = document.getElementById('bulk-count-label');
         if (!bar || !label) return;
         const count = bulkSelectedIps.size;
+        bar.classList.toggle('hidden', count === 0);
         if (count > 0) {
-            bar.style.display = 'flex';
             label.textContent = `${count} 台選択中`;
-        } else {
-            bar.style.display = 'none';
         }
     }
 
@@ -7751,7 +7855,9 @@ return toCsvCell(d[c.key]);
             });
             updateBulkBar();
         });
-        observer.observe(deviceListEl2, { subtree: true, attributes: true, attributeFilter: ['class'] });
+        // childList も見る理由: 札を作り直すと選択は消えるが、class の変更としては通知されない。
+        // 見ていないと、操作のあとも消えた札の台数が帯に残る
+        observer.observe(deviceListEl2, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
     }
 
     const bulkPauseBtn = document.getElementById('bulk-pause-btn');
@@ -7791,23 +7897,29 @@ return toCsvCell(d[c.key]);
         bulkResumeBtn.addEventListener('click', () => doBulkAction('enable'));
     }
     if (bulkGroupBtn && bulkGroupPopup) {
+        // グループの変更の小窓を開閉する。stopPropagation は、下の「どこかを押したら閉じる」処理を動かさないため
         bulkGroupBtn.addEventListener('click', (e) => {
             e.stopPropagation();
-            const isOpen = bulkGroupPopup.style.display === 'flex';
-            bulkGroupPopup.style.display = isOpen ? 'none' : 'flex';
+            bulkGroupPopup.classList.toggle('hidden');
         });
+        // 小窓の中を押しても閉じないようにする。これがないと、入力欄を押した時点で閉じて文字を入れられない
+        bulkGroupPopup.addEventListener('click', (e) => e.stopPropagation());
+        // 小窓の外を押したら閉じる
         document.addEventListener('click', () => {
-            if (bulkGroupPopup) bulkGroupPopup.style.display = 'none';
+            bulkGroupPopup.classList.add('hidden');
         });
     }
     if (bulkGroupApplyBtn) {
+        // 選択中の機器のグループを変更する
         bulkGroupApplyBtn.addEventListener('click', async () => {
             const groupName = document.getElementById('bulk-group-input').value.trim();
-            await doBulkAction('setGroup', { group: groupName });
-            if (bulkGroupPopup) bulkGroupPopup.style.display = 'none';
+            // 変更するときの注意: 操作の名前はサーバーの /api/devices/bulk-action と同じにする。知らない名前は 400 で断られる
+            await doBulkAction('change-group', { group: groupName });
+            if (bulkGroupPopup) bulkGroupPopup.classList.add('hidden');
         });
     }
     if (bulkDeleteBtn) {
+        // 選択中の機器を確認のあと削除し、選択も解除する
         bulkDeleteBtn.addEventListener('click', async () => {
             if (!confirm(`選択中の ${bulkSelectedIps.size} 台を削除します。よろしいですか？`)) return;
             await doBulkAction('delete');
@@ -7816,9 +7928,10 @@ return toCsvCell(d[c.key]);
         });
     }
     if (bulkClearBtn) {
+        // 選択をすべて解除する。機器には何もしない
         bulkClearBtn.addEventListener('click', () => {
             // Deselect all
-            const selectedEls = document.querySelectorAll('.device-row.selected');
+            const selectedEls = document.querySelectorAll('.device-card.selected');
             selectedEls.forEach(el => el.classList.remove('selected'));
             bulkSelectedIps.clear();
             updateBulkBar();
@@ -7836,6 +7949,7 @@ return toCsvCell(d[c.key]);
     }
 
     if (runMtrBtn) {
+        // 経路診断の開始: /api/mtr で開始して、下のタイマーで経過を読む
         runMtrBtn.addEventListener('click', async () => {
             if (!currentSnmpIp) return;
 
@@ -7854,6 +7968,7 @@ return toCsvCell(d[c.key]);
 
                 if (data.status === 'started') {
                     if (mtrPollInterval) clearInterval(mtrPollInterval);
+                    // たまった出力を繰り返し読んで表示する。running が false になったら読むのをやめる
                     mtrPollInterval = setInterval(async () => {
                         try {
                             const statusRes = await fetch(`/api/mtr?action=status`);
@@ -7891,6 +8006,7 @@ return toCsvCell(d[c.key]);
     }
 
     if (stopMtrBtn) {
+        // 経路診断の中止: 先に画面の読み取りをやめてから、サーバーに tracert を止めてもらう
         stopMtrBtn.addEventListener('click', async () => {
             stopMtrBtn.disabled = true;
             stopMtrBtn.textContent = '中断中...';
@@ -8121,6 +8237,7 @@ return toCsvCell(d[c.key]);
 
     // Update tab switching to trigger history load
     snmpTabBtns.forEach(btn => {
+        // 詳細画面のタブごとの追加の処理: 履歴のタブではグラフを作り、経路診断のタブでは出力の最後まで移動する
         btn.addEventListener('click', () => {
             const targetTab = btn.getAttribute('data-tab');
             if (targetTab === 'snmp-tab-history' && currentSnmpIp) {
@@ -8143,6 +8260,7 @@ return toCsvCell(d[c.key]);
     function openOssModal() {
         if (ossLicenseModal) {
             ossLicenseModal.style.display = 'flex';
+            // 表示してから少し遅らせて active を付ける。同時に付けると、ふわっと出るアニメーションが働かない
             setTimeout(function() { ossLicenseModal.classList.add('active'); }, 10);
         }
     }
@@ -8150,6 +8268,7 @@ return toCsvCell(d[c.key]);
     function closeOssModal() {
         if (ossLicenseModal) {
             ossLicenseModal.classList.remove('active');
+            // 消えるアニメーションが終わるのを待ってから隠す
             setTimeout(function() { ossLicenseModal.style.display = 'none'; }, 250);
         }
     }
@@ -8191,6 +8310,7 @@ return toCsvCell(d[c.key]);
     }
 
     if (uiModeToggleBtn) {
+        // かんたん表示と詳細表示を切り替える
         uiModeToggleBtn.addEventListener('click', () => {
             const newMode = (currentUiMode === 'simple') ? 'detail' : 'simple';
             applyUiMode(newMode);
@@ -8202,6 +8322,7 @@ return toCsvCell(d[c.key]);
     // 2. Report Export (ワンクリック点検報告書出力)
     const btnExportReport = document.getElementById('btn-export-report');
     if (btnExportReport) {
+        // 今日のレポートを別のタブで開く
         btnExportReport.addEventListener('click', () => {
             window.open('/api/reports/export?period=today', '_blank');
         });
@@ -8264,6 +8385,7 @@ return toCsvCell(d[c.key]);
     if (closeAuditModalBtn) closeAuditModalBtn.addEventListener('click', closeAuditModal);
     if (closeAuditModalFooterBtn) closeAuditModalFooterBtn.addEventListener('click', closeAuditModal);
     if (auditModal) {
+        // 画面の外側 (暗い部分) を押したら閉じる。中身を押したときは閉じない
         auditModal.addEventListener('click', (e) => {
             if (e.target === auditModal) closeAuditModal();
         });
@@ -8467,6 +8589,7 @@ return toCsvCell(d[c.key]);
         obrHistoryLoadId++;
         obrHistoryModal.classList.remove('active');
         clearTimeout(obrHistoryCloseTimer);
+        // 消えるアニメーションが終わるのを待ってから隠し、グラフも片付ける
         obrHistoryCloseTimer = setTimeout(() => {
             obrHistoryModal.style.display = 'none';
             destroyObrHistoryCharts();
@@ -8477,6 +8600,7 @@ return toCsvCell(d[c.key]);
     document.getElementById('close-obr-history-btn')?.addEventListener('click', closeObrHistoryModal);
     document.getElementById('close-obr-history-footer-btn')?.addEventListener('click', closeObrHistoryModal);
     if (obrHistoryModal) {
+        // 画面の外側 (暗い部分) を押したら閉じる。中身を押したときは閉じない
         obrHistoryModal.addEventListener('click', (e) => {
             if (e.target === obrHistoryModal) closeObrHistoryModal();
         });
@@ -8559,6 +8683,7 @@ return toCsvCell(d[c.key]);
     if (syslogSeverityFilter) syslogSeverityFilter.addEventListener('change', renderSyslogStream);
     if (syslogSearchInput) syslogSearchInput.addEventListener('input', renderSyslogStream);
     if (syslogClearBtn) {
+        // Syslog の表示の消去: 確認のあとサーバーの記録も消して、画面を空にする
         syslogClearBtn.addEventListener('click', async () => {
             if (confirm('受信した Syslog バッファを消去しますか？')) {
                 await fetch('/api/syslog/clear', { method: 'POST' });
@@ -8605,6 +8730,7 @@ return toCsvCell(d[c.key]);
 
                     // Click to preview
                     configBackupFileList.querySelectorAll('.backup-item-click').forEach(item => {
+                        // 控えの中身の表示: 専用の読み出しの API が無いので、比較の API の file1 の列から中身を組み立てる
                         item.addEventListener('click', async () => {
                             const fn = item.getAttribute('data-file');
                             if (configPreviewBox) {
@@ -8631,6 +8757,7 @@ return toCsvCell(d[c.key]);
     }
 
     if (btnRunConfigBackup) {
+        // この機器の情報の控えを作り、一覧を読み直す
         btnRunConfigBackup.addEventListener('click', async () => {
             if (!currentSnmpIp) return;
             btnRunConfigBackup.disabled = true;
@@ -8658,6 +8785,7 @@ return toCsvCell(d[c.key]);
     }
 
     if (btnDiffConfigs) {
+        // チェックした 2 つの控えを /api/config-backup/diff で比べて、違う行を色分けして表示する
         btnDiffConfigs.addEventListener('click', async () => {
             const checked = Array.from(configBackupFileList.querySelectorAll('.backup-checkbox:checked')).map(cb => cb.value);
             if (checked.length !== 2) {
@@ -8784,18 +8912,21 @@ return toCsvCell(d[c.key]);
     }
 
     if (btnRemoteConfirmCancel) {
+        // リモート実行の確認画面の「キャンセル」。何も実行せず閉じる
         btnRemoteConfirmCancel.addEventListener('click', (e) => {
             e.preventDefault();
             closeRemoteConfirmModal();
         });
     }
     if (closeRemoteConfirmBtn) {
+        // リモート実行の確認画面の「×」。何も実行せず閉じる
         closeRemoteConfirmBtn.addEventListener('click', (e) => {
             e.preventDefault();
             closeRemoteConfirmModal();
         });
     }
     if (remoteConfirmModal) {
+        // 画面の外側 (暗い部分) を押したら閉じる。何も実行しない
         remoteConfirmModal.addEventListener('click', (e) => {
             if (e.target === remoteConfirmModal) {
                 closeRemoteConfirmModal();
@@ -8803,6 +8934,7 @@ return toCsvCell(d[c.key]);
         });
     }
     if (confirmSafetyCheckbox) {
+        // 確認のチェックを付けたときだけ、実行ボタンを押せるようにする
         confirmSafetyCheckbox.addEventListener('change', () => {
             const isChecked = confirmSafetyCheckbox.checked;
             if (btnRemoteConfirmExecute) {
@@ -8813,6 +8945,8 @@ return toCsvCell(d[c.key]);
         });
     }
     if (btnRemoteConfirmExecute) {
+        // リモート実行の確認画面の「実行」: 預かっていた実行の処理を、画面を閉じてから動かす
+        // チェックの確認をここでもしているのは、ボタンの無効の状態だけに頼らないため
         btnRemoteConfirmExecute.addEventListener('click', (e) => {
             e.preventDefault();
             if (confirmSafetyCheckbox && !confirmSafetyCheckbox.checked) {
@@ -8828,6 +8962,7 @@ return toCsvCell(d[c.key]);
 
     // Clear and Copy Console buttons
     if (btnRemoteClearConsole) {
+        // 実行結果の表示を消す
         btnRemoteClearConsole.addEventListener('click', () => {
             if (remoteConsoleOutput) {
                 remoteConsoleOutput.textContent = 'ログをクリアしました。待機中...';
@@ -8835,6 +8970,7 @@ return toCsvCell(d[c.key]);
         });
     }
     if (btnRemoteCopyConsole) {
+        // 実行結果をクリップボードへコピーする
         btnRemoteCopyConsole.addEventListener('click', () => {
             if (remoteConsoleOutput && navigator.clipboard) {
                 navigator.clipboard.writeText(remoteConsoleOutput.textContent);
@@ -8845,11 +8981,13 @@ return toCsvCell(d[c.key]);
 
     // Go to device edit from disabled banner
     if (btnGotoDeviceEdit) {
+        // 機器の編集への移動: 詳細画面を閉じて管理の画面へ移り、この機器の編集フォームを開く
         btnGotoDeviceEdit.addEventListener('click', () => {
             const targetIp = currentSnmpIp;
             closeSnmpModal();
             const manageNavBtn = document.querySelector('[data-view="view-manage"]');
             if (manageNavBtn) manageNavBtn.click();
+            // 管理の画面への切り替えを少し待ってからフォームを開く
             setTimeout(() => {
                 if (targetIp) {
                     const dev = devices.find(d => d.ip === targetIp);
@@ -8959,6 +9097,7 @@ return toCsvCell(d[c.key]);
 
     // Quick Reboot click handler
     if (btnRemoteReboot) {
+        // 機器の再起動: 確認画面を出す。実際の実行は、確認画面で「実行」を押したとき
         btnRemoteReboot.addEventListener('click', (e) => {
             e.preventDefault();
             if (!currentSnmpIp) return;
@@ -8976,6 +9115,7 @@ return toCsvCell(d[c.key]);
 
     // Preset Command Execute click handler
     if (btnRemoteExecCmd) {
+        // 登録コマンドの実行: 確認画面を出す。実際の実行は、確認画面で「実行」を押したとき
         btnRemoteExecCmd.addEventListener('click', (e) => {
             e.preventDefault();
             if (!currentSnmpIp) return;
@@ -8999,6 +9139,7 @@ return toCsvCell(d[c.key]);
 
     // Custom One-off Command Run click handler
     if (btnRemoteRunCustom) {
+        // 手入力のコマンドの実行: 確認画面を出す。実際の実行は、確認画面で「実行」を押したとき
         btnRemoteRunCustom.addEventListener('click', (e) => {
             e.preventDefault();
             if (!currentSnmpIp) return;
@@ -9213,11 +9354,13 @@ return toCsvCell(d[c.key]);
 
     // Go to device edit from logs banner
     if (btnGotoDeviceEditFromLogs) {
+        // ログのタブからの機器の編集への移動: 詳細画面を閉じて管理の画面へ移り、この機器の編集フォームを開く
         btnGotoDeviceEditFromLogs.addEventListener('click', () => {
             const targetIp = currentDeviceLogIp || currentSnmpIp;
             closeSnmpModal();
             const manageNavBtn = document.querySelector('[data-view="view-manage"]');
             if (manageNavBtn) manageNavBtn.click();
+            // 管理の画面への切り替えを少し待ってからフォームを開く
             setTimeout(() => {
                 if (targetIp) {
                     const dev = devices.find(d => d.ip === targetIp);
@@ -9234,6 +9377,7 @@ return toCsvCell(d[c.key]);
 
     // Preset selection change listener
     if (deviceLogPresetSelect) {
+        // 定型コマンドを選んだら、そのコマンドを入力欄に入れる
         deviceLogPresetSelect.addEventListener('change', () => {
             const presetId = deviceLogPresetSelect.value;
             const preset = DEVICE_LOG_PRESETS.find(p => p.id === presetId);
@@ -9247,6 +9391,7 @@ return toCsvCell(d[c.key]);
 
     // Custom command input change listener
     if (deviceLogCustomCmd) {
+        // 入力欄の内容が定型コマンドと同じならそれを選び、違えば「カスタム」にする (選択欄と入力欄を食い違わせないため)
         deviceLogCustomCmd.addEventListener('input', () => {
             const val = deviceLogCustomCmd.value.trim();
             const matched = DEVICE_LOG_PRESETS.find(p => p.id !== 'custom' && p.command.trim() === val);
@@ -9317,11 +9462,13 @@ return toCsvCell(d[c.key]);
 
     // Keyword Search and Match-only filter input listeners
     if (deviceLogSearchInput) {
+        // 検索の文字が変わるたびに、ログの表示を作り直す
         deviceLogSearchInput.addEventListener('input', () => {
             renderDeviceLogConsole();
         });
     }
     if (deviceLogFilterMatchOnly) {
+        // 「一致した行だけ」の切り替えでも、ログの表示を作り直す
         deviceLogFilterMatchOnly.addEventListener('change', () => {
             renderDeviceLogConsole();
         });
@@ -9329,6 +9476,7 @@ return toCsvCell(d[c.key]);
 
     // Clear Console Button
     if (deviceLogClearBtn) {
+        // ログの表示と、画面が持っている本文を消す。保存したファイルは消えない
         deviceLogClearBtn.addEventListener('click', () => {
             currentDeviceLogRawText = '';
             currentDeviceLogTimestamp = '';
@@ -9346,6 +9494,7 @@ return toCsvCell(d[c.key]);
 
     // Copy Console Button
     if (deviceLogCopyBtn) {
+        // ログをクリップボードへコピーする。検索で絞り込む前の本文を優先する
         deviceLogCopyBtn.addEventListener('click', () => {
             const textToCopy = currentDeviceLogRawText || (deviceLogConsole ? deviceLogConsole.textContent : '');
             if (!textToCopy || !textToCopy.trim()) {
@@ -9367,6 +9516,7 @@ return toCsvCell(d[c.key]);
 
     // Download Console Log as Client-Side Blob (.log / .txt)
     if (deviceLogDownloadBtn) {
+        // 表示中のログをファイルで保存する。サーバーへの通信はせず、画面が持っている本文から作る
         deviceLogDownloadBtn.addEventListener('click', () => {
             const blobContent = currentDeviceLogRawText || (deviceLogConsole ? deviceLogConsole.textContent : '');
             if (!blobContent || !blobContent.trim()) {
@@ -9396,6 +9546,8 @@ return toCsvCell(d[c.key]);
 
     // Fetch Log Execution Button Click Listener
     if (deviceLogFetchBtn) {
+        // ログの取得: 入力を確かめて /api/device/fetch-log を呼び、結果を表示して履歴を更新する
+        // isFetchingDeviceLog は、取得中にもう一度押されて二重に実行しないための印
         deviceLogFetchBtn.addEventListener('click', async (e) => {
             e.preventDefault();
             if (isFetchingDeviceLog) return;
@@ -9569,6 +9721,7 @@ return toCsvCell(d[c.key]);
             // Wire up Preview buttons
             const previewBtns = deviceLogHistoryList.querySelectorAll('.btn-preview-log');
             previewBtns.forEach(btn => {
+                // 履歴のプレビュー: 保存したログを /api/device/log-download で読み、画面に表示する
                 btn.addEventListener('click', async () => {
                     const fileName = btn.getAttribute('data-filename');
                     if (!fileName) return;
@@ -9617,6 +9770,7 @@ return toCsvCell(d[c.key]);
 
     // Historical Logs Refresh Button
     if (deviceLogHistoryRefreshBtn) {
+        // ログの履歴を読み直す
         deviceLogHistoryRefreshBtn.addEventListener('click', () => {
             const targetIp = currentDeviceLogIp || currentSnmpIp;
             if (targetIp) {

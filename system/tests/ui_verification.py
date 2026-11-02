@@ -330,6 +330,59 @@ def run_ui_verification(port, headless=True, preferred_browser=None):
             page.click("#tab-dashboard")
             time.sleep(0.5)
 
+            # 7. 複数の機器の操作バー
+            # 機器が 0 台でも確かめられるよう、選択済みの札を仮に 1 枚足す。
+            # サーバーへの送信は途中で受け止めるので、実際の機器の情報は変わらない
+            print(f"\n{BOLD}=== Test Phase 3b: Bulk Action Bar & Group Change ==={RESET}")
+            add_selected_card = """() => {
+                const card = document.createElement('div');
+                card.className = 'device-card selected';
+                card.innerHTML = '<button data-ip="192.0.2.50"></button>';
+                document.getElementById('device-list').appendChild(card);
+            }"""
+            page.evaluate(add_selected_card)
+            try:
+                page.wait_for_selector("#bulk-action-bar", state="visible", timeout=3000)
+                record_test("Bulk bar appears when a device is selected", True)
+            except Exception as ex:
+                record_test("Bulk bar appears when a device is selected", False, str(ex))
+
+            if page.is_visible("#bulk-action-bar"):
+                page.click("#bulk-clear-btn")
+                time.sleep(0.2)
+                record_test("Bulk clear button hides the bar", not page.is_visible("#bulk-action-bar"))
+                page.evaluate(add_selected_card)
+                page.wait_for_selector("#bulk-action-bar", state="visible", timeout=3000)
+
+                page.click("#bulk-group-btn")
+                popup_opened = page.is_visible("#bulk-group-popup")
+                record_test("Group change popup opens", popup_opened)
+
+                if popup_opened:
+                    # 入力欄を押しても小窓が閉じないこと (閉じると文字を入れられない)
+                    page.click("#bulk-group-input")
+                    record_test("Group change popup stays open while typing", page.is_visible("#bulk-group-popup"))
+                    page.fill("#bulk-group-input", "UI-Test-Group")
+
+                    sent_bodies = []
+
+                    def on_bulk_action(route):
+                        sent_bodies.append(json.loads(route.request.post_data))
+                        route.fulfill(status=200, content_type="application/json", body='{"status":"success"}')
+
+                    page.route("**/api/devices/bulk-action", on_bulk_action)
+                    page.click("#bulk-group-apply-btn")
+                    time.sleep(1.0)
+                    page.unroute("**/api/devices/bulk-action")
+                    sent = sent_bodies[0] if sent_bodies else {}
+                    record_test(
+                        "Group change sends change-group with the typed name",
+                        sent.get("action") == "change-group" and sent.get("group") == "UI-Test-Group" and sent.get("ips") == ["192.0.2.50"],
+                        f"Sent: {sent}"
+                    )
+                    # 札が作り直されると選択は消えるので、バーも消えること
+                    record_test("Bulk bar hides after the device list is rebuilt", not page.is_visible("#bulk-action-bar"))
+
             print(f"\n{BOLD}=== Test Phase 4: Network Resilience & Offline Banner (#network-offline-banner) ==={RESET}")
             banner_el = page.query_selector("#network-offline-banner")
             record_test("Offline warning banner element (#network-offline-banner) present in DOM", banner_el is not None)

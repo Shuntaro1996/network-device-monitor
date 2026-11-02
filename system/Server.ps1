@@ -3357,9 +3357,21 @@ try {
             }
         }
 
+        # ここから API の振り分け。URL と HTTP の種類 (GET / POST) が一致した 1 か所だけを実行する
+        # 探し方: 「$urlPath -eq "/api/config"」のように検索する。各 API の先頭に、目的・入力・結果を書いてある
+        # 応答の返し方は 3 通り:
+        #   1. Write-JsonResponse: JSON を返して接続を閉じる。ふつうはこれを使う
+        #   2. ファイルを直接書き込んで閉じる: ダウンロードの API
+        #   3. Start-BackgroundScript で別スレッドに任せる: 時間のかかる API。応答はそのスレッドが返すので、ここでは閉じない
+        # 変更するときの注意: このループは 1 本しかない。ここで長く待つと画面の更新や Watchdog の確認まで止まるので、時間のかかる処理は 3 にすること
         if ($urlPath.StartsWith("/api/")) {
             try {
                 if ($urlPath -eq "/api/devices" -and $method -eq "GET") {
+                    # 【機器の一覧】画面が機器の一覧と設定を読み込むための窓口
+                    # 入力: なし  結果: { devices: [機器 1 台分の設定, ...] }
+                    # 機器の情報は項目ごとに別々の表 ($syncHash.Community など) に入っているので、IP アドレスで引いて 1 台分にまとめ直す。
+                    # 表に無い項目は標準値で埋める (古い devices.json から読み込んだ機器でも、画面が同じ形で扱えるように)
+                    # 変更するときの注意: パスワード類は平文で返さず、暗号化した形のまま返すこと。この応答はエクスポートにも使われる
                     $devArr = @()
                     if ($syncHash.Devices) {
                         foreach ($ip in $syncHash.Devices) {
@@ -3396,8 +3408,14 @@ try {
                     Write-JsonResponse $response @{ devices = $devArr }
                 }
                 elseif ($urlPath -eq "/api/status" -and $method -eq "GET") {
+                    # 【全機器の現在の状態】画面が定期的に呼び、一覧や構成図の表示を更新するための窓口
+                    # 入力: なし  結果: { "機器の IP": { 状態・遅延・通信量・断の統計 など }, "_iperf": {...}, "_ipConflicts": [...] }
+                    # 「_」で始まるキーは機器ではなく、画面全体で使う情報。機器の一覧として数えるときは除くこと
+                    # 変更するときの注意: 呼ばれる回数が多く、メインのループで動く。ここを重くすると全ての API の応答が遅れるので、
+                    # 時間のかかる計算やファイルの読み書きを足さないこと
                     $statusCopy = @{}
                     $keys = @()
+                    # 監視の処理が同時に表を書き換えるので、キーの一覧は鍵をかけて写し取り、そのあとは写しを順に見ていく
                     $syncRoot = $syncHash.Status.SyncRoot
                     [System.Threading.Monitor]::Enter($syncRoot)
                     try {
@@ -3417,6 +3435,7 @@ try {
                             timestamp = $syncHash.Status[$key].timestamp
                         }
                         
+                        # 他の表から、この機器の通信量・SNMP の情報・エラー数を集める。まだ値が無い機器は「-」や空の値で返す
                         if ($syncHash.Traffic.ContainsKey($key) -and $null -ne $syncHash.Traffic[$key]) {
                             $st.tx = $syncHash.Traffic[$key].tx
                             $st.rx = $syncHash.Traffic[$key].rx
@@ -3444,6 +3463,7 @@ try {
                         # Include max outage stats
                         if ($syncHash.Stats.ContainsKey($key)) {
                             $s = $syncHash.Stats[$key]
+                            # いま続いている断の長さ。断が続いている間は開始時刻から計算し、それ以外は記録済みの値を使う
                             $curOutage = if ($null -ne $s.OutageStartTime) {
                                 [math]::Max(0.0, ((Get-Date) - $s.OutageStartTime).TotalSeconds)
                             }
@@ -3488,12 +3508,18 @@ try {
                     Write-JsonResponse $response $statusCopy
                 }
                 elseif ($urlPath -eq "/api/ip-conflicts" -and $method -eq "GET") {
+                    # 【IP アドレスの重複の一覧】入力: なし  結果: { status, conflicts: [重複の情報, ...] }
+                    # 同じ内容は /api/status の _ipConflicts でも返している
                     Write-JsonResponse $response @{
                         status    = "success"
                         conflicts = if ($syncHash.IpConflicts) { @($syncHash.IpConflicts.Values) } else { @() }
                     }
                 }
                 elseif ($urlPath -eq "/api/devices/delete" -and $method -eq "POST") {
+                    # 【機器の削除】1 台を監視から外し、その機器の CSV も消す
+                    # 入力: { ip }  結果: 成功 { status: "success" } / ip が無いとき 400
+                    # 手順: 一覧と各表から消す → 他の機器の接続先からも外す → devices.json に保存 → CSV を削除 → 操作履歴に記録
+                    # 変更するときの注意: 機器ごとの表を新しく増やしたら、ここと /api/devices/bulk-action の delete にも消す処理を足すこと
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $payload = $jsonBody | ConvertFrom-Json
@@ -3502,6 +3528,7 @@ try {
                         $ipToRemove = $payload.ip.Trim()
                         [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
                         try {
+                            # 配列は途中の要素だけを消せないので、消す機器以外で作り直して入れ替える
                             $newArr = [System.Collections.Generic.List[string]]::new()
                             foreach ($d in $syncHash.Devices) {
                                 if ($d -ne $ipToRemove) { $newArr.Add($d) }
@@ -3571,6 +3598,10 @@ try {
                     }
                 }
                 elseif ($urlPath -eq "/api/device" -and $method -eq "POST") {
+                    # 【機器の登録】1 台を登録する。同じ IP がすでにあれば、その機器の設定を上書きする
+                    # 入力: { ip, name, community, group, enabled, SNMP・OBR の設定, x, y など }  結果: 成功 { status: "success" } / IP が不正なとき 400
+                    # 変更するときの注意: 送らなかった項目は、登録済みの値を残さず標準値に戻す (ip と x・y を除く)。
+                    # 一部の項目だけを変えたいときは /api/device/edit を使う
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $payload = $jsonBody | ConvertFrom-Json
@@ -3605,6 +3636,7 @@ try {
                                 if ($d -eq $ip) { $isNew = $false; break }
                             }
                             
+                            # 新しい機器なら一覧の末尾に足す。配列は途中で伸ばせないので、作り直して入れ替える
                             if ($isNew) {
                                 $newArr = [System.Collections.Generic.List[string]]::new()
                                 foreach ($d in $syncHash.Devices) { $newArr.Add($d) }
@@ -3616,6 +3648,7 @@ try {
                                 }
                             }
                             
+                            # グループが変わったら、構成図で保存していた位置を消す
                             if ($syncHash.Group.ContainsKey($ip) -and $syncHash.Group[$ip] -ne $group) {
                                 $syncHash.X[$ip] = $null
                                 $syncHash.Y[$ip] = $null
@@ -3662,6 +3695,11 @@ try {
                     }
                 }
                 elseif ($urlPath -eq "/api/device/remote-exec" -and $method -eq "POST") {
+                    # 【機器でのコマンド実行・再起動】登録済みの機器に接続して、コマンドの実行か再起動を行う
+                    # 入力: { ip, action: "reboot" または "command", commandId, customCommand, timeoutSec (1〜300 秒、標準は 15) }
+                    # 結果: RemoteExec.psm1 の実行結果。入力や設定に問題があれば、status に理由を入れて 400 / 404 を返す
+                    # 手順: 入力の確認 → 登録済みの機器か → リモート設定があるか → 有効か → パスワードの復号 → 別スレッドで実行して応答
+                    # 変更するときの注意: 確認の手順は /api/device/fetch-log と同じ形なので、片方を直したらもう片方も確かめること
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $payload = $null
@@ -3737,6 +3775,7 @@ try {
 
                     $deviceName = if ($syncHash.DeviceName -and $syncHash.DeviceName.ContainsKey($ip)) { $syncHash.DeviceName[$ip] } else { $ip }
 
+                    # 復号するのは写しの $remoteCopy だけ。元の設定 ($syncHash.Remote) は暗号化したままにしておく
                     if ($remoteCopy.ContainsKey('password') -and -not [string]::IsNullOrWhiteSpace($remoteCopy['password'])) {
                         $remoteCopy['password'] = Unprotect-SecretString ([string]$remoteCopy['password'])
                     }
@@ -3782,9 +3821,15 @@ try {
                             } 500
                         }
                     }
+                    # 応答は別スレッドが返すので、ここでは閉じずに次の要求の受付へ進む
                     continue
                 }
                 elseif ($urlPath -eq "/api/device/fetch-log" -and $method -eq "POST") {
+                    # 【機器のログ取得】機器でログを見るコマンドを実行し、結果を画面に返して Reports\device_logs にも保存する
+                    # 入力: { ip, presetId または customCommand (command でも可), timeoutSec (1〜300 秒、標準は 20) }
+                    # 結果: { success, status, stdout, stderr, exitCode, truncated, lineCount, sizeBytes, logFileName など }
+                    # 失敗 (TIMEOUT / EXECUTION_FAILED) は 500 で返す。その場合も、そこまでの出力はファイルに保存している
+                    # 変更するときの注意: 確認の手順は /api/device/remote-exec と同じ形なので、片方を直したらもう片方も確かめること
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $payload = $null
@@ -3859,6 +3904,7 @@ try {
                     $protocol = if ($remoteCopy.ContainsKey('protocol')) { [string]$remoteCopy['protocol'] } else { "ssh" }
 
                     # Resolve command: if customCommand is non-empty use it; else find matching preset command
+                    # 実行するコマンドを決める。手入力を優先し、次に定型の一覧、最後にその機器に登録したコマンドの順に探す
                     $resolvedCommand = ""
                     if (-not [string]::IsNullOrWhiteSpace($customCommand)) {
                         $resolvedCommand = $customCommand
@@ -3908,6 +3954,7 @@ try {
                         try {
                             $execResult = Invoke-RemoteDeviceCommand -Device $deviceArg -Action "command" -CustomCommand $resolvedCommand -TimeoutSec $timeoutSec
 
+                            # 実行結果を、値が無い場合も含めて扱いやすい形にそろえる
                             $stdout = if ($null -ne $execResult.stdout) { [string]$execResult.stdout } else { "" }
                             $stderr = if ($null -ne $execResult.stderr) { [string]$execResult.stderr } else { "" }
                             $exitCode = if ($null -ne $execResult.exitCode) { [int]$execResult.exitCode } else { -1 }
@@ -3939,6 +3986,7 @@ try {
                             $auditDetails = "Device: $deviceName ($ip) | Command: $resolvedCommand | Status: $execStatus | ExitCode: $exitCode | Lines: $lineCount | Size: $($stdout.Length)B | File: $logFileName | Duration: ${durationMs}ms"
                             Log-Audit -action "LOG_RETRIEVAL" -target $ip -details $auditDetails -clientIp $clientIp -reportsDirectory $ReportsDir
 
+                            # 成功・時間切れ・失敗で、status と HTTP の番号を分けて返す。ほかの項目は同じ形なので、画面は同じ処理で表示できる
                             if ($execStatus -eq "COMPLETED" -or $execResult.success -eq $true) {
                                 Write-JsonResponse $response @{
                                     success     = $true
@@ -4025,6 +4073,9 @@ try {
                     continue
                 }
                 elseif ($urlPath -eq "/api/device/logs" -and $method -eq "GET") {
+                    # 【取得済みログの一覧】Reports\device_logs にあるログファイルを新しい順に返す
+                    # 入力: ?ip=機器の IP (省略すると全機器)  結果: { success, ip, logs: [{ fileName, ip, timestamp, sizeFormatted, lineCount など }] }
+                    # ファイル名の形 (IP_日付_時刻.log) から機器を判断するので、保存側のファイル名を変えるときはここも合わせること
                     $targetIp = if ($request.QueryString["ip"]) { [string]$request.QueryString["ip"].Trim() } else { "" }
                     if ([string]::IsNullOrWhiteSpace($targetIp) -and $request.Url -and $request.Url.Query) {
                         if ($request.Url.Query -match 'ip=([^&]+)') {
@@ -4063,6 +4114,7 @@ try {
                             }
 
                             # Parse metadata from structured header
+                            # 時刻と行数はファイル先頭の見出しから読む。見出しに行数が無い古いファイルだけ、残りの行を数える
                             $fileLines = 0
                             $headerTimestamp = $f.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss")
                             try {
@@ -4119,6 +4171,10 @@ try {
                     } 200
                 }
                 elseif ($urlPath -eq "/api/device/log-download" -and $method -eq "GET") {
+                    # 【ログファイルのダウンロード】Reports\device_logs にある 1 ファイルをそのまま送る
+                    # 入力: ?file=ファイル名 (fileName でも可)  結果: ファイルの中身 / 指定が不正なとき 400、無いとき 404
+                    # 安全のための確認: フォルダ部分を捨てる → 拡張子を .log / .txt に限る → 実際の場所が device_logs の中か確かめる。
+                    # 「..\..\config.json」のような指定で別のファイルを読まれないようにするためなので、どれも省かないこと
                     $requestedFile = if ($request.QueryString["file"]) { [string]$request.QueryString["file"] } else { [string]$request.QueryString["fileName"] }
                     if ([string]::IsNullOrWhiteSpace($requestedFile) -and $request.Url -and $request.Url.Query) {
                         if ($request.Url.Query -match '(?:file|fileName)=([^&]+)') {
@@ -4167,9 +4223,11 @@ try {
                     catch {
                         try { $response.Close() } catch {}
                     }
+                    # 応答は閉じ終えたので、次の要求の受付へ進む
                     continue
                 }
                 elseif ($urlPath -eq "/api/device/log-presets" -and $method -eq "GET") {
+                    # 【ログ取得の定型コマンド一覧】入力: なし  結果: { success, presets: [...] }
                     $presets = Get-DeviceLogPresets
                     Write-JsonResponse $response @{
                         success = $true
@@ -4177,6 +4235,9 @@ try {
                     } 200
                 }
                 elseif ($urlPath -eq "/api/devices/bulk" -and $method -eq "POST") {
+                    # 【機器の一括登録・更新】複数台をまとめて登録する。登録済みの機器は上書きする
+                    # 入力: 機器の配列 (形は /api/device と同じ)  結果: 成功 { status: "success" } / 本文が無いとき 400
+                    # /api/device と違い、送らなかった項目は今の値を残す。IP の形が不正な行は、エラーにせず飛ばす
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $payload = $jsonBody | ConvertFrom-Json
@@ -4229,6 +4290,7 @@ $isNew = $true
                                         if ($d -eq $ip) { $isNew = $false; break }
                                     }
                                     
+                                    # 新しい機器なら一覧の末尾に足す
                                     if ($isNew) {
                                         $newArr = [System.Collections.Generic.List[string]]::new()
                                         foreach ($d in $syncHash.Devices) { $newArr.Add($d) }
@@ -4236,6 +4298,7 @@ $isNew = $true
                                         $syncHash.Devices = $newArr.ToArray()
                                     }
                                     
+                                    # グループが変わったら、構成図で保存していた位置を消す
                                     if ($syncHash.Group.ContainsKey($ip) -and $syncHash.Group[$ip] -ne $group) {
                                         $syncHash.X[$ip] = $null
                                         $syncHash.Y[$ip] = $null
@@ -4263,6 +4326,7 @@ $isNew = $true
                                     if ($null -ne $item.y) { $syncHash.Y[$ip] = $item.y }
 
                                     # Ingest remote configuration
+                                    # リモート接続の設定は、受け取った形によらず同じ形の表に直し、パスワードは暗号化してから持つ
                                     if ($null -ne $item.remote) {
                                         $rHash = @{}
                                         if ($item.remote -is [System.Collections.IDictionary]) {
@@ -4289,6 +4353,7 @@ $isNew = $true
                         finally {
                             [System.Threading.Monitor]::Exit($syncHash.DevicesLock)
                         }
+                        # 全部の行を処理してから 1 回だけ保存する
                         Save-DevicesJson
                         Write-JsonResponse $response @{ status = "success" }
                     }
@@ -4297,6 +4362,10 @@ $isNew = $true
                     }
                 }
                 elseif ($urlPath -eq "/api/device/snmp-details" -and $method -eq "GET") {
+                    # 【機器の詳細情報 (SNMP)】機器に問い合わせて、ポート・経路・ARP・TCP・CPU・メモリなどの情報を集める
+                    # 入力: ?ip=機器の IP  結果: 集めた情報 / ip が無いとき 400、未登録の機器は 404
+                    # SNMP で読めなかったときも 200 で返し、理由を snmpError に入れる (画面に理由を表示するため)
+                    # 別スレッドで行う理由: ポート 1 個につき 10 回など問い合わせる回数が多く、応答の遅い機器では長くかかるため
                     $ip = $request.QueryString["ip"]
                     if ($null -eq $ip -or $ip -eq "") {
                         Write-JsonResponse $response @{ error = "Missing 'ip' parameter" } 400
@@ -4361,6 +4430,7 @@ $isNew = $true
                                         Invoke-SnmpWalkUnified -IP $IP -Community $Community -Version $snmpVer -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart $OID -Timeout $TimeOut -ErrorAction $ErrorAction
                                     }
                                     
+                                    # 機器の名前・説明・起動からの時間を読む。説明 (sysDescr) が読めたかどうかで、SNMP が使えるかを判断している
                                     $sysName = (Invoke-SnmpGet -IP $ipRef -Community $community -OID ".1.3.6.1.2.1.1.5.0" -Version V2 -TimeOut 1000 -ErrorAction SilentlyContinue).Data
                                     $sysDescr = (Invoke-SnmpGet -IP $ipRef -Community $community -OID ".1.3.6.1.2.1.1.1.0" -Version V2 -TimeOut 1000 -ErrorAction SilentlyContinue).Data
                                     $sysUpTimeTicks = (Invoke-SnmpGet -IP $ipRef -Community $community -OID ".1.3.6.1.2.1.1.3.0" -Version V2 -TimeOut 1000 -ErrorAction SilentlyContinue).Data
@@ -4368,6 +4438,7 @@ $isNew = $true
                                     if ($sysDescr) {
                                         $success = $true
                                         
+                                        # 起動からの時間は 0.01 秒単位の数で届くので、「日 時 分」に直す
                                         $uptimeStr = ""
                                         if ($sysUpTimeTicks -and [int64]::TryParse($sysUpTimeTicks, [ref]$null)) {
                                             $ticks = [int64]$sysUpTimeTicks
@@ -4382,6 +4453,7 @@ $isNew = $true
                                         }
                                         
                                         # Interfaces Table
+                                        # ポートの一覧: まず番号の一覧を読み、番号ごとに名前・状態・速度などを 1 つずつ問い合わせる
                                         $ifIndexes = Invoke-SnmpWalk -IP $ipRef -Community $community -OID "1.3.6.1.2.1.2.2.1.1" -Version V2 -TimeOut 1000 -ErrorAction SilentlyContinue
                                         $ifTable = @()
                                         foreach ($row in $ifIndexes) {
@@ -4398,6 +4470,7 @@ $isNew = $true
                                                 $inErrors = (Invoke-SnmpGet -IP $ipRef -Community $community -OID ".1.3.6.1.2.1.2.2.1.14.$idx" -Version V2 -TimeOut 500 -ErrorAction SilentlyContinue).Data
                                                 $outErrors = (Invoke-SnmpGet -IP $ipRef -Community $community -OID ".1.3.6.1.2.1.2.2.1.20.$idx" -Version V2 -TimeOut 500 -ErrorAction SilentlyContinue).Data
                                                 
+                                                # 速度は高速用の項目 (Mbps 単位) を優先し、無ければ bps 単位の項目を Mbps に直す
                                                 $speedStr = ""
                                                 if ($highSpeed -and $highSpeed -ne "Null" -and [int64]$highSpeed -gt 0) {
                                                     $speedStr = "$highSpeed Mbps"
@@ -4428,6 +4501,7 @@ $isNew = $true
                                         }
                                         
                                         # Routing Table
+                                        # 経路表 (宛先ごとに、次にどこへ渡すかの一覧)。type と proto は番号で届くので、読める名前に直す
                                         $routeRows = Invoke-SnmpWalk -IP $ipRef -Community $community -OID ".1.3.6.1.2.1.4.21.1.1" -Version V2 -TimeOut 1000 -ErrorAction SilentlyContinue
                                         $routingTable = @()
                                         foreach ($rRow in $routeRows) {
@@ -4477,6 +4551,7 @@ $isNew = $true
                                         }
                                         
                                         # ARP Table
+                                        # ARP 表 (IP アドレスと MAC アドレスの対応表)。OID の末尾が「ポート番号.IP アドレス」になっているので、そこからポートを取り出す
                                         $arpRows = Invoke-SnmpWalk -IP $ipRef -Community $community -OID ".1.3.6.1.2.1.4.22.1.3" -Version V2 -TimeOut 1000 -ErrorAction SilentlyContinue
                                         $arpTable = @()
                                         foreach ($aRow in $arpRows) {
@@ -4496,6 +4571,7 @@ $isNew = $true
                                         }
                                         
                                         # TCP Connections
+                                        # TCP の接続一覧。OID の末尾が「自分の IP (4 つ).自分のポート.相手の IP (4 つ).相手のポート」の 10 個の数になっている
                                         $tcpRows = Invoke-SnmpWalk -IP $ipRef -Community $community -OID ".1.3.6.1.2.1.6.13.1.1" -Version V2 -TimeOut 1000 -ErrorAction SilentlyContinue
                                         $tcpConnections = @()
                                         foreach ($tRow in $tcpRows) {
@@ -4534,6 +4610,7 @@ $isNew = $true
                                         }
                                         
                                         # CPU Load
+                                        # CPU の使用率。コアごとの値を平均して 1 つにする
                                         $cpuLoad = $null
                                         $cpuLoads = Invoke-SnmpWalk -IP $ipRef -Community $community -OID ".1.3.6.1.2.1.25.3.3.1.2" -Version V2 -TimeOut 1000 -ErrorAction SilentlyContinue
                                         if ($cpuLoads) {
@@ -4551,6 +4628,8 @@ $isNew = $true
                                         }
                                         
                                         # Memory/Storage
+                                        # メモリとディスク。値は「単位の大きさ × 個数」で届くのでバイトに直す。
+                                        # 同じ種類が複数あると、最後に読んだものが残る
                                         $ramUsed = $null; $ramTotal = $null
                                         $diskUsed = $null; $diskTotal = $null
                                         $storageIndexes = Invoke-SnmpWalk -IP $ipRef -Community $community -OID ".1.3.6.1.2.1.25.2.3.1.1" -Version V2 -TimeOut 1000 -ErrorAction SilentlyContinue
@@ -4580,6 +4659,8 @@ $isNew = $true
                                         }
                                         
                                         # Vendor Details
+                                        # 注意: ここの値は機器から読んだものではなく、固定の見本の値。画像の種類や機器名から種類を推測して、同じ値を返すだけ。
+                                        # 温度や電池残量の実際の値ではないので、実機の値として扱わないこと
                                         $vendor = @{}
                                         if ($devRef.image -eq "camera" -or $devRef.name -like "*カメラ*") {
                                             $vendor.type = "Camera"
@@ -4602,6 +4683,8 @@ $isNew = $true
                                         }
                                         
                                         # Enhance interface data with errors/discards
+                                        # エラー数と破棄数は、監視の処理が集めた値で上書きする。集めた値が無いポートは 0 にする
+                                        # (上のポート一覧で読んだ inErrors / outErrors は、ここで置き換わる)
                                         $ifErrors = if ($syncHash.InterfaceErrors.ContainsKey($ipRef)) { $syncHash.InterfaceErrors[$ipRef] } else { @{} }
                                         $enhancedInterfaces = foreach ($iface in $ifTable) {
                                             $idx = [string]$iface.index
@@ -4681,9 +4764,12 @@ $isNew = $true
                             Write-JsonResponse $respRef @{ error = "SNMP details error: $($_.Exception.Message)" } 500
                         }
                     }
+                    # 応答は別スレッドが返すので、ここでは閉じずに次の要求の受付へ進む
                     continue
                 }
                 elseif ($urlPath -eq "/api/test-results" -and $method -eq "POST") {
+                    # 【画面の自動テストの結果の保存】app.js の自動テストが送った本文を、そのまま system\test_results.json に保存する
+                    # 入力: 結果の JSON  結果: { status: "success" }
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $testResultsPath = Join-Path $syncHash.PSScriptRoot "test_results.json"
@@ -4692,6 +4778,11 @@ $isNew = $true
                     Write-JsonResponse $response @{ status = "success" }
                 }
                 elseif ($urlPath -eq "/api/device/edit" -and $method -eq "POST") {
+                    # 【機器の編集】機器の設定を変更する。IP アドレスの変更にも対応する
+                    # 入力: { oldIp, newIp, 変更する項目 }  結果: 成功 { status: "success" } / 不正な IP は 400、変更先の IP が使用中なら 409
+                    # 送らなくても今の値が残る項目: SNMP・OBR・保守連絡先・種類・URL・監視方式・ポート・リモート設定
+                    # 送らないと標準値に戻る項目: community・name・group・enabled・image・connectedTo。画面からは必ず送ること
+                    # 変更するときの注意: 機器ごとの表を新しく増やしたら、下の「IP アドレスの変更」にも移し替えの処理を足すこと
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $payload = $jsonBody | ConvertFrom-Json
@@ -4745,6 +4836,7 @@ $isNew = $true
                         try {
                             $oldGroup = if ($syncHash.Group.ContainsKey($oldIp)) { $syncHash.Group[$oldIp] } else { "" }
 
+                            # IP アドレスの変更: 機器のデータは IP をキーにしているので、一覧・CSV・履歴・統計・各表を新しい IP へ移し替える
                             if ($oldIp -ne $newIp) {
                                 if (-not ($syncHash.Devices -contains $newIp)) {
                                     $newArr = [System.Collections.Generic.List[string]]::new()
@@ -4757,6 +4849,7 @@ $isNew = $true
                                     # Rename CSV file and rotated files if they exist
                                     $oldSafeIp = $oldIp -replace '[\\/:*?"<>|]', '_'
                                     $newSafeIp = $newIp -replace '[\\/:*?"<>|]', '_'
+                                    # 記録の CSV は、今のセッションのフォルダの中だけ新しい名前に変える (以前のセッションのものは変えない)
                                     $oldCsvPath = Join-Path $syncHash.SessionDir "${oldSafeIp}.csv"
                                     $newCsvPath = Join-Path $syncHash.SessionDir "${newSafeIp}.csv"
                                     if (Test-Path $oldCsvPath) {
@@ -4771,6 +4864,7 @@ $isNew = $true
                                     try { Rename-ObrHistoryFiles -SessionDir $syncHash.SessionDir -OldIp $oldIp -NewIp $newIp }
                                     catch { Write-Host "OBR history rename failed: $($_.Exception.Message)" -ForegroundColor Yellow }
                                     
+                                    # メモリ上の履歴と統計は引き継ぐ。無ければ空のものを作り、監視の処理がそのまま書き込めるようにする
                                     if ($syncHash.History.ContainsKey($oldIp)) {
                                         $syncHash.History[$newIp] = $syncHash.History[$oldIp]
                                         $syncHash.History.Remove($oldIp)
@@ -4794,6 +4888,7 @@ $isNew = $true
                                             })
                                     }
 
+                                    # 古い IP の項目を消す。新しい IP の値は、このあとの共通の処理で入れる
                                     if ($syncHash.Status.ContainsKey($oldIp)) { $syncHash.Status.Remove($oldIp) }
                                     if ($syncHash.Traffic.ContainsKey($oldIp)) { $syncHash.Traffic.Remove($oldIp) }
                                     
@@ -4829,6 +4924,7 @@ $isNew = $true
                                 }
                             }
 
+                            # グループが変わったら、構成図で保存していた位置を消す
                             if ($oldGroup -ne $group) {
                                 $syncHash.X[$newIp] = $null
                                 $syncHash.Y[$newIp] = $null
@@ -4857,6 +4953,7 @@ $isNew = $true
                             $syncHash.Port[$newIp] = $portVal
 
                             # Update Remote configuration
+                            # リモート接続の設定: 届いたパスワードは暗号化して持つ。空で届いたときは今のパスワードを残す
                             if ($null -ne $payload.remote) {
                                 $rHash = @{}
                                 if ($payload.remote -is [System.Collections.IDictionary]) {
@@ -4919,6 +5016,8 @@ $isNew = $true
                     }
                 }
                 elseif ($urlPath -eq "/api/devices/reorder" -and $method -eq "POST") {
+                    # 【並び順とグループの保存】入力: 新しい順の配列 [{ ip, group }, ...]  結果: { status: "success" } / 本文が無いとき 400
+                    # 変更するときの注意: group を省くと「グループなし」になるので、画面からは今のグループも送ること
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $payload = $jsonBody | ConvertFrom-Json
@@ -4942,6 +5041,7 @@ $isNew = $true
                                 }
                             }
                             
+                            # 登録されていない IP は捨て、送られなかった機器は末尾に足す。送信の漏れで機器が消えないようにするため
                             $validArr = [System.Collections.Generic.List[string]]::new()
                             foreach ($ip in $newArr) {
                                 if ($syncHash.Devices -contains $ip) { $validArr.Add($ip) }
@@ -4964,6 +5064,8 @@ $isNew = $true
                     }
                 }
                 elseif ($urlPath -eq "/api/devices/positions" -and $method -eq "POST") {
+                    # 【構成図の位置の保存】入力: [{ ip, x, y }, ...]  結果: { status: "success" } / 本文が無いとき 400
+                    # -Routine を付けると、変更前の控え (スナップショット) を作る間隔が 60 秒以上あく
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $payload = $jsonBody | ConvertFrom-Json
@@ -4990,6 +5092,7 @@ $isNew = $true
                     }
                 }
                 elseif ($urlPath -eq "/api/device/toggle" -and $method -eq "POST") {
+                    # 【監視のオン・オフの切り替え】入力: { ip }  結果: { status, enabled: 切り替え後の値 } / 未登録は 404、ip が無いときは 400
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $payload = $jsonBody | ConvertFrom-Json
@@ -5016,6 +5119,9 @@ $isNew = $true
                     }
                 }
                 elseif ($urlPath -eq "/api/devices/import" -and $method -eq "POST") {
+                    # 【機器一覧の取り込み】今の機器をすべて消して、届いた一覧に置き換える (追加ではなく入れ替え)
+                    # 入力: 機器の配列  結果: { status, count: 取り込んだ台数 } / 有効な機器が 1 台も無いとき 400
+                    # 有効な機器が 1 台も無ければ何も消さない。間違ったファイルで一覧が空にならないようにするため
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $payload = $jsonBody | ConvertFrom-Json
@@ -5102,8 +5208,13 @@ $isNew = $true
                     $payload = $jsonBody | ConvertFrom-Json
 
                     if ($payload.ips -and $payload.action) {
+                        # 【複数の機器への一括操作】入力: { ips: [...], action, group }  結果: { status: "success" } / ips か action が無いとき、知らない action のとき 400
+                        # action は pause・disable (監視を止める) / resume・enable (再開) / delete (削除) / change-group (グループの変更)
+                        # なぜ知らない action を 400 にするか: 成功を返すと、名前を間違えた呼び出しが「何も変わらないのに成功」になり、誤りに気づけないため
+                        # 変更するときの注意: action を増やしたら、下の elseif と app.js の doBulkAction の呼び出しをそろえること
                         $action = $payload.action.Trim().ToLower()
                         $ips = @($payload.ips)
+                        $isKnownAction = $true
                         
                         [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
                         try {
@@ -5174,19 +5285,29 @@ $isNew = $true
                                     }
                                 }
                             }
+                            else {
+                                $isKnownAction = $false
+                            }
                         }
                         finally {
                             [System.Threading.Monitor]::Exit($syncHash.DevicesLock)
                         }
                         
-                        Save-DevicesJson
-                        Write-JsonResponse $response @{ status = "success" }
+                        if ($isKnownAction) {
+                            Save-DevicesJson
+                            Write-JsonResponse $response @{ status = "success" }
+                        }
+                        else {
+                            Write-JsonResponse $response @{ error = "Unknown action" } 400
+                        }
                     }
                     else {
                         Write-JsonResponse $response @{ error = "Missing ips or action" } 400
                     }
                 }
                 elseif ($urlPath -eq "/api/config" -and $method -eq "GET") {
+                    # 【設定の読み出し】入力: なし  結果: 今の設定の一覧
+                    # メールのパスワードは本物を返さず、設定済みなら "********" を返す。保存のときに "********" が届けば「変更なし」と判断する
                     Write-JsonResponse $response @{ 
                         pollInterval             = $syncHash.PollInterval
                         pingDataSize             = $syncHash.PingDataSize
@@ -5223,6 +5344,11 @@ $isNew = $true
                     }
                 }
                 elseif ($urlPath -eq "/api/config" -and $method -eq "POST") {
+                    # 【設定の保存】届いた項目だけを動作中の設定に反映し、config.json に保存する
+                    # 入力: 変更する設定の項目 (送らなかった項目は今の値のまま)
+                    # 結果: 成功なら status = "success" と今の設定 / 保存に失敗したら 500 と理由。その場合も動作中の設定は新しいまま
+                    # 数値は範囲を確かめ、範囲外の値は捨てる項目と、範囲内に丸める項目がある。どちらかは項目ごとのコードを見ること
+                    # 変更するときの注意: 項目を増やすときは、GET の応答・下の $configObj・起動時の読み込み (Import-ConfigToSyncHash) も合わせて直す
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $payload = $jsonBody | ConvertFrom-Json
@@ -5346,6 +5472,7 @@ if ($null -ne $payload.sslWarnDays) {
                     $configSaved = $true
                     # Save to file for persistence (DPAPI暗号化適用)
                     try {
+                        # config.json に書く内容。動作中の設定から作り直すので、ここに無い項目は保存のたびにファイルから消える
                         $configObj = @{
                             pollInterval             = $syncHash.PollInterval
                             pingDataSize             = $syncHash.PingDataSize
@@ -5392,6 +5519,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                         try { [System.IO.File]::AppendAllText((Join-Path $PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Failed to save config.json: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {}
                     }
                     if ($configSaved) {
+                        # 保存後の設定を返す (メールの設定など、一部の項目は含まない)
                         Write-JsonResponse $response @{ 
                             status                  = "success"
                             pollInterval            = $syncHash.PollInterval
@@ -5423,6 +5551,9 @@ sslWarnDays              = $syncHash.SslWarnDays
                 }
                 elseif ($urlPath -eq "/api/config/export" -and $method -eq "GET") {
                     # One-click full backup JSON (devices + config + positions)
+                    # 【設定と機器一覧のバックアップの書き出し】config.json と devices.json を 1 つのファイルにまとめてダウンロードさせる
+                    # 入力: なし  結果: { version, exportDate, systemConfig, devices } のファイル
+                    # パスワードは保存されている暗号化された形のまま入る。暗号化はこの PC のこのユーザーに結び付くので、別の PC では復号できない
                     $devicesJsonContent = if (Test-Path $devicesFileJson) { Get-Content $devicesFileJson -Raw -Encoding UTF8 | ConvertFrom-Json } else { @() }
                     # -Encoding UTF8: BOM のないファイルでも日本語の機器名が文字化けしないように
                     $configJsonContent = if (Test-Path $configFileJson) { Get-Content $configFileJson -Raw -Encoding UTF8 | ConvertFrom-Json } else { @{} }
@@ -5442,10 +5573,15 @@ sslWarnDays              = $syncHash.SslWarnDays
                     $response.ContentLength64 = $bytes.Length
                     $response.OutputStream.Write($bytes, 0, $bytes.Length)
                     $response.OutputStream.Close()
+                    # 応答は閉じ終えたので、次の要求の受付へ進む
                     continue
                 }
                 elseif ($urlPath -eq "/api/config/import" -and $method -eq "POST") {
                     # Restore from full backup JSON
+                    # 【バックアップからの復元】書き出したファイルから、設定と機器一覧を戻す
+                    # 入力: { systemConfig, devices } のどちらか、または両方  結果: 成功時は message 付き / どちらも無いとき 400
+                    # 機器一覧は入れ替えになる。ただし有効な機器が 1 台も無ければ、今の機器一覧はそのまま残す
+                    # 日本語のメッセージが Base64 になっているのは、文字コードの問題を避けるための以前からの書き方
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $payload = $jsonBody | ConvertFrom-Json
@@ -5513,6 +5649,8 @@ sslWarnDays              = $syncHash.SslWarnDays
                 }
                 elseif ($urlPath -eq "/api/webhook/test" -and $method -eq "POST") {
                     # Test Webhook endpoint (Async ThreadPool execution)
+                    # 【Webhook のテスト送信】入力: { url } (省略すると保存済みの URL)  結果: 成功 / URL が無いとき 400 / 送信に失敗したら 500
+                    # 外部のサービスの応答を待つので、別スレッドで送る
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $payload = $jsonBody | ConvertFrom-Json
@@ -5538,6 +5676,10 @@ sslWarnDays              = $syncHash.SslWarnDays
                     }
                 }
                 elseif ($urlPath -eq "/api/mtr" -and $method -eq "GET") {
+                    # 【経路診断 (tracert)】宛先までに通る機器を順に調べる。実行は同時に 1 つだけ
+                    # 入力: ?action=status (経過を見る) / ?action=stop (止める) / ?ip=宛先 (開始する)
+                    # 結果: status は { running, output }、stop は { status: "stopping" または "not_running" }、開始は { status: "started" } / すでに実行中なら 409
+                    # 画面は開始したあと status を繰り返し呼んで、たまった出力を表示する
                     $targetIp = $request.QueryString["ip"]
                     $action = $request.QueryString["action"] # "start", "status", or "stop"
                     
@@ -5584,6 +5726,8 @@ sslWarnDays              = $syncHash.SslWarnDays
                         $syncHash.MtrState.Process = $null
                         $syncHash.MtrState.StopRequested = $false
 
+                        # 別スレッドで tracert を動かし、出力を 1 行ずつ $syncHash.MtrState.Output にためる。
+                        # tracert の出力は日本語の Windows では Shift_JIS なので、そのように読む
                         $mtrTaskScript = {
                             param($tIp, $sync)
                             try {
@@ -5642,6 +5786,8 @@ sslWarnDays              = $syncHash.SslWarnDays
                     }
                 }
                 elseif ($urlPath -eq "/api/history" -and $method -eq "GET") {
+                    # 【機器の履歴 (グラフ用)】CSV の記録から直近 1000 行を返す
+                    # 入力: ?ip=機器の IP  結果: { status, data: [行, ...] } / ip が不正なとき 400、記録が無いとき 404
                     $ip = $request.QueryString["ip"]
                     if (-not $ip) {
                         Write-JsonResponse $response @{ error = "Missing ip" } 400
@@ -5671,6 +5817,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                             # 直近1000行だけをリングバッファで保持 (ファイル全体をメモリに読み込まない)
                             $dataLines = [System.Collections.Generic.Queue[string]]::new(1024)
                             $headerLine = $null
+                            # 分割された古いファイル (_1) があれば先に読み、そのあと今のファイルを読む (時刻の順になるように)
                             $segFiles = if (Test-Path $rot1Path) { @($rot1Path, $csvPath) } else { @($csvPath) }
                             foreach ($sf in $segFiles) {
                                 # 監視ループが追記中でも読めるよう FileShare.ReadWrite で開き、読み終えたら必ず閉じる
@@ -5701,6 +5848,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                             if ($null -ne $headerLine) { $tailLines.Add($headerLine) }
                             foreach ($dl in $dataLines) { $tailLines.Add($dl) }
                             $rawRows = if ($tailLines.Count -gt 1) { @($tailLines | ConvertFrom-Csv) } else { @() }
+                            # CSV の見出しは英語の場合と日本語の場合があるので、どちらからでも読み、両方の名前で返す
                             $normalizedData = foreach ($r in $rawRows) {
                                 $ts = if ($r.Timestamp) { $r.Timestamp } elseif ($r.'タイムスタンプ') { $r.'タイムスタンプ' } else { "" }
                                 $lat = if ($null -ne $r.Latency_ms -and $r.Latency_ms -ne "") { $r.Latency_ms } elseif ($null -ne $r.'遅延_ms' -and $r.'遅延_ms' -ne "") { $r.'遅延_ms' } else { "0" }
@@ -5733,6 +5881,8 @@ sslWarnDays              = $syncHash.SslWarnDays
                     }
                 }
                 elseif ($urlPath -eq "/api/obr/history" -and $method -eq "GET") {
+                    # 【OBR の無線の履歴】入力: ?ip=機器の IP  結果: ObrStatus.psm1 の Get-ObrHistoryView の内容に status と loggingEnabled を足したもの
+                    # loggingEnabled は、記録が止まっているときに画面で知らせるために返す
                     $ip = $request.QueryString["ip"]
                     if (-not $ip -or $ip -notmatch '^[a-zA-Z0-9\.\-]+$') {
                         Write-JsonResponse $response @{ error = "Invalid IP address" } 400
@@ -5754,6 +5904,11 @@ sslWarnDays              = $syncHash.SslWarnDays
                     }
                 }
                 elseif ($urlPath -eq "/api/iperf" -and $method -eq "GET") {
+                    # 【帯域の計測 (iperf3)】相手の機器との間で実際にデータを流し、通信の速さを測る。実行は同時に 1 つだけ
+                    # 入力: ?action=status (経過を見る) / ?action=stop (止める) / ?ip=宛先&t=秒数 (1〜3600、標準は 5)&opts=追加オプション&bw=しきい値 Mbps (開始する)
+                    # 結果: status は { running, output, command }、stop は { status: "stopping" または "not_running" }、開始は { status: "started" }
+                    # 失敗: 入力が不正なとき 400、すでに計測中のとき 409、iperf3.exe が無いとき 404
+                    # 計測は別スレッドで進み、出力を $syncHash.IperfState.Output にためる。画面は action=status を繰り返し呼んで表示する
                     $targetIp = $request.QueryString["ip"]
                     $duration = $request.QueryString["t"]
                     $customOpts = $request.QueryString["opts"]
@@ -5840,6 +5995,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                             }
                             
                             # 非同期実行用のスクリプトブロック
+                            # 計測の状態を初期化してからスレッドを始める。先に Running を立てるので、直後に来た開始の要求は 409 で断られる
                             $syncHash.IperfState.Running = $true
                             $syncHash.IperfState.Output = ""
                             $syncHash.IperfState.Command = "iperf3 $cmdArgs"
@@ -5853,6 +6009,8 @@ sslWarnDays              = $syncHash.SslWarnDays
                             $bwThreshMbps = if ($null -ne $syncHash.BwThreshMbps -and $syncHash.BwThreshMbps -gt 0) { [double]$syncHash.BwThreshMbps } else { 10.0 }
                             if ($bwThreshParam -match '^\d+(\.\d+)?$') { $bwThreshMbps = [double]$bwThreshParam }
 
+                            # 計測の本体 (別スレッドで動く)。流れ: iperf3 を起動 → 一時ファイルの増えた分を読み続ける → 終了後に統計をまとめてログと画面へ出す
+                            # 接続に失敗してデータが 1 行も取れなければ、今回の記録を消してログを計測前の内容に戻す
                             $iperfTaskScript = {
                                 param($exe, $tIp, $dur, $opts, $sync, $sessDir, $bwThresh, $reportsDir, $iperfModulePath)
                                 Import-Module $iperfModulePath -DisableNameChecking -ErrorAction Stop
@@ -5861,6 +6019,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                                 
                                 # ログ保存先（機器別ログ iperf_${safeIp}.log の1つだけに一本化）
                                 $primaryLogFile = Join-Path $sessDir "iperf_${safeIp}.log"
+                                # 計測前のログの内容を控えておく。失敗したときに、この内容へ戻すために使う
                                 $preExecLines = if (Test-Path $primaryLogFile) {
                                     try { [System.IO.File]::ReadAllLines($primaryLogFile, [System.Text.Encoding]::UTF8) } catch { @() }
                                 }
@@ -5963,6 +6122,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                                     }
 
                                     # バイトオフセット追跡によるリアルタイム追尾ループ
+                                    # どこまで読んだかを覚えておき、ファイルが増えた分だけを読む。計測中も出力を少しずつ画面へ出すため
                                     [long]$byteOffset = 0
                                     while (-not $proc.HasExited) {
                                         Start-Sleep -Milliseconds 200
@@ -6023,6 +6183,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                                 finally {
                                     try { if (Test-Path $tmpLiveLog) { Remove-Item $tmpLiveLog -Force -ErrorAction SilentlyContinue } } catch {}
                                     try {
+                                        # 残った一時ファイルを消す。名前に tmp / temp を含む .log はすべて消えるので、残したいログにこの名前を使わないこと
                                         Get-ChildItem -Path $sessDir, $reportsDir -Filter "*tmp*.log" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
                                         Get-ChildItem -Path $sessDir, $reportsDir -Filter "*temp*.log" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
                                     }
@@ -6040,6 +6201,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                                         # UDPモード判定: コマンドオプションに -u/--udp が含まれるか、ログに出現するか
                                         $isUdpMode = ($iperfArgs -match '(\s|^)-u(\s|$)' -or $iperfArgs -match '--udp' -or ($opts -and ($opts -match '(\s|^)-u(\s|$)' -or $opts -match '--udp')))
                                         
+                                        # ログの各行から、毎秒の値と最後の合計を集める。行の形は iperf3 の出力に合わせてあるので、版の違いで形が変わると読めなくなる
                                         $bwValues = [System.Collections.Generic.List[double]]::new()
                                         $transferValues = [System.Collections.Generic.List[double]]::new() # MBytes
                                         $jitterValues = [System.Collections.Generic.List[double]]::new() # ms
@@ -6136,6 +6298,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                                             }
                                         }
 
+                                        # 毎秒の帯域から、平均・最大・最小・中央値・ばらつき (標準偏差) と、しきい値以上だった割合を計算する
                                         if ($bwValues.Count -gt 0) {
                                             $n = $bwValues.Count
                                             $avg = ($bwValues | Measure-Object -Average).Average
@@ -6178,6 +6341,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                                                 $maxJit = if ($jitterValues.Count -gt 0) { ($jitterValues | Measure-Object -Maximum).Maximum } else { 0.0 }
                                                 if ($null -ne $udpFinalJitter -and $udpFinalJitter -gt 0) { $avgJit = $udpFinalJitter }
 
+                                                # UDP の評価: 損失 0% かつ揺らぎ 5ms 未満なら優秀、損失 1% 未満かつ揺らぎ 20ms 未満なら良好、それ以外は要調査
                                                 $evalUdp = if ($hasUdpLossInfo -and $udpLossPercent -eq 0.0 -and $avgJit -lt 5.0) {
                                                     $iL.evalUdpGood
                                                 }
@@ -6209,6 +6373,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                                             }
                                             else {
                                                 # ─── TCP モード専用サマリー ───
+                                                # TCP の評価: 再送が 1 回でもあれば注意、無ければ優秀
                                                 $evalTcp = if ($hasTcpRetr -and $tcpRetransmits -gt 0) {
                                                     $iL.evalTcpWarn + " ($tcpRetransmits 回)"
                                                 }
@@ -6253,6 +6418,8 @@ sslWarnDays              = $syncHash.SslWarnDays
                                             }
 
                                             # コネクションエラーまたは完全失敗の場合、今回の実行ブロックをファイルから自動ロールバック
+                                            # ここはデータの行が 0 件のときだけ通るので、最後の条件により必ず実行される。今回の記録を消して計測前の内容に戻す
+                                            # 接続の失敗以外でデータが無かったとき (利用者が止めたときなど) も、同じ「コネクションエラー」の表示になる
                                             if ($isConnError -or $sync.IperfState.StopRequested -or ($bwValues.Count -eq 0)) {
                                                 try {
                                                     if ($preExecLines -and $preExecLines.Count -gt 0) {
@@ -6302,6 +6469,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                 }
                 elseif ($urlPath -eq "/api/iperf/log" -and $method -eq "GET") {
                     # Latest device-specific iperf log download endpoint
+                    # 入力: ?ip=機器の IP (省略すると一番新しいログ)  結果: ログの中身 / 無いとき 404
                     $targetIp = $request.QueryString["ip"]
                     $targetSafeIp = if ($targetIp) { $targetIp -replace '[\\/:*?"<>|]', '_' } else { "" }
                     $primaryLog = if ($targetSafeIp) {
@@ -6312,6 +6480,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                     }
                     if ($primaryLog -and (Test-Path $primaryLog)) {
                         try {
+                            # 渡す前に Clean-IperfLogLines で不要な行を取り除く。行が減ったらファイルも書き直す
                             $rawL = [System.IO.File]::ReadAllLines($primaryLog, [System.Text.Encoding]::UTF8)
                             $cleanL = Clean-IperfLogLines $rawL
                             if ($cleanL.Count -gt 0) {
@@ -6337,6 +6506,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                 elseif ($urlPath -eq "/api/iperf/remote-log" -and $method -eq "GET") {
                     # UDP 計測で受け取ったサーバー側のログのダウンロード。ip がなければ最新のものを返す
                     # 機器の IP はファイル名に使うので、パスの区切りなどの文字を置き換えてから使う
+                    # 入力: ?ip=機器の IP  結果: ログの中身 / 無いとき 404
                     $targetIp = $request.QueryString["ip"]
                     $remoteLog = if ($targetIp) {
                         Join-Path $syncHash.SessionDir ("remote_iperf_" + ($targetIp -replace '[\\/:*?"<>|]', '_') + ".log")
@@ -6357,6 +6527,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                     }
                 }
                 elseif ($urlPath -eq "/api/iperf/server/status" -and $method -eq "GET") {
+                    # 【iperf3 サーバーの状態】入力: なし  結果: { status, running, port, startTime, output, logFile }
                     $st = $syncHash.IperfServerState
                     Write-JsonResponse $response @{
                         status    = "success"
@@ -6368,6 +6539,9 @@ sslWarnDays              = $syncHash.SslWarnDays
                     }
                 }
                 elseif ($urlPath -eq "/api/iperf/server/start" -and $method -eq "POST") {
+                    # 【iperf3 サーバーの開始】このPCを計測の相手にする。他の機器からの計測を受け付ける
+                    # 入力: { port } (省略すると 5201)  結果: { status, port, message } / すでに動作中なら 409、iperf3.exe が無いとき 404
+                    # 止めるまで別スレッドで動き続け、出力を $syncHash.IperfServerState.Output と iperf_server.log に書く
                     if ($syncHash.IperfServerState.Running) {
                         Write-JsonResponse $response @{ error = "iperf3 server is already running" } 409
                         continue
@@ -6456,6 +6630,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                                 }
 
                                 [long]$byteOffset = 0
+                                # /api/iperf/server/stop が Running を false にするか、iperf3 が終わるまで、増えた出力を読み続ける
                                 while (-not $proc.HasExited -and $sync.IperfServerState.Running) {
                                     Start-Sleep -Milliseconds 300
                                     if (-not (Test-Path $tmpLiveLog)) { continue }
@@ -6554,6 +6729,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                     }
                 }
                 elseif ($urlPath -eq "/api/iperf/server/stop" -and $method -eq "POST") {
+                    # 【iperf3 サーバーの停止】入力: なし  結果: { status: "stopped" または "not_running" }
                     if ($syncHash.IperfServerState.Running) {
                         $syncHash.IperfServerState.Running = $false
                         $srvProc = $syncHash.IperfServerState.Process
@@ -6571,6 +6747,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                     }
                 }
                 elseif ($urlPath -eq "/api/iperf/server/log" -and $method -eq "GET") {
+                    # 【iperf3 サーバーのログのダウンロード】入力: なし  結果: ログの中身 / 無いとき 404
                     $serverLog = Join-Path $syncHash.SessionDir "iperf_server.log"
                     if ($serverLog -and (Test-Path $serverLog)) {
                         $logBytes = [System.IO.File]::ReadAllBytes($serverLog)
@@ -6586,10 +6763,14 @@ sslWarnDays              = $syncHash.SslWarnDays
                     }
                 }
                 elseif ($urlPath -eq "/api/iperf/server/clear-log" -and $method -eq "POST") {
+                    # 【iperf3 サーバーの表示の消去】画面用にためた出力だけを消す。iperf_server.log は消さない
                     $syncHash.IperfServerState.Output = ""
                     Write-JsonResponse $response @{ status = "cleared" }
                 }
                 elseif ($urlPath -eq "/api/device/upload-image" -and $method -eq "POST") {
+                    # 【機器の画像のアップロード】画像を public\uploads に保存し、画面から使う URL を返す
+                    # 入力: ヘッダー X-Device-IP と X-File-Name、本文は画像そのもの
+                    # 結果: { status, path } / ヘッダーが無いとき 400、大きすぎるとき 413 (上限 10MB)、画像以外は 415
                     $ip = $request.Headers["X-Device-IP"]
                     $filename = $request.Headers["X-File-Name"]
                     $maxUploadBytes = 10MB
@@ -6615,6 +6796,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                         $safeFilename = [System.IO.Path]::GetFileName($filename) -replace '[\\/:*?"<>|\x00-\x1f%#]', '_'
                         $destPath = Join-Path $uploadsDir "$($safeIp)_$safeFilename"
 
+                        # 事前に申告されたサイズが正しいとは限らないので、受け取りながらも数えて、上限を超えたら保存をやめて消す
                         $inputStream = $request.InputStream
                         $fileStream = [System.IO.File]::Create($destPath)
                         $totalBytes = 0
@@ -6642,6 +6824,9 @@ sslWarnDays              = $syncHash.SslWarnDays
                     }
                 }
                 elseif ($urlPath -eq "/api/scan" -and $method -eq "GET") {
+                    # 【ネットワークの検索】指定した範囲に Ping を送り、応答した機器の情報を集める
+                    # 入力: ?start=開始 IP&end=終了 IP (同じ /24、つまり左から 3 つの数が同じ範囲だけ)
+                    # 結果: { activeIps: [...], hosts: [{ ip, name, mac, kind }] } / 入力が不正なとき 400
                     $startIp = $request.QueryString["start"]
                     $endIp = $request.QueryString["end"]
                     
@@ -6676,6 +6861,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                                 try {
                                     $activeIps = [System.Collections.Generic.List[string]]::new()
                                     $ttlByIp = @{}
+                                    # 全アドレスへ同時に Ping を送り、1.5 秒で打ち切る。1 台ずつだと、応答の無いアドレスの分だけ待ち時間が積み重なるため
                                     $pingTasks = @()
                                     for ($i = $startNum; $i -le $endNum; $i++) {
                                         $target = "$base.$i"
@@ -6751,6 +6937,8 @@ sslWarnDays              = $syncHash.SslWarnDays
                     }
                 }
                 elseif ($urlPath -eq "/api/traceroute" -and $method -eq "GET") {
+                    # 【経路の確認】宛先までに通る機器を調べ、終わってからまとめて返す (経過を見ながら調べる /api/mtr とは別物)
+                    # 入力: ?target=宛先の IP  結果: { hops: [{ ip, latency }], reached } / 入力が不正なとき 400
                     $target = $request.QueryString["target"]
                     if (-not [string]::IsNullOrWhiteSpace($target)) {
                         $target = $target.Trim()
@@ -6804,6 +6992,9 @@ sslWarnDays              = $syncHash.SslWarnDays
                     }
                 }
                 elseif ($urlPath -eq "/api/email/test" -and $method -eq "POST") {
+                    # 【テストメールの送信】画面に入力中の値で試せるようにする。送らなかった項目は保存済みの値を使う
+                    # パスワードが "********" のときは、画面が本物を持っていないので保存済みの値を使う
+                    # 結果: 成功 { status, message } / 失敗は 500。外部のメールサーバーの応答を待つので別スレッドで送る
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $payload = $jsonBody | ConvertFrom-Json
@@ -6842,6 +7033,8 @@ sslWarnDays              = $syncHash.SslWarnDays
                     continue
                 }
                 elseif ($urlPath -eq "/api/syslog" -and $method -eq "GET") {
+                    # 【Syslog の受信記録】入力: なし
+                    # 結果: { logs: [...], enabled, 受信に使っているポートと起動時のエラー, rejectedCount: 登録外の機器から届いて捨てた数, rejectedLastIp }
                     $logs = @()
                     [System.Threading.Monitor]::Enter($syncHash.SyslogQueue.SyncRoot)
                     try {
@@ -6862,6 +7055,7 @@ sslWarnDays              = $syncHash.SslWarnDays
 }
                 }
                 elseif ($urlPath -eq "/api/syslog/clear" -and $method -eq "POST") {
+                    # 【Syslog の受信記録の消去】画面用にためた記録を消す。入力: なし  結果: { status: "success" }
                     [System.Threading.Monitor]::Enter($syncHash.SyslogQueue.SyncRoot)
                     try {
                         $syncHash.SyslogQueue.Clear()
@@ -6873,6 +7067,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                     Write-JsonResponse $response @{ status = "success" }
                 }
                 elseif ($urlPath -eq "/api/audit-logs" -and $method -eq "GET") {
+                    # 【操作履歴】audit.log の最後の 200 行を新しい順に返す。入力: なし  結果: { logs: [...] }
                     $auditFile = Join-Path $ReportsDir "audit.log"
                     $lines = @()
                     if (Test-Path $auditFile) {
@@ -6886,6 +7081,9 @@ sslWarnDays              = $syncHash.SslWarnDays
                     Write-JsonResponse $response @{ logs = $lines }
                 }
                 elseif ($urlPath -eq "/api/system/cleanup-reports" -and $method -eq "POST") {
+                    # 【古いレポートの手動削除】入力: { retentionDays } (省略すると設定の保存期間)
+                    # 結果: { status, deletedCount, freedMb, retentionDays, details }
+                    # 今のセッションのフォルダは Invoke-PurgeOldReports が残す
                     $retDays = $syncHash.LogRetentionDays
                     try {
                         $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
@@ -6911,6 +7109,7 @@ sslWarnDays              = $syncHash.SslWarnDays
                     }
                 }
                 elseif ($urlPath -eq "/api/web-check" -and $method -eq "GET") {
+                    # 【Web サイトと SSL 証明書の確認】入力: ?url=確認先  結果: Check-WebAndSslEndpoint の内容 / url が無いとき 400
                     $targetUrl = $request.QueryString["url"]
                     if ($targetUrl) {
                         # 応答の遅いURLだと最大4秒待つため、HTTP受付ループを止めないよう別スレッドで実行
@@ -6930,6 +7129,10 @@ sslWarnDays              = $syncHash.SslWarnDays
                     }
                 }
                 elseif ($urlPath -eq "/api/config-backup/run" -and $method -eq "POST") {
+                    # 【機器情報の控えの保存】監視ツールが持っている機器の情報を Reports\Configs\IP_日時.txt に書く
+                    # 入力: { ip }  結果: { status, filename } / ip が無いとき 400
+                    # 注意: 機器に接続して設定を取り出すのではなく、ツールが今持っている情報を書き出すだけ
+                    # 注意: コミュニティ名 (SNMP の合言葉) が平文で入る。このファイルを外へ渡すときは気を付けること
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $jsonBody = $reader.ReadToEnd()
                     $payload = $jsonBody | ConvertFrom-Json
@@ -6965,7 +7168,7 @@ Vendor Contact: $vendor
 SNMP Version: $(if ($syncHash.SnmpVersion.ContainsKey($ip)) { $syncHash.SnmpVersion[$ip] } else { "v2c" })
 Community: $(if ($syncHash.Community.ContainsKey($ip)) { $syncHash.Community[$ip] } else { "public" })
 Link Speed: $(if ($snmpD.speed) { $snmpD.speed } else { "N/A" })
-WiFi Band: $(if ($snmpD.wifi) { $snmpD.wifi } else { "N/A" })
+WiFi Band: $(if ($snmpD.wifiBand) { $snmpD.wifiBand } else { "N/A" })
 
 [INTERFACES & NEIGHBORS]
 $(if ($snmpD.neighbors) { "Neighbors: " + ($snmpD.neighbors -join ", ") } else { "No LLDP/CDP neighbors detected." })
@@ -6979,6 +7182,7 @@ $(if ($snmpD.neighbors) { "Neighbors: " + ($snmpD.neighbors -join ", ") } else {
                     }
                 }
                 elseif ($urlPath -eq "/api/config-backup/list" -and $method -eq "GET") {
+                    # 【機器情報の控えの一覧】新しい順に返す。入力: なし  結果: { backups: [{ filename, ip, timestamp, size }] }
                     $configsDir = Join-Path $ReportsDir "Configs"
                     $list = @()
                     if (Test-Path $configsDir) {
@@ -6996,6 +7200,9 @@ $(if ($snmpD.neighbors) { "Neighbors: " + ($snmpD.neighbors -join ", ") } else {
                     Write-JsonResponse $response @{ backups = $list }
                 }
                 elseif ($urlPath -eq "/api/config-backup/diff" -and $method -eq "GET") {
+                    # 【機器情報の控えの比較】入力: ?f1=ファイル名&f2=ファイル名  結果: { diff: [{ line, file1, file2, changed }] } / 無いとき 404
+                    # 同じ行番号どうしを比べるだけなので、途中に 1 行増えると、それより後ろはすべて「変更あり」になる
+                    # GetFileName でフォルダ部分を捨て、Configs の外のファイルを読めないようにしている
                     $file1 = $request.QueryString["f1"]
                     $file2 = $request.QueryString["f2"]
                     $configsDir = Join-Path $ReportsDir "Configs"
@@ -7026,6 +7233,7 @@ $(if ($snmpD.neighbors) { "Neighbors: " + ($snmpD.neighbors -join ", ") } else {
                     }
                 }
                 elseif ($urlPath -eq "/api/reports/export" -and $method -eq "GET") {
+                    # 【レポートの出力】入力: ?period=期間 (省略すると today)  結果: レポートの HTML
                     $period = if ($request.QueryString["period"]) { $request.QueryString["period"] } else { "today" }
                     $reportHtml = Generate-SessionReportHtml -sync $syncHash -period $period
                     $respBytes = [System.Text.Encoding]::UTF8.GetBytes($reportHtml)
@@ -7035,6 +7243,7 @@ $(if ($snmpD.neighbors) { "Neighbors: " + ($snmpD.neighbors -join ", ") } else {
                     $response.Close()
                 }
                 elseif ($urlPath -eq "/api/heartbeat") {
+                    # 【画面の接続の合図】画面が開いていることを知らせ、無通信での自動終了を防ぐ。入力: なし  結果: { status: "alive", time }
                     $syncHash.HasClientConnected = $true
                     $syncHash.LastClientActivity = [DateTime]::UtcNow
                     Write-JsonResponse $response @{ status = "alive"; time = [DateTime]::UtcNow.ToString("o") }
@@ -7042,6 +7251,9 @@ $(if ($snmpD.neighbors) { "Neighbors: " + ($snmpD.neighbors -join ", ") } else {
                 elseif ($urlPath -eq "/api/shutdown" -and $method -eq "POST") {
                     # reason=unload は「ブラウザを閉じた・再読み込みした」ときに自動で送られる合図
                     # (「監視終了」ボタンからの明示的な終了には付かない)
+                    # 【監視の終了】終了の予約をするだけで、実際に止めるのは受付ループの先頭 (PendingShutdownTime を過ぎたとき)
+                    # 入力: ?reason=unload (ブラウザを閉じたときの合図、任意)
+                    # 結果: { status: "success", message, waitingForIperf } / 無人運用でブラウザを閉じただけなら { status: "ignored" }
                     $isUnloadSignal = ($request.QueryString["reason"] -eq "unload")
                     if ($isUnloadSignal -and $syncHash.AutoShutdownOnDisconnect -eq $false) {
                         # 無人運用モードでは、ブラウザを閉じても監視を続ける (以前はこの合図で終了していた)
@@ -7062,6 +7274,9 @@ $(if ($snmpD.neighbors) { "Neighbors: " + ($snmpD.neighbors -join ", ") } else {
                     }
                 }
                 elseif ($urlPath -eq "/api/health" -and $method -eq "GET") {
+                    # 【死活確認】Watchdog が定期的に呼び、サーバーと Ping の処理が動いているかを確かめる
+                    # 入力: なし  結果: 正常なら 200、Ping の処理が止まっていれば 503。どちらも本文に状態を入れる
+                    # 変更するときの注意: この API だけは合言葉なしで呼べるので、パスワードなどの秘密の情報を足さないこと
                     $nowUtc = [DateTime]::UtcNow
                     $uptimeSec = if ($syncHash.StartTime) { [int]($nowUtc - $syncHash.StartTime).TotalSeconds } else { 0 }
                     $hasPingLoop = ($null -ne $syncHash.LastPingLoopUtc)
@@ -7095,10 +7310,14 @@ sessionDir       = $syncHash.SessionDir
                     Write-JsonResponse $response $healthData $statusCode
                 }
                 elseif ($urlPath -eq "/api/snapshots/list" -and $method -eq "GET") {
+                    # 【設定の控えの一覧】自動で残した config.json / devices.json の控えを返す。入力: なし  結果: { snapshots: [...] }
                     $snapshots = Get-ConfigSnapshots -backupDir $syncHash.BackupDir
                     Write-JsonResponse $response @{ snapshots = $snapshots }
                 }
                 elseif ($urlPath -eq "/api/snapshots/restore" -and $method -eq "POST") {
+                    # 【設定の控えからの復元】ファイルを控えの内容に戻し、動作中の設定にも読み込み直す
+                    # 入力: { fileName }  結果: { status, message, restoredFile } / fileName が無いとき 400、復元に失敗したら 500
+                    # 注意: ファイルを戻したあとの読み込み直しに失敗しても、成功を返す。その場合は再起動で反映される
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $payload = $reader.ReadToEnd() | ConvertFrom-Json
                     if ($null -eq $payload.fileName) {
@@ -7151,11 +7370,14 @@ sessionDir       = $syncHash.SessionDir
                     }
                 }
                 elseif ($urlPath -eq "/api/system/prerequisites" -and $method -eq "GET") {
+                    # 【動作に必要なものの確認】入力: なし  結果: Test-SystemPrerequisites の診断結果
                     $projRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
                     $diag = Test-SystemPrerequisites -projectRoot $projRoot
                     Write-JsonResponse $response $diag
                 }
                 elseif ($urlPath -eq "/api/system/install-module" -and $method -eq "POST") {
+                    # 【PowerShell モジュールのインストール】入力: { module } (省略すると SNMP)  結果: { status, message } / 失敗は 500
+                    # 別スレッドにしていないので、インストールが終わるまで他の API は待たされる
                     $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
                     $payload = $reader.ReadToEnd() | ConvertFrom-Json
                     $modName = if ($payload.module) { [string]$payload.module } else { "SNMP" }
@@ -7184,10 +7406,12 @@ sessionDir       = $syncHash.SessionDir
                     }
                 }
                 else {
+                    # どの API にも当てはまらなかったとき
                     Write-JsonResponse $response @{ error = "Not found" } 404
                 }
             }
             catch {
+                # 各 API の中で予期しないエラーが起きたときの受け皿。サーバーは止めずに 500 を返し、次の要求の受付へ進む
                 Write-JsonResponse $response @{ error = $_.Exception.Message } 500
             }
         }
