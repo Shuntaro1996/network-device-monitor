@@ -20,6 +20,18 @@ Add-Type -AssemblyName System.Security
 
 # ── 1. 秘密情報暗号化・復号 (Windows DPAPI) ───────────────────────────────────
 
+function Invoke-DpapiProtect {
+    # DPAPI を呼ぶ部分だけを分けた小さな関数。
+    # 暗号化の失敗は普通には起こせないので、テストでここだけを「必ず失敗する」ものに差し替えられるようにしている
+    # (tests/DeviceSave.Tests.ps1)。Export していないので、外からは呼べない
+    param([byte[]]$bytes)
+    return ,[System.Security.Cryptography.ProtectedData]::Protect(
+        $bytes,
+        $null,
+        [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+    )
+}
+
 function Protect-SecretString {
     <#
     .SYNOPSIS
@@ -31,23 +43,23 @@ function Protect-SecretString {
     .OUTPUTS
         "enc:" で始まる暗号文。入力が空なら空文字。すでに "enc:" で始まる値はそのまま返すので、二重には暗号化しません。
     .NOTES
-        【注意】暗号化に失敗すると、警告を出して入力をそのまま (平文のまま) 返します。
-        呼び出し側は、結果が "enc:" で始まるとは限らないことに注意してください。
+        暗号化に失敗すると例外にします。平文のまま返さないのは、呼び出し側がそのままファイルや画面へ
+        出してしまい、パスワードが読める形で残るのを防ぐためです。空文字を返さないのは、次の保存で
+        パスワードが消えてしまうためです。
+        【変更するときの注意】呼び出し側は、例外になってもよい場所で使ってください。
+        API の処理の中なら、Server.ps1 の共通の catch が画面へ 500 のエラーとして返します。
+        起動時の読み込みのように止めたくない場所では、Server.ps1 の Protect-SecretOrKeep を使います。
     #>
     param([string]$plainText)
     if ([string]::IsNullOrEmpty($plainText)) { return "" }
     if ($plainText.StartsWith("enc:")) { return $plainText } # 既に暗号化済み
     try {
         $bytes = [System.Text.Encoding]::UTF8.GetBytes($plainText)
-        $encBytes = [System.Security.Cryptography.ProtectedData]::Protect(
-            $bytes,
-            $null,
-            [System.Security.Cryptography.DataProtectionScope]::CurrentUser
-        )
+        $encBytes = Invoke-DpapiProtect $bytes
         return "enc:" + [System.Convert]::ToBase64String($encBytes)
     } catch {
-        Write-Warning "DPAPI encryption failed: $($_.Exception.Message)"
-        return $plainText
+        # 例外の文にパスワードを入れないこと (画面やログに表示されるため)
+        throw "パスワードを暗号化できなかったので、保存を中止しました: $($_.Exception.Message)"
     }
 }
 
@@ -435,12 +447,18 @@ function Save-DevicesJson {
     .DESCRIPTION
         一時ファイルへ書いてから置き換えるので、書き込みの途中で止まっても devices.json が壊れません。
         置き換える前に、今のファイルをスナップショットとして控えます。パスワードは暗号化して保存します。
+    .PARAMETER Routine
+        機器のドラッグや自動検出のような頻繁な保存で指定します。スナップショットを 1 分に 1 回に間引きます。
+        それ以外 (追加・編集・削除・インポートなど) は、元に戻せるよう必ずスナップショットを取ります。
     .OUTPUTS
-        保存できたら $true、できなければ $false。
+        保存できたら $true、できなければ $false。次のときは保存せず、今のファイルをそのまま残します。
+        - 起動時に devices.json を読めなかったとき ($syncHash.DevicesLoadFailed)。空の一覧で上書きして機器が全部消えるのを防ぎます。
+        - パスワードを暗号化できなかったとき。平文で保存するのを防ぎます。
     .NOTES
-        【注意】実際の監視中は、Server.ps1 の中にある同じ名前の関数 (-Routine 付き) が使われます。
-        こちらは主にテストから呼ばれており、OBR の設定 (obrEnabled / obrPassword) を保存しません。
-        保存する項目を増やすときは、Server.ps1 の関数を必ず直してください。
+        保存の処理はこの関数の 1 か所だけです。Server.ps1 の Save-DevicesJson は、この関数を呼ぶだけの入口です。
+        【変更するときの注意】devices.json に項目を増やすときは、下の $d に追加し、
+        Server.ps1 の読み込み (Import のところ) にも追加してください。
+        リモート設定 (remote) は項目を選ばずそのまま保存するので、追加は不要です。
     #>
     [CmdletBinding()]
     param(
@@ -450,7 +468,9 @@ function Save-DevicesJson {
 
         [Parameter(Mandatory = $false, Position = 1)]
         [Alias("Path")]
-        [object]$filePath = ""
+        [object]$filePath = "",
+
+        [switch]$Routine
     )
 
     # 引数の順序・型への柔軟対応 (Save-DevicesJson $syncHash または Save-DevicesJson $filePath または 順序逆)
@@ -481,6 +501,13 @@ function Save-DevicesJson {
         return $false
     }
 
+    if ($syncHash.DevicesLoadFailed) {
+        if ($syncHash.PSScriptRoot) {
+            try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Save-DevicesJson skipped: devices.json could not be loaded at startup`r`n", [System.Text.Encoding]::UTF8) } catch {}
+        }
+        return $false
+    }
+
     $filePath = [string]$filePath
     if ([string]::IsNullOrWhiteSpace($filePath)) {
         if ($syncHash.PSScriptRoot) {
@@ -503,15 +530,13 @@ function Save-DevicesJson {
         $outArray = @()
         $devList = if ($syncHash -and $syncHash.Devices) { $syncHash.Devices } else { @() }
         foreach ($ip in $devList) {
-            # SNMPパスワードは保存時に自動暗号化 (二重暗号化を防止)
+            # パスワードは保存時に自動暗号化 (Protect-SecretString は暗号化済みの値をそのまま返すので、二重に暗号化されない)
             $rawAuthPass = if ($syncHash.SnmpAuthPass -and $syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
             $rawPrivPass = if ($syncHash.SnmpPrivPass -and $syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
-            $encAuthPass = if ($rawAuthPass) {
-                if ($rawAuthPass.StartsWith("enc:")) { $rawAuthPass } else { Protect-SecretString $rawAuthPass }
-            } else { "" }
-            $encPrivPass = if ($rawPrivPass) {
-                if ($rawPrivPass.StartsWith("enc:")) { $rawPrivPass } else { Protect-SecretString $rawPrivPass }
-            } else { "" }
+            $rawObrPass = if ($syncHash.ObrPassword -and $syncHash.ObrPassword.ContainsKey($ip)) { [string]$syncHash.ObrPassword[$ip] } else { "" }
+            $encAuthPass = if ($rawAuthPass) { Protect-SecretString $rawAuthPass } else { "" }
+            $encPrivPass = if ($rawPrivPass) { Protect-SecretString $rawPrivPass } else { "" }
+            $encObrPass = if ($rawObrPass) { Protect-SecretString $rawObrPass } else { "" }
 
             # 実行時キー（Image, IsMonitored, X, Y）の統一とフォールバック
             $img = if ($syncHash.Image -and $syncHash.Image.ContainsKey($ip)) { $syncHash.Image[$ip] }
@@ -552,96 +577,25 @@ function Save-DevicesJson {
                 snmpAuthPass  = $encAuthPass
                 snmpPrivProto = if ($syncHash.SnmpPrivProto -and $syncHash.SnmpPrivProto.ContainsKey($ip)) { $syncHash.SnmpPrivProto[$ip] } else { "none" }
                 snmpPrivPass  = $encPrivPass
+                obrEnabled    = if ($syncHash.ObrEnabled -and $syncHash.ObrEnabled.ContainsKey($ip)) { [bool]$syncHash.ObrEnabled[$ip] } else { $false }
+                obrPassword   = $encObrPass
             }
 
-            # リモート管理設定の保存処理 (パスワードはDPAPIで自動暗号化)
+            # リモート管理の設定は、項目を選ばずそのまま保存する (パスワードだけ暗号化する)
+            # 項目を選んで書き出すと、新しい項目を増やしたときに書き忘れて、設定が黙って消えるため
             $rawRemote = if ($syncHash.Remote -and $syncHash.Remote.ContainsKey($ip)) { $syncHash.Remote[$ip] } else { $null }
             if ($null -ne $rawRemote) {
-                $rPass = if ($rawRemote -is [hashtable]) {
-                    if ($rawRemote.ContainsKey('password')) { [string]$rawRemote['password'] } else { "" }
-                } else {
-                    if ($rawRemote.password) { [string]$rawRemote.password } else { "" }
+                $rHash = @{}
+                if ($rawRemote -is [System.Collections.IDictionary]) {
+                    foreach ($k in $rawRemote.Keys) { $rHash[$k] = $rawRemote[$k] }
                 }
-                $encRemotePass = if ($rPass) {
-                    if ($rPass.StartsWith("enc:")) { $rPass } else { Protect-SecretString $rPass }
-                } else { "" }
-
-                $rCmds = if ($rawRemote -is [hashtable]) {
-                    if ($rawRemote.ContainsKey('commands')) { $rawRemote['commands'] } else { @() }
-                } else {
-                    if ($rawRemote.commands) { $rawRemote.commands } else { @() }
+                elseif ($null -ne $rawRemote.PSObject) {
+                    foreach ($prop in $rawRemote.PSObject.Properties) { $rHash[$prop.Name] = $prop.Value }
                 }
-
-                $cmdArray = @()
-                if ($null -ne $rCmds) {
-                    foreach ($ci in $rCmds) {
-                        $cId   = if ($ci -is [hashtable]) { if ($ci.ContainsKey('id')) { [string]$ci['id'] } else { "" } } else { if ($ci.id) { [string]$ci.id } else { "" } }
-                        $cName = if ($ci -is [hashtable]) { if ($ci.ContainsKey('name')) { [string]$ci['name'] } else { "" } } else { if ($ci.name) { [string]$ci.name } else { "" } }
-                        $cCmd  = if ($ci -is [hashtable]) { if ($ci.ContainsKey('command')) { [string]$ci['command'] } else { "" } } else { if ($ci.command) { [string]$ci.command } else { "" } }
-                        $cDesc = if ($ci -is [hashtable]) { if ($ci.ContainsKey('description')) { [string]$ci['description'] } else { "" } } else { if ($ci.description) { [string]$ci.description } else { "" } }
-                        $cmdArray += @{
-                            id          = $cId
-                            name        = $cName
-                            command     = $cCmd
-                            description = $cDesc
-                        }
-                    }
+                if ($rHash.ContainsKey('password') -and -not [string]::IsNullOrWhiteSpace([string]$rHash['password'])) {
+                    $rHash['password'] = Protect-SecretString ([string]$rHash['password'])
                 }
-
-                $rEnabled = if ($rawRemote -is [hashtable]) {
-                    if ($rawRemote.ContainsKey('enabled')) { [bool]$rawRemote['enabled'] } else { $false }
-                } else {
-                    if ($null -ne $rawRemote.enabled) { [bool]$rawRemote.enabled } else { $false }
-                }
-                $rProtocol = if ($rawRemote -is [hashtable]) {
-                    if ($rawRemote.ContainsKey('protocol')) { [string]$rawRemote['protocol'] } else { "ssh" }
-                } else {
-                    if ($rawRemote.protocol) { [string]$rawRemote.protocol } else { "ssh" }
-                }
-                $rHost = if ($rawRemote -is [hashtable]) {
-                    if ($rawRemote.ContainsKey('host')) { [string]$rawRemote['host'] } else { $ip }
-                } else {
-                    if ($rawRemote.host) { [string]$rawRemote.host } else { $ip }
-                }
-                $rPort = if ($rawRemote -is [hashtable]) {
-                    if ($rawRemote.ContainsKey('port')) { [int]$rawRemote['port'] } else { 0 }
-                } else {
-                    if ($rawRemote.port) { [int]$rawRemote.port } else { 0 }
-                }
-                $rAuthType = if ($rawRemote -is [hashtable]) {
-                    if ($rawRemote.ContainsKey('authType')) { [string]$rawRemote['authType'] } else { "none" }
-                } else {
-                    if ($rawRemote.authType) { [string]$rawRemote.authType } else { "none" }
-                }
-                $rUser = if ($rawRemote -is [hashtable]) {
-                    if ($rawRemote.ContainsKey('user')) { [string]$rawRemote['user'] } else { "" }
-                } else {
-                    if ($rawRemote.user) { [string]$rawRemote.user } else { "" }
-                }
-                $rKeyPath = if ($rawRemote -is [hashtable]) {
-                    if ($rawRemote.ContainsKey('keyPath')) { [string]$rawRemote['keyPath'] } else { "" }
-                } else {
-                    if ($rawRemote.keyPath) { [string]$rawRemote.keyPath } else { "" }
-                }
-                $rRebootCmd = if ($rawRemote -is [hashtable]) {
-                    if ($rawRemote.ContainsKey('rebootCommand')) { [string]$rawRemote['rebootCommand'] } else { "" }
-                } else {
-                    if ($rawRemote.rebootCommand) { [string]$rawRemote.rebootCommand } else { "" }
-                }
-
-                $remoteObj = @{
-                    enabled       = $rEnabled
-                    protocol      = $rProtocol
-                    host          = $rHost
-                    port          = $rPort
-                    authType      = $rAuthType
-                    user          = $rUser
-                    password      = $encRemotePass
-                    keyPath       = $rKeyPath
-                    rebootCommand = $rRebootCmd
-                    commands      = $cmdArray
-                }
-                $d['remote'] = $remoteObj
+                $d['remote'] = $rHash
             }
 
             $outArray += $d
@@ -653,12 +607,13 @@ function Save-DevicesJson {
             $tmpFile = "$filePath.$([Guid]::NewGuid().ToString('N')).tmp"
             try {
                 try {
-                    $jsonStr | Out-File -FilePath $tmpFile -Encoding UTF8
+                    $jsonStr | Out-File -FilePath $tmpFile -Encoding UTF8 -ErrorAction Stop
                     if (Test-Path $filePath) {
                         $backupDir = if ($syncHash -and $syncHash.BackupDir) { $syncHash.BackupDir } else { Join-Path (Split-Path -Parent $filePath) "backups" }
-                        $null = Backup-ConfigSnapshot -targetFilePath $filePath -backupDir $backupDir
+                        $null = Backup-ConfigSnapshot -targetFilePath $filePath -backupDir $backupDir -minIntervalSec $(if ($Routine) { 60 } else { 0 })
                     }
-                    Move-Item -Path $tmpFile -Destination $filePath -Force
+                    # -ErrorAction Stop がないと、失敗しても例外にならず、保存できたものとして $true を返してしまう
+                    Move-Item -Path $tmpFile -Destination $filePath -Force -ErrorAction Stop
                     return $true
                 } finally {
                     if (Test-Path $tmpFile) {
@@ -671,6 +626,14 @@ function Save-DevicesJson {
                 }
                 Start-Sleep -Milliseconds 100
             }
+        }
+        return $false
+    } catch {
+        # ここへ来るのは、書き出す内容を作る途中で失敗したとき (主にパスワードを暗号化できないとき)。
+        # ファイルにはまだ何も書いていないので、今の devices.json はそのまま残る
+        Write-Warning "Save-DevicesJson: $($_.Exception.Message)"
+        if ($syncHash.PSScriptRoot) {
+            try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Save-DevicesJson error: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {}
         }
         return $false
     } finally {

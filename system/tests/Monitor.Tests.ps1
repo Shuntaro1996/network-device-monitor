@@ -858,3 +858,50 @@ Describe "14. このPC以外からの接続拒否と画面の埋め込み防止 
         $serverSrc | Should Match '"X-Content-Type-Options", "nosniff"'
     }
 }
+
+Describe "レポート自動削除で残すフォルダ" {
+    # 機器コンフィグの控え (Configs) と機器ログ (device_logs) は、ずっと残す資料なので削除しない
+    function New-PurgeFixture {
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "NDM_PurgeKeep_$(Get-Random)"
+        foreach ($name in @("Configs", "device_logs")) {
+            $sub = Join-Path $dir $name
+            New-Item -ItemType Directory -Path $sub -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $sub "keep.txt"), "keep")
+            (Get-Item $sub).LastWriteTime = (Get-Date).AddDays(-400)
+        }
+        return $dir
+    }
+
+    It "Purge-OldReports が古い Configs を削除しないこと" {
+        $dir = New-PurgeFixture
+        try {
+            Purge-OldReports -reportsDirectory $dir -retentionDays 30 | Should Be 0
+            Test-Path (Join-Path $dir "Configs\keep.txt") | Should Be $true
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It "ReportGenerator の Invoke-PurgeOldReports が古い Configs を削除しないこと" {
+        $dir = New-PurgeFixture
+        try {
+            (ReportGenerator\Invoke-PurgeOldReports -reportsDirectory $dir -retentionDays 30).DeletedCount | Should Be 0
+            Test-Path (Join-Path $dir "Configs\keep.txt") | Should Be $true
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It "Server.ps1 の Invoke-PurgeOldReports が古い Configs を削除しないこと" {
+        # 実際の監視中に使うのは Server.ps1 の関数なので、その関数の中身だけを取り出して動かす
+        $tokens = $null; $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $projectRoot "system\Server.ps1"), [ref]$tokens, [ref]$errors)
+        $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Invoke-PurgeOldReports" }, $true)
+        $bodyText = $fn.Body.Extent.Text.Trim()
+        $purge = [scriptblock]::Create($bodyText.Substring(1, $bodyText.Length - 2))
+        $dir = New-PurgeFixture
+        try {
+            (& $purge -reportsDirectory $dir -retentionDays 30).DeletedCount | Should Be 0
+            Test-Path (Join-Path $dir "Configs\keep.txt") | Should Be $true
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}

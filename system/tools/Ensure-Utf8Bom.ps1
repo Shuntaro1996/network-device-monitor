@@ -44,6 +44,13 @@ foreach ($dir in $scanDirs) {
     }
 }
 
+# 検査するファイルが 1 つもないときは、-Quiet でも知らせる
+# (Server.ps1 が見つからないとプロジェクトの場所を判断できず、以前は何も言わずに終わるので、検査したように見えていた)
+# 起動を止めるほどの問題ではないので、エラーにはしない。Watchdog.ps1 が起動のたびに呼ぶため
+if ($targetFileInfos.Count -eq 0) {
+    Write-Host "[BOM WARN]  No script files were found under $projectRoot. Nothing was checked." -ForegroundColor Yellow
+}
+
 # Load BOM metadata cache for fast startup when -Quiet is used
 $cacheFile = Join-Path $projectRoot "system\.bom_cache"
 $bomCache = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)

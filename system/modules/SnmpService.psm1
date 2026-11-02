@@ -107,6 +107,66 @@ public static class TrustAllCertsPolicy {
 
 # ── 3. SNMP Get / Walk Unified (v1 / v2c / v3) ──────────────────────────────
 
+# 警告を debug.log へ書いた組み合わせ。問い合わせのたびに同じ行が増えないよう、スレッドごとに 1 回だけ書く
+$script:SnmpPrivacyWarned = @{}
+
+function New-SnmpV3PrivacyProvider {
+    <#
+    .SYNOPSIS
+        SNMPv3 の設定に合う「暗号化の部品」を作ります。
+    .DESCRIPTION
+        【初心者向けの簡単な解説】
+        SNMPv3 では、通信の中身を暗号化できます。暗号化の方式は機器の設定と同じものを選ぶ必要があります。
+    .PARAMETER AuthProvider
+        パスワードの確認 (認証) の部品。SNMPv3 の決まりで、暗号化するには認証も必要です。
+    .PARAMETER PrivProto
+        none (暗号化なし) / DES / AES / AES128。AES と AES128 は同じ 128 ビットの方式で、大文字小文字は区別しません。
+    .OUTPUTS
+        SharpSnmpLib の暗号化の部品。暗号化できない設定のときは例外になります。
+    .NOTES
+        暗号化を指定されたのに暗号化できないときは、暗号化なしで送らずに例外にします
+        (以前は AES を指定しても暗号化なしで送っていて、利用者には暗号化されているように見えていた)。
+        呼び出し元の catch が受けるので、その機器の SNMP の値は取得できなくなります。理由は debug.log に残します。
+
+        AES192 / AES256 は機器によって鍵の作り方が違い、実機で確かめられないので、対応していません。
+        追加するときは、実機との通信で確かめてください。
+        SNMP の処理は Server.ps1 と、このファイルの両方にありますが、方式の選択はこの関数の 1 か所だけです。
+    #>
+    param(
+        $AuthProvider,
+        [string]$AuthProto = "none",
+        [string]$PrivProto = "none",
+        [string]$PrivPass = ""
+    )
+    $priv = ([string]$PrivProto).Trim().ToUpperInvariant()
+    if ([string]::IsNullOrEmpty($priv) -or $priv -eq "NONE") {
+        return New-Object Lextm.SharpSnmpLib.Security.DefaultPrivacyProvider $AuthProvider
+    }
+
+    $reason = $null
+    if ($AuthProto -notin @("MD5", "SHA")) {
+        $reason = "encryption needs MD5 or SHA authentication"
+    }
+    elseif ($priv -notin @("DES", "AES", "AES128")) {
+        $reason = "this encryption protocol is not supported"
+    }
+    if ($reason) {
+        $key = "$AuthProto|$priv"
+        if (-not $script:SnmpPrivacyWarned.ContainsKey($key)) {
+            $script:SnmpPrivacyWarned[$key] = $true
+            # パスワードは書かない。設定の組み合わせだけを残す
+            try { Write-ServerLog -message "SNMPv3 query skipped (auth=$AuthProto, priv=$priv): $reason." -level "WARN" -baseDir (Split-Path -Parent $PSScriptRoot) } catch {}
+        }
+        throw "SNMPv3 (auth=$AuthProto, priv=$priv): $reason."
+    }
+
+    $phrase = New-Object Lextm.SharpSnmpLib.OctetString $PrivPass
+    if ($priv -eq "DES") {
+        return New-Object Lextm.SharpSnmpLib.Security.DESPrivacyProvider $phrase, $AuthProvider
+    }
+    return New-Object Lextm.SharpSnmpLib.Security.AESPrivacyProvider $phrase, $AuthProvider
+}
+
 function Invoke-SnmpGetUnified {
     <#
     .SYNOPSIS
@@ -120,7 +180,7 @@ function Invoke-SnmpGetUnified {
     .OUTPUTS
         OID と Data を持つオブジェクトの配列。失敗すると空の配列を返し、例外にはしません。
     .NOTES
-        v3 の認証は MD5 / SHA、暗号化は DES だけに対応します。AES を指定しても暗号化なしの扱いになります。
+        v3 の認証は MD5 / SHA、暗号化は DES / AES (128 ビット) に対応します。詳しくは New-SnmpV3PrivacyProvider を見てください。
     #>
     param(
         [string]$IP,
@@ -156,12 +216,7 @@ function Invoke-SnmpGetUnified {
                 $authProvider = New-Object Lextm.SharpSnmpLib.Security.SHA1AuthenticationProvider (New-Object Lextm.SharpSnmpLib.OctetString $AuthPass)
             }
             
-            $privacyProvider = $null
-            if ($PrivProto -eq "DES" -and $AuthProto -ne "none") {
-                $privacyProvider = New-Object Lextm.SharpSnmpLib.Security.DESPrivacyProvider (New-Object Lextm.SharpSnmpLib.OctetString $PrivPass), $authProvider
-            } else {
-                $privacyProvider = New-Object Lextm.SharpSnmpLib.Security.DefaultPrivacyProvider $authProvider
-            }
+            $privacyProvider = New-SnmpV3PrivacyProvider -AuthProvider $authProvider -AuthProto $AuthProto -PrivProto $PrivProto -PrivPass $PrivPass
             
             $userObj = New-Object Lextm.SharpSnmpLib.Security.User (New-Object Lextm.SharpSnmpLib.OctetString $User), $privacyProvider
             $registry = New-Object Lextm.SharpSnmpLib.Security.UserRegistry
@@ -267,12 +322,7 @@ function Invoke-SnmpWalkUnified {
                 $authProvider = New-Object Lextm.SharpSnmpLib.Security.SHA1AuthenticationProvider (New-Object Lextm.SharpSnmpLib.OctetString $AuthPass)
             }
             
-            $privacyProvider = $null
-            if ($PrivProto -eq "DES" -and $AuthProto -ne "none") {
-                $privacyProvider = New-Object Lextm.SharpSnmpLib.Security.DESPrivacyProvider (New-Object Lextm.SharpSnmpLib.OctetString $PrivPass), $authProvider
-            } else {
-                $privacyProvider = New-Object Lextm.SharpSnmpLib.Security.DefaultPrivacyProvider $authProvider
-            }
+            $privacyProvider = New-SnmpV3PrivacyProvider -AuthProvider $authProvider -AuthProto $AuthProto -PrivProto $PrivProto -PrivPass $PrivPass
             
             $userObj = New-Object Lextm.SharpSnmpLib.Security.User (New-Object Lextm.SharpSnmpLib.OctetString $User), $privacyProvider
             $registry = New-Object Lextm.SharpSnmpLib.Security.UserRegistry
@@ -621,4 +671,4 @@ function Get-SnmpTrapDisplay {
     return @{ Severity = $info.Severity; Message = $message }
 }
 
-Export-ModuleMember -Function Initialize-SnmpLibrary, Check-WebAndSslEndpoint, Invoke-SnmpGetUnified, Invoke-SnmpWalkUnified, Get-SnmpSystemInfoBulk, ConvertFrom-SnmpTrapPacket, Get-SnmpTrapDisplay
+Export-ModuleMember -Function Initialize-SnmpLibrary, New-SnmpV3PrivacyProvider, Check-WebAndSslEndpoint, Invoke-SnmpGetUnified, Invoke-SnmpWalkUnified, Get-SnmpSystemInfoBulk, ConvertFrom-SnmpTrapPacket, Get-SnmpTrapDisplay

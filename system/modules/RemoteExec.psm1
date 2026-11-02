@@ -396,11 +396,18 @@ function Invoke-RemoteCustom {
     .SYNOPSIS
         登録されたコマンドを、このPC上で cmd.exe から実行します (相手の機器ではありません)。
     .OUTPUTS
-        Invoke-ProcessWithTimeout と同じ形の結果。
+        Invoke-ProcessWithTimeout と同じ形の結果。置き換える値に危険な記号があるときは、
+        実行せず status が UNSAFE_VALUE の結果を返します。
     .NOTES
-        【注意】{ip} {name} {user} {port} は、エスケープせず文字のまま置き換えます。
-        機器名などに & や | が含まれると、cmd.exe が別のコマンドとして実行します。
-        信頼できる設定だけで使う前提の機能です。
+        {ip} {name} {user} {port} の値に、cmd.exe が命令として扱う記号 (& | > < ^ " % ! ( ) と改行) があると実行しません。
+        機器名に & があるだけで、その続きが別のコマンドとして動いてしまうためです。
+        【なぜ記号を無害化せず、拒否するのか】cmd.exe の無害化 (^ を付ける) は確実ではありません。
+        パイプ (|) を使うコマンドでは 2 回解釈されて無害化が外れ、引用符の中では ^ がそのまま文字として残ります。
+        書き間違えると危険なので、記号を含む値は実行しないことにしました。
+        【変更するときの注意】
+        - コマンド自体 (commandTemplate) は登録した人が書いたものなので検査しません。& などを使えます。
+        - 使っていない置き換え文字の値は検査しません。機器名に記号があっても {ip} だけのコマンドは動きます。
+        - 空白は拒否しません。引数が分かれて困るときは、コマンド側で "{name}" のように囲んでください。
     #>
     param(
         [string]$hostName,
@@ -415,11 +422,24 @@ function Invoke-RemoteCustom {
     # 外部サイトからの API 呼び出しは Server.ps1 の CSRF ガード (Test-ApiRequestAllowed) で拒否しています。
     # テンプレート変数の置換 ({ip}, {name}, {user}, {port})
     # ※ {command} はコマンド自身を指すため置換しない（以前はテンプレート全体が自分自身に展開されていた）
-    $resolvedCmd = $commandTemplate
-    $resolvedCmd = $resolvedCmd.Replace("{ip}", $hostName)
-    $resolvedCmd = $resolvedCmd.Replace("{name}", $deviceName)
-    $resolvedCmd = $resolvedCmd.Replace("{user}", $user)
-    $resolvedCmd = $resolvedCmd.Replace("{port}", [string]$port)
+    $values = @{ ip = [string]$hostName; name = [string]$deviceName; user = [string]$user; port = [string]$port }
+    $placeholderPattern = '\{(ip|name|user|port)\}'
+    foreach ($match in [regex]::Matches($commandTemplate, $placeholderPattern)) {
+        $key = $match.Groups[1].Value
+        if ($values[$key] -match '[&|<>^"%!()\r\n]') {
+            return @{
+                success         = $false
+                status          = "UNSAFE_VALUE"
+                exitCode        = -1
+                stdout          = ""
+                stderr          = "{$key} の値に、コマンドの区切りとして扱われる記号 (& | > < ^ `" % ! ( ) または改行) が含まれているので、実行しませんでした。機器の設定を直すか、コマンドから {$key} を外してください。"
+                executionTimeMs = 0
+            }
+        }
+    }
+    # 1 回で置き換える。順番に Replace すると、ユーザー名に書いた {name} がさらに置き換えられ、
+    # 検査していない値が差し込まれるおそれがある
+    $resolvedCmd = [regex]::Replace($commandTemplate, $placeholderPattern, { param($m) $values[$m.Groups[1].Value] })
 
     # cmd.exe /s /c 経由で実行
     $cmdExe = "cmd.exe"
@@ -449,7 +469,7 @@ function Invoke-RemoteDeviceCommand {
     .OUTPUTS
         success / status / exitCode / target / deviceName / remoteType / action / command / stdout / stderr /
         executionTimeMs / timestamp を持つハッシュテーブル。実行前に止めたときの status は次のとおりです。
-        REMOTE_DISABLED / INVALID_TARGET / NO_REBOOT_COMMAND / COMMAND_NOT_FOUND / NO_COMMAND_SPECIFIED / UNSUPPORTED_PROTOCOL
+        REMOTE_DISABLED / INVALID_TARGET / NO_REBOOT_COMMAND / COMMAND_NOT_FOUND / NO_COMMAND_SPECIFIED / UNSUPPORTED_PROTOCOL / UNSAFE_VALUE
     .NOTES
         status を増やしたら、画面 (app.js) の表示も確認してください。
     #>

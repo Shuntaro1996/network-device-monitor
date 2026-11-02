@@ -72,7 +72,8 @@ function Purge-OldReports {
     .PARAMETER activeSessionDir
         今使っているセッションのフォルダ。古くても削除しません。
     .NOTES
-        device_logs 以外のサブフォルダがすべて対象です。Reports に残したいフォルダを増やすときは、除外に追加してください。
+        device_logs (機器ログ) と Configs (機器コンフィグの控え) 以外のサブフォルダがすべて対象です。
+        Reports に残したいフォルダを増やすときは、この関数と Invoke-PurgeOldReports、Server.ps1 の同名の関数の除外に追加してください。
         Invoke-PurgeOldReports との違い: 0 以下の扱いと、結果の詳しさです。
     #>
     param(
@@ -86,7 +87,7 @@ function Purge-OldReports {
 
     $cutoff = (Get-Date).AddDays(-$retentionDays)
     try {
-        Get-ChildItem -Path $reportsDirectory -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "device_logs" } | ForEach-Object {
+        Get-ChildItem -Path $reportsDirectory -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin @("device_logs", "Configs") } | ForEach-Object {
             if ($null -ne $activeSessionDir -and $_.FullName -eq $activeSessionDir) { return }
             if ($_.LastWriteTime -lt $cutoff) {
                 try {
@@ -128,7 +129,7 @@ function Invoke-PurgeOldReports {
     $cutoff = (Get-Date).AddDays(-$retentionDays)
     try {
         $dirs = Get-ChildItem -Path $reportsDirectory -Directory -ErrorAction SilentlyContinue | Where-Object {
-            $_.Name -ne "device_logs" -and $_.LastWriteTime -lt $cutoff
+            $_.Name -notin @("device_logs", "Configs") -and $_.LastWriteTime -lt $cutoff
         }
         foreach ($dir in $dirs) {
             if ($null -ne $activeSessionDir -and $dir.FullName -eq $activeSessionDir) { continue }

@@ -707,3 +707,44 @@ Describe "11. タイムアウト時の子プロセス終了・非 ASCII パス�
         $js | Should Not Match 'confirmSafetyCheckbox\.checked = true;'
     }
 }
+
+Describe "カスタムのプロトコルに渡す値の検査" {
+    # cmd.exe が命令として扱う記号を含む値は、実行しないで知らせる
+    function New-CustomDevice([string]$name, [string]$user = "netadmin") {
+        return @{ ip = "10.20.30.40"; name = $name; remote = @{ enabled = $true; protocol = "custom"; port = 22; user = $user } }
+    }
+
+    foreach ($symbol in @('&', '|', '>', '<', '^', '"', '%', '!', '(', ')')) {
+        It "機器名に $symbol があるときは実行せず UNSAFE_VALUE を返すこと" {
+            $res = Invoke-RemoteDeviceCommand -Device (New-CustomDevice "A${symbol}echo INJECTED") -Action "command" -CustomCommand "echo {name}"
+            $res.success | Should Be $false
+            $res.status | Should Be "UNSAFE_VALUE"
+            $res.stdout | Should Be ""
+            $res.stderr | Should Match "\{name\}"
+        }
+    }
+
+    It "改行を含む値も実行しないこと" {
+        $res = Invoke-RemoteDeviceCommand -Device (New-CustomDevice "A`r`nB") -Action "command" -CustomCommand "echo {name}"
+        $res.status | Should Be "UNSAFE_VALUE"
+    }
+
+    It "コマンドで使わない置き換え文字の値は、検査の対象にしないこと" {
+        $res = Invoke-RemoteDeviceCommand -Device (New-CustomDevice "A&B") -Action "command" -CustomCommand "echo {ip}"
+        $res.success | Should Be $true
+        $res.stdout | Should Be "10.20.30.40"
+    }
+
+    It "置き換えた値の中の置き換え文字を、もう一度置き換えないこと" {
+        # ユーザー名に {name} と書いて、検査していない機器名を差し込む手口を防ぐ
+        $res = Invoke-RemoteDeviceCommand -Device (New-CustomDevice "&echo INJECTED" "{name}") -Action "command" -CustomCommand "echo {user}"
+        $res.success | Should Be $true
+        $res.stdout | Should Be "{name}"
+    }
+
+    It "空白を含む普通の値は実行できること" {
+        $res = Invoke-RemoteDeviceCommand -Device (New-CustomDevice "Core Router-1F") -Action "command" -CustomCommand "echo {name}"
+        $res.success | Should Be $true
+        $res.stdout | Should Be "Core Router-1F"
+    }
+}

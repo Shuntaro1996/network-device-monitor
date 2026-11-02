@@ -288,4 +288,26 @@ Describe "Ensure-Utf8Bom.ps1 (BOM の検査と付与)" {
             Remove-Item -LiteralPath (Split-Path -Parent $system) -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+
+    It "検査するファイルが 1 つもないときは、-Quiet でも警告を出すこと" {
+        # Server.ps1 がないとプロジェクトの場所を判断できない。何も言わずに終わると、検査したように見えてしまう
+        $system = New-BomTestProject
+        try {
+            Remove-Item -LiteralPath (Join-Path $system "Server.ps1") -Force
+            $output = & (Join-Path $system "tools\Ensure-Utf8Bom.ps1") -Quiet *>&1 | Out-String
+            $output | Should Match "BOM WARN"
+        } finally {
+            Remove-Item -LiteralPath (Split-Path -Parent $system) -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It "検査するファイルがあるときは、警告を出さないこと" {
+        $system = New-BomTestProject
+        try {
+            $output = & (Join-Path $system "tools\Ensure-Utf8Bom.ps1") -Quiet *>&1 | Out-String
+            $output | Should Not Match "BOM WARN"
+        } finally {
+            Remove-Item -LiteralPath (Split-Path -Parent $system) -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
 }

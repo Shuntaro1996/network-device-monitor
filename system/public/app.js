@@ -14,6 +14,26 @@
 //    ブラウザの右上に赤い「警告トースト」を表示したり、デスクトップ通知で管理者に知らせます。
 // 5. 【ファイルの処理】: CSVファイルやJSONファイルを読み取って機器登録データを復元したり、
 //    現在の設定をローカルPCにファイル保存（エクスポート）する機能の窓口になります。
+//
+// 【このファイルの地図】全体が DOMContentLoaded の 1 つの関数の中にあります。次の見出しで検索してください。
+//   Toast Notification System ... 右上の通知 (showToast)
+//   Remote Management Form Controls ... 機器の登録画面の、リモート操作の入力欄
+//   Operation Guide & Glossary Modal Setup ... 操作ガイド
+//   Log Retention Presets & Manual Cleanup ... ログの保存日数と手動削除
+//   fetchStatus / updateDeviceData ... 監視データの定期取得と、画面への反映 (画面の更新の中心)
+//   initTopology / updateTopologyStatus ... 構成図
+//   Iperf Server Mode Logic ... 帯域測定
+//   SNMP Detailed Modal Logic ... SNMP 詳細の画面
+//   Export / Import Devices ... 機器一覧の JSON / CSV の入出力
+//   Bulk Action Bar ... 複数の機器の一括操作
+//   MTR / History Logic ... 経路の診断と過去のグラフ
+//   8 Major Features Implementation ... 監査ログ、OBR の無線履歴、Syslog、コンフィグの控えなど
+//   Milestone 2 ... リモート実行と、機器のログ取得
+//
+// 【変更するときの注意】
+// - サーバーから来た値を innerHTML に入れるときは、必ず escapeHTML() を通してください。
+// - 機器の IP アドレスを要素の id に使うときは、点をハイフンに変えています (safeIpId)。
+// - 更新の間隔が短いので、fetchStatus から呼ばれる処理を重くすると画面全体が遅くなります。
 // =========================================================================
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -163,6 +183,7 @@ document.addEventListener('DOMContentLoaded', () => {
         '#c084fc': '#7e22ce', '#60a5fa': '#1d4ed8',
         '#94a3b8': '#475569', '#64748b': '#475569'
     };
+    // デイモードでは、明るい背景で読みにくい文字色だけを濃い色に置き換える。ナイトモードではそのまま返す。
     function themeTextColor(color) {
         const isDay = document.documentElement.getAttribute('data-theme') === 'day';
         return (isDay && DAY_TEXT_COLORS[color]) || color;
@@ -229,6 +250,8 @@ return 'http://' + u;
     const TOAST_COOLDOWN_MS = 60000; // 同一デバイスの連続通知を60秒間抑制
     const alertCooldowns = {};       // { ip: { latency: timestamp, offline: timestamp } }
 
+    // 右上に通知を出す。type は info / success / warning / error で、指定の時間が過ぎると自動で消える。
+    // title と message は中で escapeHTML を通すので、呼ぶ側で変換しなくてよい (二重に変換しないこと)。
     function showToast(type, title, message, durationMs = 8000) {
         const container = document.getElementById('toast-container');
         if (!container) return;
@@ -259,12 +282,24 @@ return 'http://' + u;
         toast._timer = timer;
     }
 
+    // 設定の保存に失敗したことを、サーバーが返した理由つきで知らせる
+    // 入力: fetch の応答。本文が JSON でなくても動くよう、読めないときは決まった文を出す
+    // ※ 設定は動いているサーバーに反映済みのことがある。「再起動で元に戻る」などの説明はサーバーの文に任せる
+    async function showConfigSaveFailure(res) {
+        let detail = '';
+        try { detail = (await res.json()).error || ''; } catch (e) {}
+        showToast('error', '❌ 保存失敗', detail || '設定の保存に失敗しました。');
+    }
+
+    // 通知を消す。消える動きを見せてから要素を取り除く (320ms は CSS の動きの長さに合わせた値)。
     function dismissToast(toast) {
         clearTimeout(toast._timer);
         toast.classList.add('toast-hiding');
         setTimeout(() => toast.remove(), 320);
     }
 
+    // 同じ機器の同じ種類の通知を出してよいかを判定し、出してよければ時刻を記録する。
+    // 機器の状態が揺れているときに、通知が大量に並ばないようにするため。
     function canAlert(ip, type) {
         const now = Date.now();
         if (!alertCooldowns[ip]) alertCooldowns[ip] = {};
@@ -365,6 +400,7 @@ return 'http://' + u;
 
     let currentFormRemoteCommands = [];
 
+    // 機器の登録画面で、登録済みのカスタムコマンドの一覧を描き直す。
     function renderFormRemoteCommands() {
         if (!devRemoteCommandsList) return;
         devRemoteCommandsList.innerHTML = '';
@@ -391,6 +427,8 @@ return 'http://' + u;
         });
     }
 
+    // 選んだ接続方式と認証方式に合わせて、必要な入力欄だけを表示する。
+    // ポートは初期値のままのときだけ方式に合わせて変える (利用者が入れた番号を上書きしないため)。
     function updateRemoteFormVisibility() {
         const proto = devRemoteProtocol ? devRemoteProtocol.value : 'ssh';
         const auth = devRemoteAuthType ? devRemoteAuthType.value : 'password';
@@ -454,7 +492,7 @@ return 'http://' + u;
     // ※ 保存済みのパスワードは画面に出さない。空欄のまま保存すると、今のパスワードをそのまま使い続ける
     function fillSnmpFields(device) {
         const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
-        // 選択肢に合わせて値を選ぶ。大文字小文字の違いは吸収し、選択肢にない値 (ファイルから取り込んだ AES など) は選択肢に加える
+        // 選択肢に合わせて値を選ぶ。大文字小文字の違いは吸収し、選択肢にない値 (ファイルから取り込んだ AES256 など) は選択肢に加える
         // (選べないと空欄になって「なし」として保存され、保存済みのパスワードまで消えてしまうため)
         const setSelect = (id, val) => {
             const el = document.getElementById(id);
@@ -519,6 +557,7 @@ return 'http://' + u;
         return fields;
 }
 
+    // 機器の登録・編集の画面を開く。device を渡すと編集で、渡さないと新規登録になる。
     function openDeviceModal(device = null) {
         if (!device) fillSnmpFields(null);
         if (device) {
@@ -708,6 +747,7 @@ return 'http://' + u;
 
     // ── Web Audio API Alert Engine ──────────────────────────────────────────
     let audioCtx = null;
+    // 警告音を鳴らす部品を返す。ブラウザは操作の前の音を止めることがあるので、止まっていれば再開する。
     function getAudioContext() {
         if (!audioCtx) {
             audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -722,10 +762,12 @@ return 'http://' + u;
     let muteUntilTimestamp = 0;
     let muteTimerInterval = null;
 
+    // 今、警告音を消している時間の中かどうかを返す。
     function isAlertMuted() {
         return Date.now() < muteUntilTimestamp;
     }
 
+    // 消音ボタンの表示を、残り時間に合わせて更新する。
     function updateMuteButtonUI() {
         const btn = document.getElementById('btn-mute-alert');
         const icon = document.getElementById('mute-icon');
@@ -753,6 +795,7 @@ return 'http://' + u;
         }
     }
 
+    // 警告音の消音の開始と解除を切り替える。監視や画面の通知は止めない。
     function toggleMuteAlert() {
         if (isAlertMuted()) {
             muteUntilTimestamp = 0;
@@ -780,6 +823,7 @@ return 'http://' + u;
         btnMuteAlert.addEventListener('click', toggleMuteAlert);
     }
 
+    // 警告音を鳴らす。音声ファイルは使わず、ブラウザの機能で音を作っている。設定で切ってあるときと消音中は鳴らさない。
     function playAlertSound(type = 'error') {
         if (!systemConfig.soundEnabled || isAlertMuted()) return;
         try {
@@ -840,6 +884,7 @@ return 'http://' + u;
     // ── 障害機器の最上部自動ピン留め・ソート制御 ──────────────────────────────
     let isSortFailuresActive = localStorage.getItem('sortFailuresActive') === 'true';
 
+    // 「障害優先表示」ボタンの表示を、今の状態に合わせる。
     function updateSortFailuresButtonUI() {
         const btn = document.getElementById('btn-toggle-sort-failures');
         const text = document.getElementById('sort-failures-text');
@@ -856,6 +901,7 @@ return 'http://' + u;
         }
     }
 
+    // 「障害優先表示」の設定に合わせて、障害や警告の機器のカードを一覧の上に並べる。
     function applyFailureSort() {
         if (!devices || devices.length === 0) return;
         devices.forEach(d => {
@@ -885,6 +931,7 @@ return 'http://' + u;
         });
     }
 
+    // 「障害優先表示」を切り替える。次回も同じ表示になるよう、ブラウザに記憶する。
     function toggleSortFailures() {
         isSortFailuresActive = !isSortFailuresActive;
         localStorage.setItem('sortFailuresActive', isSortFailuresActive ? 'true' : 'false');
@@ -913,6 +960,7 @@ return 'http://' + u;
         });
     }
 
+    // サーバーの終了の確認画面を閉じる。
     function closeShutdownConfirmModal() {
         if (shutdownModal) shutdownModal.style.display = 'none';
     }
@@ -996,6 +1044,7 @@ return 'http://' + u;
     let ultraHighFreqTargetSet = new Set(); // IPs that are actively monitored at 0.1s
     const topologyLastValidStatus = {};
 
+    // 間隔が 0.1 秒以下なら超高頻度モードとして扱い、対象の機器を覚える。カードの表示の切り替えに使う。
     function updateUltraHighFreqState(pollInterval, targetIpsStr) {
         ultraHighFreqActive = (parseInt(pollInterval) <= 100);
         ultraHighFreqTargetSet.clear();
@@ -1005,6 +1054,7 @@ return 'http://' + u;
         }
     }
 
+    // 超高頻度モードの対象を選ぶ一覧を、登録中の機器で作り直す。同じ選択欄が 2 か所にあるので両方を更新する。
     function populateHighFreqTargetDropdown(savedIps) {
         const selPairs = [
             [document.getElementById('highfreq-target-select-1'), document.getElementById('highfreq-target-select-2')],
@@ -1028,6 +1078,7 @@ return 'http://' + u;
         });
     }
 
+    // CSV ログの ON / OFF ボタンの表示を更新する。サーバーへの送信はしない。
     function updateLoggingToggleUI(enabled) {
         isLoggingEnabled = enabled;
         if (!loggingToggleBtn) return;
@@ -1044,6 +1095,7 @@ return 'http://' + u;
         }
     }
 
+    // サーバーから設定を読み、画面の入力欄に反映する。バックアップの復元の後にも呼ばれる。
     async function fetchConfig() {
         try {
             const res = await fetch('/api/config');
@@ -1090,6 +1142,7 @@ return 'http://' + u;
     const cancelSystemConfigBtn = document.getElementById('cancel-system-config-btn');
     const saveSystemConfigBtn = document.getElementById('save-system-config-btn');
 
+    // システム設定の画面を開き、今の設定を入力欄に入れる。
     function openSystemConfigModal() {
         if (!systemConfigModal) return;
         // Populate inputs with current systemConfig values
@@ -1187,6 +1240,7 @@ return 'http://' + u;
         systemConfigModal.classList.remove('hidden');
     }
 
+    // システム設定の画面を閉じる。入力中の内容は保存しない。
     function closeSystemConfigModal() {
         if (systemConfigModal) systemConfigModal.classList.add('hidden');
     }
@@ -1555,7 +1609,7 @@ return 'http://' + u;
                     closeSystemConfigModal();
                     fetchDevices();
                 } else {
-                    showToast('error', '❌ 保存失敗', '設定の保存に失敗しました。');
+                    await showConfigSaveFailure(res);
                 }
             } catch (err) {
                 console.error('Config save error:', err);
@@ -1694,17 +1748,20 @@ return 'http://' + u;
     const closeGuideModalBtn = document.getElementById('close-guide-modal-btn');
     const closeGuideModalFooterBtn = document.getElementById('close-guide-modal-footer-btn');
 
+    // 操作ガイドの画面を、指定したタブで開く。
     function openGuideModal(defaultTab = 'guide-tab-basics') {
         if (!guideModal) return;
         guideModal.style.display = 'flex';
         switchGuideTab(defaultTab);
     }
 
+    // 操作ガイドの画面を閉じる。
     function closeGuideModal() {
         if (!guideModal) return;
         guideModal.style.display = 'none';
     }
 
+    // 操作ガイドのタブを切り替える。
     function switchGuideTab(targetTabId) {
         if (!guideModal) return;
         const tabBtns = guideModal.querySelectorAll('[data-guide-tab]');
@@ -1802,15 +1859,20 @@ return 'http://' + u;
             const newLogging = !isLoggingEnabled;
             updateLoggingToggleUI(newLogging);
             systemConfig.loggingEnabled = newLogging;
-            await fetch('/api/config', {
+            const res = await fetch('/api/config', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ loggingEnabled: newLogging })
             });
+            if (!res.ok) {
+                await showConfigSaveFailure(res);
+                return;
+            }
             showToast('info', '📝 ログ記録設定', `CSVログ記録を ${newLogging ? 'ON' : 'OFF'} に設定しました。`, 2500);
         });
     }
 
+    // 遅延の警告の基準値を変更して保存する。
     function applyLatencyThreshold() {
         const val = parseFloat(threshLatencyEl.value);
         if (isNaN(val) || val < 0) {
@@ -1838,6 +1900,7 @@ return 'http://' + u;
     const configOutageThresh1 = document.getElementById('config-outage-thresh1');
     const configOutageThresh2 = document.getElementById('config-outage-thresh2');
 
+    // 超高頻度モードのときだけ対象の選択欄を出す。
     function updateHighFreqUI() {
         if (!configPollIntervalInput || !highFreqTargetContainer) return;
         const isUltra = (parseInt(configPollIntervalInput.value) <= 100);
@@ -1850,6 +1913,7 @@ return 'http://' + u;
         }
     }
 
+    // 監視の間隔などの基本の設定をサーバーへ保存する。超高頻度モードとの切り替えのときは、カードの表示も作り直す。
     async function saveConfig() {
         if (!configPingSizeInput || !configPollIntervalInput) return;
         
@@ -1907,6 +1971,8 @@ return 'http://' + u;
                 }
 
                 startStatusLoop(payload.pollInterval);
+            } else {
+                await showConfigSaveFailure(res);
             }
         } catch (err) {
             console.error('Failed to save config:', err);
@@ -2004,6 +2070,7 @@ return 'http://' + u;
     // サーバー (1窓口で順番に処理) が問い合わせで埋まって止まるのを防ぐ
     // ※ Ping自体は0.1秒ごとに行われ、ロス率・瞬断の判定もサーバー側で0.1秒単位のまま
     const UI_MIN_REFRESH_MS = 200;
+    // グラフに残す点の数を、更新の間隔から決める。間隔が変わってもグラフの時間の幅が同じくらいになるようにするため。
     function getHistoryLength() {
         const iv = Math.max(UI_MIN_REFRESH_MS, parseInt(systemConfig.pollInterval) || 1000);
         return Math.min(300, Math.max(15, Math.ceil(HISTORY_WINDOW_MS / iv)));
@@ -2059,6 +2126,7 @@ return 'http://' + u;
     let traceHighlightedNodes = new Set();
     let traceHighlightedEdges = new Set();
 
+    // 経路の調査 (traceroute) の結果の欄を描く。
     function renderTracePanel(status = 'loading') {
         const panel = document.getElementById('topo-trace-panel');
         const list = document.getElementById('topo-trace-list');
@@ -2142,6 +2210,8 @@ return 'http://' + u;
 
     // 機器までの経路を調べて、一覧と構成図に表示する
     let traceRequestSeq = 0;
+    // 機器までの経路を調べて、構成図に重ねて表示する。
+    // 連続で実行されたとき、古い結果で上書きしないよう、番号 (traceRequestSeq) で新しい要求だけを反映する。
     async function startRouteTrace(targetIp) {
         const seq = ++traceRequestSeq;
         activeTraceHops = [];
@@ -2171,6 +2241,7 @@ return 'http://' + u;
         }
     }
 
+    // 経路の表示を消す。番号を進めるので、実行中の調査の結果が後から届いても反映されない。
     function clearRouteTrace() {
         traceRequestSeq++;
         activeTraceHops = [];
@@ -2183,6 +2254,7 @@ return 'http://' + u;
     const traceCloseBtn = document.getElementById('topo-trace-close');
     if (traceCloseBtn) traceCloseBtn.addEventListener('click', clearRouteTrace);
 
+    // 構成図の表示を、経路の範囲が画面に収まるように動かす。
     function focusOnTracePath() {
         if (!networkInstance || traceHighlightedNodes.size === 0) return;
         const nodesToFit = Array.from(traceHighlightedNodes);
@@ -2200,6 +2272,7 @@ return 'http://' + u;
     const themeIcon = document.getElementById('theme-icon');
     const themeText = document.getElementById('theme-text');
 
+    // デイモードとナイトモードを切り替えて、ブラウザに記憶する。
     function applyTheme(theme) {
         document.documentElement.setAttribute('data-theme', theme);
         localStorage.setItem('theme', theme);
@@ -2293,6 +2366,7 @@ return 'http://' + u;
 
 
 
+    // 構成図の「線でつなぐ」操作を終える。
     function deactivateLinkMode() {
         isLinkMode = false;
         if (networkInstance) {
@@ -2310,6 +2384,7 @@ return 'http://' + u;
         }
     }
 
+    // 構成図の「リンク削除」の操作を終える。
     function deactivateUnlinkMode() {
         isUnlinkMode = false;
         const unlinkBtn = document.getElementById('topo-unlink-btn');
@@ -2324,11 +2399,13 @@ return 'http://' + u;
         }
     }
 
+    // 構成図の編集の操作をすべて終える。同時に 2 つの操作が動かないようにするため。
     function deactivateAllModes() {
         deactivateLinkMode();
         deactivateUnlinkMode();
     }
 
+    // 構成図の線の上を流れる光の動きを始める。構成図が見えないときは、負荷を下げるために動かさない。
     function startFlowAnimation() {
         if (flowAnimationId) return;
         const viewTopo = document.getElementById('view-topology');
@@ -2357,6 +2434,7 @@ return 'http://' + u;
         flowAnimationId = requestAnimationFrame(animate);
     }
 
+    // 構成図の光の動きを止める。
     function stopFlowAnimation() {
         if (flowAnimationId) {
             cancelAnimationFrame(flowAnimationId);
@@ -2364,6 +2442,7 @@ return 'http://' + u;
         }
     }
 
+    // 線の上の 1 点に光の粒を描く。progress は 0〜1 の進み具合。短すぎる線には描かない。
     function drawCometParticle(ctx, p1, p2, progress, color, isTraced) {
         const dx = p2.x - p1.x;
         const dy = p2.y - p1.y;
@@ -2420,6 +2499,7 @@ return 'http://' + u;
         ctx.restore();
     }
 
+    // 通信量を短い文字にする (例: 12.3M、450K)。構成図の線の横に出すので、幅を取らない形にしている。
     function formatMbps(m) {
         if (!m || isNaN(m) || m <= 0) return '0M';
         if (m >= 100) return Math.round(m) + 'M';
@@ -2428,6 +2508,7 @@ return 'http://' + u;
         return '0M';
     }
 
+    // 機器の種類と接続先から階層を判断して、構成図を木の形に並べ直す。
     async function applyHierarchicalTreeLayout() {
         const activeDevices = devices.filter(d => d.enabled !== false);
         if (activeDevices.length === 0 || !networkInstance || !nodesDataSet) return;
@@ -2522,6 +2603,7 @@ return 'http://' + u;
         networkInstance.fit({ animation: { duration: 600, easingFunction: 'easeInOutQuad' } });
     }
 
+    // 構成図を画面いっぱいに広げる表示を切り替える。
     function toggleTheaterMode() {
         const topoLayout = document.querySelector('.topology-layout');
         const fsBtn = document.getElementById('topo-fullscreen-btn');
@@ -2550,6 +2632,7 @@ return 'http://' + u;
         }, 150);
     }
 
+    // 構成図の光の動きの ON / OFF を切り替えて記憶する。
     function toggleAnimationFx() {
         animationFxEnabled = !animationFxEnabled;
         localStorage.setItem('ndm_topo_fx', animationFxEnabled ? 'true' : 'false');
@@ -2562,6 +2645,7 @@ return 'http://' + u;
         }
     }
 
+    // 光の動きのボタンの表示を、今の状態に合わせる。
     function updateFxButtonState() {
         const fxBtn = document.getElementById('topo-fx-toggle-btn');
         if (!fxBtn) return;
@@ -2584,11 +2668,13 @@ return 'http://' + u;
         }
     });
 
+    // その線が調査した経路に含まれるかを返す。線の向きはどちらでもよい。
     function isTraceEdge(fromIp, toIp) {
         return traceHighlightedEdges.has(`edge-${fromIp}-${toIp}`) || 
                traceHighlightedEdges.has(`edge-${toIp}-${fromIp}`);
     }
 
+    // 経路の各地点の間を構成図の線でたどって、強調する機器と線を求める。
     function computeFullTracePath() {
         traceHighlightedNodes.clear();
         traceHighlightedEdges.clear();
@@ -2702,6 +2788,7 @@ return 'http://' + u;
     let configuredPollInterval = 1000;
     let statusInterval = null;
 
+    // 監視データの定期取得を始める。画面の更新は UI_MIN_REFRESH_MS より速くしない。
     function startStatusLoop(pollIntervalMs) {
         if (pollIntervalMs) {
             configuredPollInterval = pollIntervalMs;
@@ -2714,11 +2801,13 @@ return 'http://' + u;
         statusInterval = setInterval(fetchStatus, uiInterval);
     }
 
+    // 定期取得の間隔を一時的に広げる。元に戻すのは restoreStatusLoop。
     function throttleStatusLoop(throttledIntervalMs = 3500) {
         if (statusInterval) clearInterval(statusInterval);
         statusInterval = setInterval(fetchStatus, throttledIntervalMs);
     }
 
+    // 広げた定期取得の間隔を元に戻す。
     function restoreStatusLoop() {
         if (statusInterval) clearInterval(statusInterval);
         const uiInterval = Math.max(UI_MIN_REFRESH_MS, configuredPollInterval || 1000);
@@ -2841,6 +2930,7 @@ return 'http://' + u;
 
 
 
+    // グループの並び順をブラウザに記憶する (サーバーには保存しない)。
     function saveGroupOrder() {
         const order = [];
         deviceListEl.querySelectorAll('.group-header > span').forEach(span => {
@@ -2850,6 +2940,7 @@ return 'http://' + u;
         window.userCreatedGroups = order;
     }
 
+    // ドラッグで並べ替えた機器の順番とグループをサーバーへ保存する。
     async function saveReorderedDevices() {
         const payload = [];
         deviceListEl.querySelectorAll('.group-grid').forEach(grid => {
@@ -3031,6 +3122,7 @@ return 'http://' + u;
         }
     });
 
+    // 機器の管理の一覧を描き直す。登録できる台数の上限もここで確かめて表示する。
     function renderManageList() {
         manageDeviceList.innerHTML = '';
         // Refresh group dropdown options whenever the device list changes
@@ -3188,6 +3280,7 @@ return 'http://' + u;
         });
     }
 
+    // 機器の管理の一覧で並べ替えた順番をサーバーへ保存する。
     async function saveManageReorderedDevices() {
         const payload = [];
         manageDeviceList.querySelectorAll('li').forEach(li => {
@@ -3242,6 +3335,7 @@ return 'http://' + u;
     let isFetchingStatus = false;
     let dismissedConflicts = new Set();
 
+    // IP アドレスの重複の警告を更新する。1 件のときサーバーは配列でなく返すことがあるので、形を揃えている。
     function updateIpConflicts(conflicts) {
         const banner = document.getElementById('ip-conflict-banner');
         const detailsEl = document.getElementById('ip-conflict-details');
@@ -3283,6 +3377,8 @@ return 'http://' + u;
         }
     }
 
+    // 監視データを定期的に取得して画面へ反映する、画面の更新の中心。
+    // サーバーが遅いときに要求が重ならないよう、実行中は次を始めない。
     async function fetchStatus() {
         if (devices.length === 0) return;
         if (isFetchingStatus) return; // prevent parallel requests when server is slow
@@ -3363,6 +3459,7 @@ return 'http://' + u;
         });
     }
 
+    // 機器のカードとグラフを作り直す。すべて作り直すので、値の更新は updateDeviceData に任せる。
     function renderDeviceGrid() {
         const deviceList = document.getElementById('device-list');
         if (!deviceList) return;
@@ -3614,6 +3711,7 @@ return 'http://' + u;
         dashboardUnifiedChart.update('none');
     }
 
+    // 全機器のグラフで強調した線を、元の色と太さに戻す。
     function resetChartHighlight() {
         if (!dashboardUnifiedChart) return;
         dashboardUnifiedChart.data.datasets.forEach(ds => {
@@ -3762,6 +3860,7 @@ return 'http://' + u;
         }
     }
 
+    // 機器の状態を見て、通知と警告音を出す。親の機器の障害で抑えているときは出さない (同じ原因の通知が並ばないように)。
     function raiseDeviceAlerts(d, data) {
 const ip = d.ip;
         const label = d.name || ip;
@@ -3789,6 +3888,7 @@ const ip = d.ip;
         }
 }
 
+    // 取得した監視データをカードとグラフへ反映する。頻繁に呼ばれるので、作り直さず値だけを書き換える。
     function updateDeviceData(statusData) {
         devices.forEach(d => {
             const ip = d.ip, safeIpId = ip.replace(/\./g, '-');
@@ -4022,6 +4122,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
     const viewSyslog = document.getElementById('view-syslog');
     const viewManage = document.getElementById('view-manage');
 
+    // 画面の上のタブを切り替える。
     function switchTab(tabId) {
         const tabs = [
             { btn: tabDashboard, view: viewDashboard },
@@ -4283,6 +4384,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
         });
     }
 
+    // 帯域測定の相手の一覧を作る。種類が PC の機器だけを出す。
     function populateIperfDeviceList() {
         if (!iperfTargetSelect) return;
         const currentVal = iperfTargetSelect.value;
@@ -4559,6 +4661,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
     let iperfServerPollTimer = null;
     let isIperfServerRunning = false;
 
+    // 帯域測定の、クライアントとサーバーの画面を切り替える。
     function switchIperfSubtab(mode) {
         if (mode === 'server') {
             if (iperfSubtabServer) {
@@ -4593,6 +4696,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
     if (iperfSubtabClient) iperfSubtabClient.addEventListener('click', () => switchIperfSubtab('client'));
     if (iperfSubtabServer) iperfSubtabServer.addEventListener('click', () => switchIperfSubtab('server'));
 
+    // iperf3 サーバーの動作状態に合わせて、ボタンと出力を更新する。
     function updateIperfServerUI(running, port, startTime, output) {
         isIperfServerRunning = running;
         if (running) {
@@ -4641,6 +4745,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
         }
     }
 
+    // iperf3 サーバーの状態をサーバーに聞いて、画面に反映する。
     async function checkIperfServerStatus() {
         try {
             const res = await fetch('/api/iperf/server/status');
@@ -4656,11 +4761,13 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
         } catch (e) {}
     }
 
+    // iperf3 サーバーの状態の確認を 1 秒ごとに始める。
     function startIperfServerPolling() {
         if (iperfServerPollTimer) clearInterval(iperfServerPollTimer);
         iperfServerPollTimer = setInterval(checkIperfServerStatus, 1000);
     }
 
+    // iperf3 サーバーの状態の確認を止める。
     function stopIperfServerPolling() {
         if (iperfServerPollTimer) {
             clearInterval(iperfServerPollTimer);
@@ -4831,6 +4938,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
         `;
     }
 
+    // 機器の状態を構成図の色に変える。データがまだない機器は灰色。
     function getDeviceStatusColor(ip) {
         let data = window.lastStatusData ? window.lastStatusData[ip] : null;
         const threshLatency = parseFloat(threshLatencyEl.value) || 100;
@@ -4853,6 +4961,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
         return '#64748b';
     }
 
+    // 機器をつなぐ線の色と太さを、両端の機器の状態から決める。
     function getEdgeStyle(fromIp, toIp) {
         const fromDev = devices.find(d => d.ip === fromIp);
         const toDev = devices.find(d => d.ip === toIp);
@@ -4950,6 +5059,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
         }
     }
 
+    // 構成図を最初から作る。値の更新は updateTopologyStatus に任せる。
     function initTopology() {
         const container = document.getElementById('topology-container');
         if (!container) return;
@@ -5950,6 +6060,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
         initTopologyLatencyChart();
     }
 
+    // 構成図の横にある遅延のグラフを作る。
     function initTopologyLatencyChart() {
         const canvas = document.getElementById('topology-latency-chart');
         if (!canvas) return;
@@ -6050,6 +6161,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
     const topoEdgeRenderCache = {};
 
     let lastTopologyUpdateMs = 0;
+    // 構成図の色と数字を最新の状態にする。図の描き直しは重いので、1 秒に 1 回までにしている。
     function updateTopologyStatus() {
         if (!networkInstance || !nodesDataSet || !viewTopology.classList.contains('active')) return;
         // 全機器の図を作り直す重い処理なので 1 秒に 1 回までにする (超高頻度モードの 0.2 秒更新で画面が重くならないように)
@@ -6133,6 +6245,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
         }
     }
 
+    // 機器の接続先を外して保存する。parentIp を渡すとその線だけ、渡さないとすべての線を外す。
     async function unlinkDevice(dev, parentIp = null) {
         let newConnectedTo = '';
         if (parentIp && dev.connectedTo) {
@@ -6456,6 +6569,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
         });
     }
 
+    // 構成図の横に、機器の編集の欄を開く。
     function openTopologyEditPanel(dev) {
         const panel = document.getElementById('topology-edit-panel');
         if (!panel) return;
@@ -6674,6 +6788,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
         });
     }
 
+    // SNMP 詳細の画面を閉じて、定期の更新を止める。
     function closeSnmpModal() {
         if (snmpModal) {
             snmpModal.classList.remove('active');
@@ -6735,6 +6850,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
         });
     });
 
+    // バイト数を読みやすい単位にする。SNMP で読めなかった値は「N/A」にする (0 と区別するため)。
     function formatBytes(bytes) {
         if (bytes === null || bytes === undefined || bytes === '') return 'N/A';
         const str = String(bytes).trim();
@@ -6748,6 +6864,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
         return parseFloat((num / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
     }
 
+    // SNMP の値を表示用の文字にする。空や null は「読めなかった」として fallback を返す。
     function getSnmpValue(val, fallback = 'N/A') {
         if (val === null || val === undefined || val === '') return fallback;
         const str = String(val).trim();
@@ -6755,6 +6872,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
         return str;
     }
 
+    // SNMP 詳細の画面を開いて、取得を始める。
     async function openSnmpDetailsModal(device) {
         if (!snmpModal) return;
 
@@ -6823,6 +6941,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
     }
 
     let snmpFetchInFlight = false;
+    // SNMP 詳細を取得する入口。取得中の印を必ず元に戻すため、本体 (fetchSnmpDetailsInner) を包んでいる。
     async function fetchSnmpDetails(device, isQuiet) {
         snmpFetchInFlight = true;
         try {
@@ -6832,6 +6951,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
         }
     }
 
+    // SNMP 詳細を取得して画面に反映する本体。isQuiet が true だと、定期の更新として読み込み中の表示を出さない。
     async function fetchSnmpDetailsInner(device, isQuiet) {
         if (!isQuiet) {
             document.getElementById('snmp-loading').classList.remove('hidden');
@@ -7604,6 +7724,7 @@ return toCsvCell(d[c.key]);
     // =========================================================
     let bulkSelectedIps = new Set();
 
+    // 選択した機器の台数に合わせて、一括操作の帯を表示する。
     function updateBulkBar() {
         const bar = document.getElementById('bulk-action-bar');
         const label = document.getElementById('bulk-count-label');
@@ -7641,6 +7762,7 @@ return toCsvCell(d[c.key]);
     const bulkDeleteBtn = document.getElementById('bulk-delete-btn');
     const bulkClearBtn = document.getElementById('bulk-clear-btn');
 
+    // 選択した機器へ一括操作を送る。
     async function doBulkAction(action, extra = {}) {
         if (bulkSelectedIps.size === 0) return;
         const body = { ips: [...bulkSelectedIps], action, ...extra };
@@ -7706,6 +7828,7 @@ return toCsvCell(d[c.key]);
     // ─── MTR / History Logic ─────────────────────
     const stopMtrBtn = document.getElementById('stop-mtr-btn');
 
+    // MTR (経路の診断) のボタンと表示を、実行前の状態に戻す。
     function mtrResetUI() {
         runMtrBtn.disabled = false;
         if (stopMtrBtn) stopMtrBtn.style.display = 'none';
@@ -7783,6 +7906,7 @@ return toCsvCell(d[c.key]);
         });
     }
 
+    // 過去のグラフの画面で、機器の記録を読んでグラフを作る。
     async function initHistoryCharts(ip) {
         const latencyCtx = document.getElementById('history-latency-chart')?.getContext('2d');
         const trafficCtx = document.getElementById('history-traffic-chart')?.getContext('2d');
@@ -7874,6 +7998,7 @@ return toCsvCell(d[c.key]);
         }
     }
 
+    // iperf3 の出力から最新の速度を取り出す。sender / receiver の行は測定全体の平均なので飛ばす。
     function parseLatestIperfSpeed(output) {
         if (!output) return null;
         const lines = output.split('\n');
@@ -7901,6 +8026,7 @@ return toCsvCell(d[c.key]);
         return null;
     }
 
+    // iperf3 の出力全体からグラフを作り直す。UDP のときはジッターの線も出す。
     function updateIperfChart(output) {
         if (!iperfChart || !output) return;
         const lines = output.split('\n');
@@ -8013,12 +8139,14 @@ return toCsvCell(d[c.key]);
     const closeOssBtn      = document.getElementById('close-oss-license-btn');
     const closeOssFooter   = document.getElementById('close-oss-license-footer-btn');
 
+    // 利用しているソフトのライセンスの画面を開く。
     function openOssModal() {
         if (ossLicenseModal) {
             ossLicenseModal.style.display = 'flex';
             setTimeout(function() { ossLicenseModal.classList.add('active'); }, 10);
         }
     }
+    // ライセンスの画面を閉じる。
     function closeOssModal() {
         if (ossLicenseModal) {
             ossLicenseModal.classList.remove('active');
@@ -8045,6 +8173,7 @@ return toCsvCell(d[c.key]);
     const uiModeText = document.getElementById('ui-mode-text');
     let currentUiMode = localStorage.getItem('netmon_ui_mode') || 'detail';
 
+    // 見た目のモード (simple など) を切り替えて、ブラウザに記憶する。
     function applyUiMode(mode) {
         currentUiMode = mode;
         localStorage.setItem('netmon_ui_mode', mode);
@@ -8085,6 +8214,7 @@ return toCsvCell(d[c.key]);
     const closeAuditModalFooterBtn = document.getElementById('close-audit-modal-footer-btn');
     const auditLogList = document.getElementById('audit-log-list');
 
+    // 監査ログの画面を開いて、記録を読む。
     async function openAuditModal() {
         if (!auditModal) return;
         auditModal.style.display = 'flex';
@@ -8122,6 +8252,7 @@ return toCsvCell(d[c.key]);
         }
     }
 
+    // 監査ログの画面を閉じる。
     function closeAuditModal() {
         if (auditModal) {
             auditModal.classList.remove('active');
@@ -8152,15 +8283,18 @@ return toCsvCell(d[c.key]);
     let obrSignalChart = null;
     let obrRateChart = null;
 
+    // OBR の無線履歴のグラフを片付ける。残すと同じ場所に作り直すときにエラーになるため。
     function destroyObrHistoryCharts() {
         if (obrSignalChart) { obrSignalChart.destroy(); obrSignalChart = null; }
         if (obrRateChart) { obrRateChart.destroy(); obrRateChart = null; }
     }
 
+    // 記録の時刻の文字を、比較や計算に使える数値に変える。
     function parseObrTime(text) {
         return new Date(String(text).replace(' ', 'T')).getTime();
     }
 
+    // 秒数を「1時間2分3秒」の形にする。
     function formatObrDuration(totalSeconds) {
         const hours = Math.floor(totalSeconds / 3600);
         const minutes = Math.floor((totalSeconds % 3600) / 60);
@@ -8222,6 +8356,7 @@ return toCsvCell(d[c.key]);
         });
     }
 
+    // OBR の無線履歴の集計とグラフを描く。記録がないときは案内を出す。
     function renderObrHistory(view) {
         destroyObrHistoryCharts();
         if (!view.rowCount) {
@@ -8288,6 +8423,7 @@ return toCsvCell(d[c.key]);
         }
     }
 
+    // OBR の無線履歴を読む。古い要求の結果で上書きしないよう、番号 (obrHistoryLoadId) で新しい要求だけを反映する。
     async function loadObrHistory() {
         const loadId = ++obrHistoryLoadId;
         if (obrHistoryRefreshBtn) obrHistoryRefreshBtn.disabled = true;
@@ -8309,6 +8445,7 @@ return toCsvCell(d[c.key]);
         }
     }
 
+    // OBR の無線履歴の画面を開く。
     function openObrHistoryModal(ip, name) {
         if (!obrHistoryModal) return;
         clearTimeout(obrHistoryCloseTimer);
@@ -8324,6 +8461,7 @@ return toCsvCell(d[c.key]);
         loadObrHistory();
     }
 
+    // OBR の無線履歴の画面を閉じる。番号を進めて、読み込み中の結果が後から描かれないようにする。
     function closeObrHistoryModal() {
         if (!obrHistoryModal) return;
         obrHistoryLoadId++;
@@ -8351,6 +8489,7 @@ return toCsvCell(d[c.key]);
     const syslogClearBtn = document.getElementById('syslog-clear-btn');
     let cachedSyslogs = [];
 
+    // 受信した Syslog と Trap を、重要度と検索語で絞り込んで描く。
     function renderSyslogStream() {
         if (!syslogContainer) return;
         const sevFilter = syslogSeverityFilter ? syslogSeverityFilter.value : 'ALL';
@@ -8384,6 +8523,7 @@ return toCsvCell(d[c.key]);
         }).join('');
     }
 
+    // 受信した Syslog と Trap をサーバーから読む。
     async function fetchSyslogLogs() {
         try {
             const res = await fetch('/api/syslog');
@@ -8442,6 +8582,7 @@ return toCsvCell(d[c.key]);
     const btnDiffConfigs = document.getElementById('btn-diff-configs');
     let selectedBackupFiles = [];
 
+    // 機器のコンフィグの控えの一覧を読む。
     async function loadConfigBackupList(ip) {
         if (!configBackupFileList) return;
         configBackupFileList.innerHTML = '<div style="color:var(--text-muted); text-align:center; padding:10px;">バックアップ一覧を読み込み中...</div>';
@@ -8606,6 +8747,8 @@ return toCsvCell(d[c.key]);
 
     let pendingRemoteExecution = null;
 
+    // 機器を操作する前の二重確認の画面を開く。確定すると executionFn を実行する。
+    // 画面の要素がないときは confirm で確認する (確認なしで実行しないため)。
     function openRemoteConfirmModal(device, actionText, executionFn) {
         if (!remoteConfirmModal) {
             if (confirm(`【二重確認】対象: ${device.name || device.ip} (${device.ip})\n実行内容: ${actionText}\n実行しますか？`)) {
@@ -8631,6 +8774,7 @@ return toCsvCell(d[c.key]);
         remoteConfirmModal.classList.add('active');
     }
 
+    // 二重確認の画面を閉じて、待っている操作を取り消す。
     function closeRemoteConfirmModal() {
         if (remoteConfirmModal) {
             remoteConfirmModal.style.display = 'none';

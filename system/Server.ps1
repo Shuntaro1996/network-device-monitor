@@ -11,9 +11,32 @@
 # 2. 【SNMP監視】: 機器に直接問い合わせて、現在のCPU使用率、メモリ使用状況、
 #    データ通信量（Tx:送信 / Rx:受信）などの詳細なシステムステータスを吸い上げます。
 # 3. 【データ提供】: 取得したこれらの情報を整理し、ブラウザ画面が読み込めるように
-#    Webサーバーとして通信ポート8000番で応答します。
+#    Webサーバーとして通信ポート8081番 (-Port で変更可) で応答します。
 # 4. 【設定の保存】: 登録した機器のIPアドレスやグループ設定を「devices.json」という
 #    ファイルに安全に記録・保存・管理します。
+#
+# 【このファイルの地図】上から順に次の並びです。行番号はすぐ変わるので、名前で検索してください。
+#   起動の準備    : モジュールの読み込み、$syncHash (スレッド間で共有するデータ) の用意、設定と機器一覧の読み込み
+#   共通の処理    : Save-DevicesJson の入口 ($saveDevicesJsonScript)、SNMP の問い合わせ ($snmpHelpersScript)
+#   別スレッド    : 止まると困る処理、時間のかかる処理は、それぞれ別のスレッド (Runspace) で動かす
+#     Ping 監視 ($runspace) / 記録ファイルの書き込み ($diskWriterRunspace) / SNMP ($snmpScriptBlock)
+#     MAC アドレス ($macScriptBlock) / SNMP 詳細 ($snmpDetailScriptBlock) / Syslog ($syslogScriptBlock)
+#     SNMP Trap ($trapScriptBlock) / OBR ($obrScriptBlock)
+#   時間のかかる API : Start-BackgroundScript で共通のスレッド群 ($asyncWorkerPool) に任せる
+#   HTTP サーバー : while ($listener.IsListening) の 1 本のループで、すべての要求を順に処理する
+#     接続元の検査 → 合言葉の検査 → API の検査 → /api/* の振り分け → それ以外は public の配信
+#   API の種類 (「$urlPath -eq "/api/config"」のように検索する)
+#     機器       : /api/devices, /api/device/*, /api/status, /api/history, /api/ip-conflicts
+#     リモート操作: /api/device/remote-exec, /api/device/fetch-log, /api/device/logs, /api/config-backup/*
+#     設定       : /api/config, /api/config/export, /api/config/import, /api/snapshots/*
+#     診断       : /api/scan, /api/traceroute, /api/mtr, /api/iperf*, /api/web-check, /api/obr/history
+#     通知と記録 : /api/webhook/test, /api/email/test, /api/syslog*, /api/audit-logs, /api/reports/export
+#     本体の管理 : /api/heartbeat, /api/shutdown, /api/health, /api/system/*
+#
+# 【変更するときの注意】
+# - メインのループで時間のかかる処理をすると、画面のすべての操作が止まります。Start-BackgroundScript を使ってください。
+# - 別スレッドからは、このファイルの関数やモジュールが見えません。スレッドの先頭で読み込む必要があります。
+# - セキュリティ上の前提は .claude/CLAUDE.md にまとめています。振り分けの前の検査を外さないでください。
 # =========================================================================
 
 $ErrorActionPreference = "Continue"
@@ -210,6 +233,19 @@ function Unprotect-SecretOrKeep([string]$cipherText) {
     return $plain
 }
 
+# ファイルから読んだパスワードを暗号化する。暗号化できないときは、読んだ値のまま残して起動を続ける
+# (ここで例外にすると、残りの機器を読み込めないまま起動し、次の保存で機器が消えてしまうため)
+# 平文のまま残っても、保存するときの Save-DevicesJson がもう一度暗号化を試し、失敗すれば保存しないので、
+# この関数が原因で平文が新しくファイルへ書かれることはない
+function Protect-SecretOrKeep([string]$value) {
+    try { return Protect-SecretString $value }
+    catch {
+        Write-Host "[WARNING] $($_.Exception.Message)" -ForegroundColor Red
+        try { [System.IO.File]::AppendAllText((Join-Path $PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Could not encrypt a password read from devices.json: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {}
+        return $value
+    }
+}
+
 # config.json の内容を $syncHash へ反映する (起動時とスナップショット復元時の共通処理)
 # ※ 以前は復元時に config.json を書き戻すだけで実行中の設定へ反映されず、次の設定保存で復元前の値に戻っていた
 function Import-ConfigToSyncHash($savedConfig) {
@@ -303,11 +339,24 @@ if (Test-Path -LiteralPath $syncHash.BackupDir) {
 # config.json を安全に保存する: 変更前の内容をスナップショットに退避し、一時ファイルに書いてから置き換える
 # (直接上書きすると、書き込み途中で止まったとき (ドライブの同期遅延・PCの電源断など) にファイルが壊れ、
 #  一括復元時はスナップショットも取っていなかったため、元の設定に戻せなかった)
+# 目的: 設定をファイルへ確実に残す。入力は保存する内容 (ハッシュテーブルまたは JSON から読んだオブジェクト)。
+# 結果: 保存できなければ例外になる。呼ぶ側は例外を受けて、画面に「保存できなかった」と返すこと
+#       (以前は失敗しても画面に成功と表示され、再起動すると変更が消えて初めて気づく形だった)。
+# 【変更するときの注意】
+# - パスワードの暗号化はここで行う。設定の保存と一括復元のどちらから来ても、平文でファイルに書かないため。
+#   暗号化できないときは例外になり、ファイルには触らない。
+# - Out-File と Move-Item の -ErrorAction Stop は消さないこと。消すと失敗しても例外にならず、成功に見える。
 function Save-ConfigJsonSafely($configData, [switch]$AlwaysSnapshot) {
     # 起動時に config.json を読めなかったときは、読めなかっただけの正しいファイルを上書きしないよう保存しない
     if ($syncHash.ConfigLoadFailed) {
         try { [System.IO.File]::AppendAllText((Join-Path $PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] config.json save skipped: the file could not be read at startup`r`n", [System.Text.Encoding]::UTF8) } catch {}
-        return
+        throw "起動時に config.json を読めなかったため、ファイルを守るために保存しませんでした。"
+    }
+    if ($configData -is [hashtable]) {
+        if ($configData['smtpPass']) { $configData['smtpPass'] = Protect-SecretString ([string]$configData['smtpPass']) }
+    }
+    elseif ($null -ne $configData.PSObject.Properties['smtpPass'] -and $configData.smtpPass) {
+        $configData.smtpPass = Protect-SecretString ([string]$configData.smtpPass)
     }
     if (Test-Path -LiteralPath $configFileJson) {
         # 画面の操作ごとの保存は 1 分に 1 回に間引く。一括復元の前は必ず取る
@@ -315,8 +364,8 @@ function Save-ConfigJsonSafely($configData, [switch]$AlwaysSnapshot) {
     }
 $tmpFile = "$configFileJson.$([Guid]::NewGuid().ToString('N')).tmp"
     try {
-        $configData | ConvertTo-Json -Depth 5 | Out-File -FilePath $tmpFile -Encoding UTF8
-        Move-Item -LiteralPath $tmpFile -Destination $configFileJson -Force
+        $configData | ConvertTo-Json -Depth 5 | Out-File -FilePath $tmpFile -Encoding UTF8 -ErrorAction Stop
+        Move-Item -LiteralPath $tmpFile -Destination $configFileJson -Force -ErrorAction Stop
     }
     finally {
         if (Test-Path -LiteralPath $tmpFile) { Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue }
@@ -388,7 +437,9 @@ function Invoke-PurgeOldReports {
         if (-not (Test-Path $reportsDirectory)) { return $result }
 
         $cutoffDate = (Get-Date).AddDays(-$retentionDays)
-        $subDirs = Get-ChildItem -Path $reportsDirectory -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "device_logs" }
+        # device_logs (機器ログ) と Configs (機器コンフィグの控え) は、古くなっても必要な資料なので削除しない
+        # 残すフォルダを増やすときは、ReportGenerator.psm1 の 2 つの関数も同じように直すこと
+        $subDirs = Get-ChildItem -Path $reportsDirectory -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin @("device_logs", "Configs") }
 
         foreach ($dir in $subDirs) {
             # 保護: 現在アクティブなセッションディレクトリは絶対に削除しない
@@ -649,7 +700,7 @@ Write-Host "[ERROR] devices.json and all snapshots are unreadable. Device saving
 $syncHash.SnmpPrivProto[$ip] = if ($null -ne $d.snmpPrivProto) { [string]$d.snmpPrivProto } else { "none" }
                     $syncHash.SnmpPrivPass[$ip] = if ($null -ne $d.snmpPrivPass) { Unprotect-SecretOrKeep ([string]$d.snmpPrivPass) } else { "" }
                     $syncHash.ObrEnabled[$ip] = if ($null -ne $d.obrEnabled) { [bool]$d.obrEnabled } else { $false }
-                    $syncHash.ObrPassword[$ip] = if ($d.obrPassword) { Protect-SecretString ([string]$d.obrPassword) } else { "" }
+                    $syncHash.ObrPassword[$ip] = if ($d.obrPassword) { Protect-SecretOrKeep ([string]$d.obrPassword) } else { "" }
 
                     # Load Remote execution configuration
                     if ($null -ne $d.remote) {
@@ -712,96 +763,23 @@ elseif (Test-Path $devicesFileTxt) {
 }
 $syncHash.Devices = $cleanLines.ToArray()
 
+# 機器一覧の保存の入口。保存の処理そのものは Common.psm1 の Save-DevicesJson の 1 か所にまとめている
+# (以前は同じ処理が 2 か所にあり、テストしていたのは監視中に使わないほうだった)
+# 目的: 呼ぶ側が $syncHash を渡さなくても書けるようにする。入力は -Routine (頻繁な保存) だけ。
+# 別スレッド (MAC 取得、SNMP 詳細) でも使うので、スクリプトとして持ち、各スレッドの先頭に連結している。
+# 【変更するときの注意】
+# - Import-Module は消さないこと。別スレッドは Server.ps1 のモジュールを引き継がない。読み込まないと
+#   保存が黙って失敗し、自動で取得した MAC アドレスや接続先が保存されない (以前の不具合)。
+# - 画面の操作の保存に失敗したときは例外にして、API の共通の catch からエラーを画面へ返す
+#   (保存できていないのに「成功」と表示しないため)。頻繁な保存は、次の機会に保存し直すので止めない。
 $saveDevicesJsonScript = {
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\Common.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
     function Save-DevicesJson {
-        # -Routine: 機器のドラッグや自動検出のような頻繁な保存。スナップショットは 1 分に 1 回に間引く
-        # それ以外 (追加・編集・削除・インポートなど) は、元に戻せるよう必ずスナップショットを取る
         param([switch]$Routine)
-# 起動時に devices.json もスナップショットも読めなかった場合は、空の一覧で上書きして機器が全部消えないよう保存しない
-        if ($syncHash.DevicesLoadFailed) {
-            try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Save-DevicesJson skipped: devices.json could not be loaded at startup`r`n", [System.Text.Encoding]::UTF8) } catch {}
-            return
-        }
-        # Issue 5: $syncHash全体ではなく専用のDevicesLockオブジェクトのみをロックし、Pingループをブロックしない
-        [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
-        try {
-            $outArray = @()
-            foreach ($ip in $syncHash.Devices) {
-                $devObj = @{
-                    ip            = $ip
-                    community     = if ($syncHash.Community.ContainsKey($ip)) { $syncHash.Community[$ip] } else { "public" }
-                    name          = if ($syncHash.DeviceName.ContainsKey($ip)) { $syncHash.DeviceName[$ip] } else { $ip }
-                    enabled       = if ($syncHash.IsMonitored.ContainsKey($ip)) { $syncHash.IsMonitored[$ip] } else { $true }
-                    group         = if ($syncHash.Group.ContainsKey($ip)) { $syncHash.Group[$ip] } else { "" }
-                    image         = if ($syncHash.Image.ContainsKey($ip)) { $syncHash.Image[$ip] } else { "" }
-                    connectedTo   = if ($syncHash.ConnectedTo.ContainsKey($ip)) { $syncHash.ConnectedTo[$ip] } else { "" }
-                    x             = if ($syncHash.X.ContainsKey($ip)) { $syncHash.X[$ip] } else { $null }
-                    y             = if ($syncHash.Y.ContainsKey($ip)) { $syncHash.Y[$ip] } else { $null }
-                    mac           = if ($syncHash.Mac.ContainsKey($ip)) { $syncHash.Mac[$ip] } else { "" }
-                    vendorContact = if ($syncHash.VendorContact.ContainsKey($ip)) { $syncHash.VendorContact[$ip] } else { "" }
-                    deviceType    = if ($syncHash.DeviceType.ContainsKey($ip)) { $syncHash.DeviceType[$ip] } else { "network" }
-                    webUrl        = if ($syncHash.WebUrl.ContainsKey($ip)) { $syncHash.WebUrl[$ip] } else { "" }
-                    checkType     = if ($syncHash.CheckType.ContainsKey($ip)) { $syncHash.CheckType[$ip] } else { "icmp" }
-                    port          = if ($syncHash.Port.ContainsKey($ip)) { $syncHash.Port[$ip] } else { 0 }
-                    
-                    # SNMPv3 properties (DPAPI暗号化保存)
-                    snmpVersion   = if ($syncHash.SnmpVersion.ContainsKey($ip)) { $syncHash.SnmpVersion[$ip] } else { "v2c" }
-                    snmpUser      = if ($syncHash.SnmpUser.ContainsKey($ip)) { $syncHash.SnmpUser[$ip] } else { "" }
-                    snmpAuthProto = if ($syncHash.SnmpAuthProto.ContainsKey($ip)) { $syncHash.SnmpAuthProto[$ip] } else { "none" }
-                    snmpAuthPass  = if ($syncHash.SnmpAuthPass.ContainsKey($ip) -and $syncHash.SnmpAuthPass[$ip]) { Protect-SecretString $syncHash.SnmpAuthPass[$ip] } else { "" }
-                    snmpPrivProto = if ($syncHash.SnmpPrivProto.ContainsKey($ip)) { $syncHash.SnmpPrivProto[$ip] } else { "none" }
-                    snmpPrivPass  = if ($syncHash.SnmpPrivPass.ContainsKey($ip) -and $syncHash.SnmpPrivPass[$ip]) { Protect-SecretString $syncHash.SnmpPrivPass[$ip] } else { "" }
-                    obrEnabled    = if ($syncHash.ObrEnabled.ContainsKey($ip)) { [bool]$syncHash.ObrEnabled[$ip] } else { $false }
-                    obrPassword   = if ($syncHash.ObrPassword.ContainsKey($ip)) { [string]$syncHash.ObrPassword[$ip] } else { "" }
-                }
-
-                # Remote execution properties (DPAPI暗号化保存)
-                if ($syncHash.Remote -and $syncHash.Remote.ContainsKey($ip) -and $null -ne $syncHash.Remote[$ip]) {
-                    $rawRemote = $syncHash.Remote[$ip]
-                    $rHash = @{}
-                    if ($rawRemote -is [System.Collections.IDictionary]) {
-                        foreach ($k in $rawRemote.Keys) { $rHash[$k] = $rawRemote[$k] }
-                    }
-                    elseif ($null -ne $rawRemote.PSObject) {
-                        foreach ($prop in $rawRemote.PSObject.Properties) { $rHash[$prop.Name] = $prop.Value }
-                    }
-                    if ($rHash.ContainsKey('password') -and -not [string]::IsNullOrWhiteSpace($rHash['password'])) {
-                        $rHash['password'] = Protect-SecretString ([string]$rHash['password'])
-                    }
-                    $devObj['remote'] = $rHash
-                }
-
-                $outArray += $devObj
-            }
-            $jsonStr = ConvertTo-Json -InputObject $outArray -Depth 5
-            
-            $devicesFileJson = Join-Path $syncHash.PSScriptRoot "devices.json"
-            for ($retry = 0; $retry -lt 5; $retry++) {
-                $tmpFile = "$devicesFileJson.$([Guid]::NewGuid().ToString('N')).tmp"
-                try {
-                    try {
-                        $jsonStr | Out-File -FilePath $tmpFile -Encoding UTF8
-                        # 変更前の devices.json を自動スナップショット退避
-                        if (Test-Path $devicesFileJson) {
-                            $null = Backup-ConfigSnapshot -targetFilePath $devicesFileJson -backupDir $syncHash.BackupDir -minIntervalSec $(if ($Routine) { 60 } else { 0 })
-}
-                        Move-Item -Path $tmpFile -Destination $devicesFileJson -Force
-                        break
-                    }
-                    finally {
-                        if (Test-Path $tmpFile) {
-                            try { Remove-Item -Path $tmpFile -Force -ErrorAction SilentlyContinue } catch {}
-                        }
-                    }
-                }
-                catch {
-                    try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Save-DevicesJson error: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {}
-                    Start-Sleep -Milliseconds 100
-                }
-            }
-        }
-        finally {
-            [System.Threading.Monitor]::Exit($syncHash.DevicesLock)
+        $saved = Common\Save-DevicesJson -syncHash $syncHash -Routine:$Routine
+        # 起動時に読めなかったときは、機器を守るために保存しない決まりなので、エラーにはしない
+        if (-not $saved -and -not $Routine -and -not $syncHash.DevicesLoadFailed) {
+            throw "機器一覧を保存できませんでした。詳しくは system\debug.log を確認してください。"
         }
     }
 }
@@ -809,6 +787,10 @@ $saveDevicesJsonScript = {
 . ([scriptblock]::Create($saveDevicesJsonScript.ToString()))
 
 $snmpHelpersScript = {
+    # New-SnmpV3PrivacyProvider (SNMPv3 の暗号化方式の選択) を使うために読み込む。別スレッドは Server.ps1 のモジュールを引き継がない
+    # 読み込めないときは呼び出しが失敗して v3 の問い合わせが止まる。暗号化せずに送ることはない
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\SnmpService.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+
     # Dynamically load SharpSnmpLib if not already loaded (fast in-memory check first)
     $snmpModule = Get-Module -Name SNMP | Select-Object -First 1
     if (-not $snmpModule) {
@@ -864,13 +846,7 @@ $snmpHelpersScript = {
                     $authProvider = New-Object Lextm.SharpSnmpLib.Security.SHA1AuthenticationProvider (New-Object Lextm.SharpSnmpLib.OctetString $AuthPass)
                 }
                 
-                $privacyProvider = $null
-                if ($PrivProto -eq "DES" -and $AuthProto -ne "none") {
-                    $privacyProvider = New-Object Lextm.SharpSnmpLib.Security.DESPrivacyProvider (New-Object Lextm.SharpSnmpLib.OctetString $PrivPass), $authProvider
-                }
-                else {
-                    $privacyProvider = New-Object Lextm.SharpSnmpLib.Security.DefaultPrivacyProvider $authProvider
-                }
+                $privacyProvider = New-SnmpV3PrivacyProvider -AuthProvider $authProvider -AuthProto $AuthProto -PrivProto $PrivProto -PrivPass $PrivPass
                 
                 $userObj = New-Object Lextm.SharpSnmpLib.Security.User (New-Object Lextm.SharpSnmpLib.OctetString $User), $privacyProvider
                 $registry = New-Object Lextm.SharpSnmpLib.Security.UserRegistry
@@ -976,13 +952,7 @@ $snmpHelpersScript = {
                     $authProvider = New-Object Lextm.SharpSnmpLib.Security.SHA1AuthenticationProvider (New-Object Lextm.SharpSnmpLib.OctetString $AuthPass)
                 }
                 
-                $privacyProvider = $null
-                if ($PrivProto -eq "DES" -and $AuthProto -ne "none") {
-                    $privacyProvider = New-Object Lextm.SharpSnmpLib.Security.DESPrivacyProvider (New-Object Lextm.SharpSnmpLib.OctetString $PrivPass), $authProvider
-                }
-                else {
-                    $privacyProvider = New-Object Lextm.SharpSnmpLib.Security.DefaultPrivacyProvider $authProvider
-                }
+                $privacyProvider = New-SnmpV3PrivacyProvider -AuthProvider $authProvider -AuthProto $AuthProto -PrivProto $PrivProto -PrivPass $PrivPass
                 
                 $userObj = New-Object Lextm.SharpSnmpLib.Security.User (New-Object Lextm.SharpSnmpLib.OctetString $User), $privacyProvider
                 $registry = New-Object Lextm.SharpSnmpLib.Security.UserRegistry
@@ -1098,6 +1068,9 @@ if ($syncHash.LogRetentionDays -gt 0) {
     catch {}
 }
 
+# 機器ごとの記録の入れ物 (履歴、統計、ログの CSV ファイル) を用意する。入力は機器の IP アドレス。
+# 機器の追加や監視の再開のときに呼ばれる。すでにある入れ物は作り直さないので、くり返し呼んでも統計は消えない。
+# 一時停止中の機器は、ログファイルを作らないために何もしない。
 function Initialize-DeviceLog {
     param([string]$ip)
     
@@ -2111,6 +2084,9 @@ $macRunspace.Open()
 $macRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 
 $macScriptBlock = {
+    # ARP (このPCが覚えている IP と MAC の対応表) から MAC アドレスを探す。結果は「AA:BB:CC:DD:EE:FF」の形で、なければ $null。
+    # SNMP が使えない機器でも分かり、速いので最初に試す。対応表は通信した相手しか載らないので、先に Ping を 1 回送っている。
+    # 注意: ルーターの先の機器は、MAC を直接取得できない。別のセグメントでは Get-MacFromSnmp に頼ることになる。
     function Get-MacFromArp {
         param([string]$ip)
         try {
@@ -2129,6 +2105,8 @@ $macScriptBlock = {
         return $null
     }
 
+    # SNMP で機器自身に MAC アドレスを聞く。ARP で分からなかったときの予備で、機器の SNMP の設定をそのまま使う。
+    # 読み取る値は機器によって形が違う (0x で始まる 16 進など) ので、中で揃えている。形を増やすときはここに追加する。
     function Get-MacFromSnmp {
         param([string]$ip, [string]$community)
         try {
@@ -3047,7 +3025,7 @@ function Set-DeviceRecordInSyncHash($d) {
 $syncHash.SnmpPrivProto[$ip] = if ($d.snmpPrivProto) { [string]$d.snmpPrivProto } else { "none" }
     $syncHash.SnmpPrivPass[$ip] = if ($null -ne $d.snmpPrivPass) { Unprotect-SecretOrKeep ([string]$d.snmpPrivPass) } else { "" }
     $syncHash.ObrEnabled[$ip] = if ($null -ne $d.obrEnabled) { [bool]$d.obrEnabled } else { $false }
-    $syncHash.ObrPassword[$ip] = if ($d.obrPassword) { Protect-SecretString ([string]$d.obrPassword) } else { "" }
+    $syncHash.ObrPassword[$ip] = if ($d.obrPassword) { Protect-SecretOrKeep ([string]$d.obrPassword) } else { "" }
 if (-not $syncHash.Remote) { $syncHash.Remote = [hashtable]::Synchronized(@{}) }
     if ($null -ne $d.remote) {
         $rHash = @{}
@@ -3123,6 +3101,10 @@ $asyncWorkerPool.ThreadOptions = "ReuseThread"
 $asyncWorkerPool.Open()
 $script:AsyncHttpJobs = [System.Collections.ArrayList]::new()
 
+# 時間のかかる API の処理を、共通のスレッド群 ($asyncWorkerPool) で動かす。メインのループを止めないために使う。
+# 入力は処理の中身と引数。処理の中で応答を返すので、呼んだ側は応答を書かずに continue する。
+# 終わった処理の後片付けは、次に呼ばれたときにここで行う (専用の見回りを増やさないため)。
+# 注意: スクリプトブロックの中から外の変数は見えない。必要な値は -ArgumentList で渡す。
 function Start-BackgroundScript {
     param(
         [Parameter(Mandatory = $true)][scriptblock]$ScriptBlock,
@@ -4373,6 +4355,7 @@ $isNew = $true
                                         param([string]$IP, [string]$Community, [string]$OID, $Version, $TimeOut, $ErrorAction)
                                         Invoke-SnmpGetUnified -IP $IP -Community $Community -Version $snmpVer -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -Oids $OID -Timeout $TimeOut -ErrorAction $ErrorAction
                                     }
+                                    # Invoke-SnmpGet と同じ役割で、まとめて読むほうの入口。引数の形を揃えるための薄い包みで、$Version は使わない。
                                     function Invoke-SnmpWalk {
                                         param([string]$IP, [string]$Community, [string]$OID, $Version, $TimeOut, $ErrorAction)
                                         Invoke-SnmpWalkUnified -IP $IP -Community $Community -Version $snmpVer -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart $OID -Timeout $TimeOut -ErrorAction $ErrorAction
@@ -5358,33 +5341,11 @@ if ($null -ne $payload.sslWarnDays) {
 
                     Log-Audit -action "CONFIG_UPDATE" -target "System" -details "System configuration updated" -clientIp $request.RemoteEndPoint.Address.ToString() -reportsDirectory $ReportsDir
                     
-                    Write-JsonResponse $response @{ 
-                        status                  = "success"
-                        pollInterval            = $syncHash.PollInterval
-                        pingDataSize            = $syncHash.PingDataSize
-                        loggingEnabled          = $syncHash.LoggingEnabled
-                        highFreqTargetIps       = $syncHash.HighFreqTargetIps
-                        outageThresh1Ms         = $syncHash.OutageThresh1Ms
-                        outageThresh2Ms         = $syncHash.OutageThresh2Ms
-                        latencyThreshMs         = $syncHash.LatencyThreshMs
-                        latencyWarningMs        = $syncHash.LatencyWarningMs
-                        consecutiveFailThresh   = $syncHash.ConsecutiveFailThresh
-                        logRetentionDays        = $syncHash.LogRetentionDays
-                        webhookUrl              = $syncHash.WebhookUrl
-                        webhookEnabled          = $syncHash.WebhookEnabled
-                        webhookOfflineOnly      = $syncHash.WebhookOfflineOnly
-                        soundEnabled            = $syncHash.SoundEnabled
-                        soundVolume             = $syncHash.SoundVolume
-                        emailEnabled            = $syncHash.EmailEnabled
-                        syslogEnabled           = $syncHash.SyslogEnabled
-                        uiMode                  = $syncHash.UiMode
-                        bwThreshMbps            = $syncHash.BwThreshMbps
-                        enableParentSuppression = $syncHash.EnableParentSuppression
-                    }
-
+                    # ファイルへ保存してから応答する。保存の結果を画面に伝えるため
+                    # (以前は保存の前に成功を返していたので、保存に失敗しても画面は「保存しました」のままだった)
+                    $configSaved = $true
                     # Save to file for persistence (DPAPI暗号化適用)
                     try {
-                        $encSmtpPass = if ($syncHash.SmtpPass) { Protect-SecretString $syncHash.SmtpPass } else { "" }
                         $configObj = @{
                             pollInterval             = $syncHash.PollInterval
                             pingDataSize             = $syncHash.PingDataSize
@@ -5408,7 +5369,7 @@ if ($null -ne $payload.sslWarnDays) {
                             smtpPort                 = $syncHash.SmtpPort
                             smtpSsl                  = $syncHash.SmtpSsl
                             smtpUser                 = $syncHash.SmtpUser
-                            smtpPass                 = $encSmtpPass
+                            smtpPass                 = $syncHash.SmtpPass   # 暗号化は Save-ConfigJsonSafely の中で行う
                             smtpFrom                 = $syncHash.SmtpFrom
                             smtpTo                   = $syncHash.SmtpTo
                             syslogEnabled            = $syncHash.SyslogEnabled
@@ -5426,7 +5387,38 @@ sslWarnDays              = $syncHash.SslWarnDays
                         Save-ConfigJsonSafely $configObj
 }
                     catch {
+                        $configSaved = $false
                         Write-Host "Failed to save config.json: $_" -ForegroundColor Red
+                        try { [System.IO.File]::AppendAllText((Join-Path $PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Failed to save config.json: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {}
+                    }
+                    if ($configSaved) {
+                        Write-JsonResponse $response @{ 
+                            status                  = "success"
+                            pollInterval            = $syncHash.PollInterval
+                            pingDataSize            = $syncHash.PingDataSize
+                            loggingEnabled          = $syncHash.LoggingEnabled
+                            highFreqTargetIps       = $syncHash.HighFreqTargetIps
+                            outageThresh1Ms         = $syncHash.OutageThresh1Ms
+                            outageThresh2Ms         = $syncHash.OutageThresh2Ms
+                            latencyThreshMs         = $syncHash.LatencyThreshMs
+                            latencyWarningMs        = $syncHash.LatencyWarningMs
+                            consecutiveFailThresh   = $syncHash.ConsecutiveFailThresh
+                            logRetentionDays        = $syncHash.LogRetentionDays
+                            webhookUrl              = $syncHash.WebhookUrl
+                            webhookEnabled          = $syncHash.WebhookEnabled
+                            webhookOfflineOnly      = $syncHash.WebhookOfflineOnly
+                            soundEnabled            = $syncHash.SoundEnabled
+                            soundVolume             = $syncHash.SoundVolume
+                            emailEnabled            = $syncHash.EmailEnabled
+                            syslogEnabled           = $syncHash.SyslogEnabled
+                            uiMode                  = $syncHash.UiMode
+                            bwThreshMbps            = $syncHash.BwThreshMbps
+                            enableParentSuppression = $syncHash.EnableParentSuppression
+                        }
+                    }
+                    else {
+                        # 動いているサーバーには反映済みなので、そのことも伝える (元に戻るのは再起動のあと)
+                        Write-JsonResponse $response @{ status = "error"; error = "設定をファイル (config.json) に保存できませんでした。今は新しい設定で動いていますが、再起動すると元に戻ります。詳しくは system\debug.log を確認してください。" } 500
                     }
                 }
                 elseif ($urlPath -eq "/api/config/export" -and $method -eq "GET") {
@@ -6426,6 +6418,8 @@ sslWarnDays              = $syncHash.SslWarnDays
                             param($exe, $srvPort, $sync, $sessDir, $logPath)
                             $tmpLiveLog = Join-Path ([System.IO.Path]::GetTempPath()) "ndm_iperf_srv_tmp_$([guid]::NewGuid().ToString('N')).log"
 
+                            # この中だけの、iperf3 サーバーの記録を書く部品 (Common.psm1 の同じ名前の関数とは別物で、スレッドの外からは見えない)。
+                            # 記録に書けなくても測定は止めないので、失敗は無視する。
                             function Write-ServerLog([string]$text) {
                                 try {
                                     $text | Out-File -FilePath $logPath -Append -Encoding UTF8

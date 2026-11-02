@@ -84,9 +84,11 @@ while ($true) {
     Write-WatchdogLog "Launching Server.ps1 process..." "Gray"
     
     # Launch Server.ps1 as child process
+    # 見張る番号とサーバーの番号を必ずそろえるため、-Port を渡す
+    # (渡さないとサーバーは 8081 で動き、指定した番号を見張り続けて「応答なし」と判断し、再起動を繰り返す)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = "powershell.exe"
-    $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$serverScript`""
+    $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$serverScript`" -Port $Port"
     $psi.UseShellExecute = $false
     
     $proc = [System.Diagnostics.Process]::Start($psi)

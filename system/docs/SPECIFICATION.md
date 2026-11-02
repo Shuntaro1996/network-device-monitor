@@ -226,6 +226,7 @@ flowchart LR
        [System.Threading.Monitor]::Exit($syncHash.DevicesLock)
    }
    ```
+   保存の処理は `Common.psm1` の `Save-DevicesJson` の 1 か所にある。`Server.ps1` の `Save-DevicesJson` は `$syncHash` を渡すだけの入口で、MAC 取得と SNMP 詳細の別スレッドでは入口の先頭で `Common.psm1` を読み込む。画面の操作の保存に失敗すると例外になり、API は `500` を返す。`-Routine`（機器のドラッグや自動検出）の失敗はログに残すだけで、スナップショットは 1 分に 1 回に間引く。
 2. **イミュータブル・スナップショット列挙**:
    各監視Runspaceは、ループ開始時に `$devices = $syncHash.Devices` で配列の参照スナップショットを取得してから `foreach` 処理を行います。これにより、反復処理中にAPIからデバイスが追加・削除されても `Collection was modified` 例外が発生しません。
 3. **Syslog キューの排他制御**:
@@ -284,9 +285,9 @@ flowchart LR
 | `webUrl` | `string` | `""` | No | 機器の管理GUI Web URL |
 | `snmpVersion` | `string` | `"v2c"` | No | SNMPバージョン（`"v1"`, `"v2c"`, `"v3"`） |
 | `snmpUser` | `string` | `""` | No | SNMPv3 ユーザー名（USM） |
-| `snmpAuthProto`| `string` | `"none"` | No | SNMPv3 認証プロトコル（`"none"`, `"MD5"`, `"SHA"`, `"SHA256"`） |
+| `snmpAuthProto`| `string` | `"none"` | No | SNMPv3 認証プロトコル（`"none"`, `"MD5"`, `"SHA"`） |
 | `snmpAuthPass` | `string` | `""` | No | SNMPv3 認証パスワード |
-| `snmpPrivProto`| `string` | `"none"` | No | SNMPv3 暗号化プロトコル（`"none"`, `"DES"`, `"AES"`, `"AES128"`） |
+| `snmpPrivProto`| `string` | `"none"` | No | SNMPv3 暗号化プロトコル（`"none"`, `"DES"`, `"AES"`, `"AES128"`。`AES` と `AES128` は同じ 128 ビットの方式。暗号化には `MD5` か `SHA` の認証が必要） |
 | `snmpPrivPass` | `string` | `""` | No | SNMPv3 暗号化パスワード |
 | `checkType`    | `string` | `"icmp"` | No | 死活監視方式（`"icmp"`: 通常Ping監視, `"tcp"`: TCPポート死活監視） |
 | `port`         | `number` | `0` | No | TCP監視対象ポート番号（`0`〜`65535`。`checkType` が `"tcp"` の場合に使用） |
@@ -983,7 +984,7 @@ while ($syncHash.Running) {
 ### 7.5 セキュリティ・堅牢化設計
 * **Path Traversal 防御**: 静的ファイル配信時、リクエストパスの正規化（`GetFullPath`）を行い、`publicDir` 外へのディレクトリトラバーサルアクセスを `403 Forbidden` で遮断。
 * **IPアドレス形式の厳格検証**: すべてのAPI入力において、正規表現 `^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$` によるIPv4形式検証を実施。
-* **SNMPv3 暗号化通信**: SHA / AES による USM 認証暗号化を完全サポートし、平文コミュニティ名漏洩リスクを排除。
+* **SNMPv3 暗号化通信**: 認証は MD5 / SHA、暗号化は DES / AES（128 ビット）に対応する。方式の選択は `SnmpService.psm1` の `New-SnmpV3PrivacyProvider` の 1 か所で行う。暗号化を指定されたのに暗号化できないとき（認証なし、または AES192 / AES256 など対応していない方式）は、暗号化なしで送らず例外にして、その機器の問い合わせをやめ、理由を `debug.log` に残す。
 * **接続元の制限（このPC以外の拒否）**: `http://localhost:<port>/` で待ち受けていても、HTTP.sys は `Host: localhost` と書かれた要求をネットワーク側からも受け取るため、全リクエスト（画面と `/api/*`）をルーティング前に `Test-ClientAddressAllowed`（`Common.psm1`）で検査する。接続元アドレスがループバック（`127.0.0.0/8`, `::1`, `::ffff:127.0.0.1` など）以外の場合は `403`（`status: FORBIDDEN_CLIENT`）で遮断する。同じPCの LAN 側アドレス宛ての接続も遮断対象。同じPC上の他のユーザーからの接続は、次の認証で防ぐ。
 * **認証（合言葉）**: 全リクエスト（`/api/health` を除く）に合言葉を求め、なければ API は `401`（`status: UNAUTHORIZED`）、画面は `401` の案内ページを返す。合言葉は `Get-AppAuthToken` が初回に作り（ランダムな 32 バイト）、`%LOCALAPPDATA%\NetworkDeviceMonitor\auth_token.txt` に保存する（Windows のユーザーごとのフォルダで、Git の管理対象にもならない）。`Watchdog.ps1` がブラウザを `/?auth=<合言葉>` で開くと、サーバーはクッキー `NDM_Auth`（`HttpOnly` / `SameSite=Strict` / 1 年）を設定して `/` へ移動させる。ブラウザ以外のプログラムは `X-NDM-Auth` ヘッダーで渡す。起動中に `Start-Monitor.bat` を実行すると、2 つ目のサーバーを起動せず、既定のブラウザで画面を開いて終わる。同じ Windows ユーザーで動くプログラムと管理者は合言葉を読めるので防げない。`/?auth=` の URL はブラウザの履歴に残る。
 * **操作の制限**: `POST /api/system/install-module` は `SNMP` のみインストールする（それ以外は失敗を返す）。`/api/shutdown` は `POST` のみ受け付ける。`/api/iperf` の追加オプションは `ConvertTo-SafeIperfOptions`（`Common.psm1`）で検査し、PC 内のファイルを扱うオプション（`-F` / `--file` / `-I` / `--pidfile` / `--logfile`。まとめ書きや省略形を含む）を取り除く。
@@ -992,7 +993,9 @@ while ($syncHash.Running) {
 * **リモート実行のコマンド注入防御**（`RemoteExec.psm1`）:
   * SSH: 接続先・鍵パス・コマンドを `ConvertTo-ProcessArgument`（MSVC 引数解析規則に準拠したエスケープ）で 1 引数として渡し、`-` で始まる接続先/ユーザー名は `INVALID_TARGET` で拒否。パスワードは環境変数 `NDM_SSH_PASS` 経由で askpass（遅延展開 `!NDM_SSH_PASS!`）に渡し、ディスクへは書き込まない。パスワードに非 ASCII 文字を含む場合は、cmd の `echo` がコードページ変換で文字化けさせるため、askpass を `powershell.exe` で UTF-8 バイト列を直接出力する版に切り替える（`Get-SshAskPassScript`）。
   * WinRM: 実行スクリプトは固定文とし、接続先・認証情報・コマンドは環境変数（`NDM_REMOTE_HOST/USER/PASS/CMD`）で渡して `[ScriptBlock]::Create()` で生成。コマンド文字列が監視PC側の構文として解釈されることはない。
-  * Custom: 仕様として監視PC上で `cmd.exe` によりコマンドを実行するため、上記の接続元の制限と CSRF 防御が前提となる。置換変数は `{ip}` / `{name}` / `{user}` / `{port}`（`{command}` は置換しない）。
+  * Custom: 仕様として監視PC上で `cmd.exe` によりコマンドを実行するため、上記の接続元の制限と CSRF 防御が前提となる。置換変数は `{ip}` / `{name}` / `{user}` / `{port}`（`{command}` は置換しない）。コマンドで使う置換変数の値に `& | > < ^ " % ! ( )` または改行があるときは、実行せず `UNSAFE_VALUE` を返す（無害化は、パイプで 2 回解釈されると外れるなど確実でないため）。置換は 1 回だけ行うので、値の中の置換変数は置き換えない。
+* **パスワードの暗号化の失敗**: `Protect-SecretString` は暗号化に失敗すると例外にし、平文を返さない。API の処理では `500` のエラーになる。`Save-DevicesJson` は保存をやめて `$false` を返し、今の `devices.json` を残す。起動時の読み込みだけは、残りの機器を読めなくなるのを防ぐため `Protect-SecretOrKeep` で読んだ値を保持して起動を続ける（この場合も、保存のときに暗号化できなければ保存しない）。
+* **設定の保存の失敗**: `Save-ConfigJsonSafely` は保存できないとき（暗号化の失敗、ファイルの置き換えの失敗、起動時に `config.json` を開けなかったとき）に例外にする。`POST /api/config` はファイルへ保存してから応答し、失敗すると `500` と `error` を返す（動いているサーバーには反映済みで、再起動すると元に戻る）。`POST /api/config/import` も `500` を返す。パスワード（`smtpPass`）の暗号化はこの関数で行うので、平文のバックアップを復元しても平文では保存しない。
 * **リモート実行の非同期化**: `/api/device/remote-exec` と `/api/device/fetch-log` の実行本体は `Start-BackgroundScript`（`$asyncWorkerPool`, 最大10並列）で行い、HTTP 受付ループ・`/api/health` を最大300秒のコマンド実行中もブロックしない（Watchdog による誤った強制再起動を防止）。
 * **入力値・異常系の堅牢化**: `timeoutSec` は `[int]::TryParse` で検証し、数値以外・範囲外（1〜300秒以外）は既定値（remote-exec: 15秒 / fetch-log: 20秒）に戻す。CSRF ガードは `Test-ApiRequestAllowed` が使えない（`Common.psm1` 読み込み失敗）場合も例外で落ちず、`Origin` / `Sec-Fetch-Site` 付きのブラウザ要求は遮断、ヘッダーなしのクライアント（Watchdog）は許可する。
 * **タイムアウト時のプロセスツリー終了**: `Invoke-ProcessWithTimeout` はタイムアウト時に `taskkill /T /F /PID` で子プロセスごと終了し、失敗時は `Process.Kill()` で本体を終了する。
@@ -1013,7 +1016,7 @@ NetworkDeviceMonitor/
 ├── Start-Monitor.bat         # ワンクリック起動バッチ
 ├── Reports/                  # 永続ログ・レポート保存先
 │   ├── audit.log             # 操作監査ログ
-│   ├── Configs/              # 機器コンフィグバックアップ保存先
+│   ├── Configs/              # 機器コンフィグバックアップ保存先（自動削除の対象外）
 │   └── (起動日時)/           # 各セッションのPing履歴CSV・点検報告書
 └── system/                   # システムコアディレクトリ
     ├── Server.ps1            # バックエンドサーバー & 監視コアエンジン
@@ -1064,7 +1067,7 @@ sequenceDiagram
 
     User->>Bat: ダブルクリック実行
     Bat->>Watchdog: Watchdog.ps1 -RunPreflight -LaunchBrowser
-    Watchdog->>Server: 事前検査のあと Server.ps1 を起動
+    Watchdog->>Server: 事前検査のあと Server.ps1 -Port <番号> を起動 (既定は 8081)
     Server->>Server: 1. 残存 iperf3.exe プロセスのクリーンアップ
     Server->>Server: 2. config.json & devices.json 読み込み
     Server->>Server: 3. 共有メモリ ($syncHash) の初期化
