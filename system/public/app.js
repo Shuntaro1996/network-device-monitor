@@ -7285,7 +7285,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
                 
                 const typeMap = { 'Camera': 'カメラ', 'UPS': 'UPS (無停電電源装置)', 'Switch': 'ネットワークスイッチ', 'Wireless AP': '無線アクセスポイント' };
                 const typeJP = typeMap[data.vendor.type] || data.vendor.type;
-                document.getElementById('snmp-vendor-type-title').textContent = `${typeJP} - 拡張プライベートMIB詳細`;
+                document.getElementById('snmp-vendor-type-title').textContent = `${typeJP} - 個別仕様`;
                 
                 vendorContainer.innerHTML = '';
                 

@@ -4659,27 +4659,29 @@ $isNew = $true
                                         }
                                         
                                         # Vendor Details
-                                        # 注意: ここの値は機器から読んだものではなく、固定の見本の値。画像の種類や機器名から種類を推測して、同じ値を返すだけ。
-                                        # 温度や電池残量の実際の値ではないので、実機の値として扱わないこと
+                                        # 「個別仕様」タブの項目。今は機器から読み取っていないので、値はすべて N/A (未計測) を返す。
+                                        # 種類は画像の設定と機器名から推測するので、実際の機種と違うことがある。
+                                        # なぜ固定の数字を返さないか: 42.0 °C のような見本の値は、実機の測定値と見分けがつかず、誤った判断につながるため。
+                                        # 変更するときの注意: 実際の値を読めるようにするときは、機種ごとに読み取る場所 (OID) が違うので、読めなかったときも N/A を返すこと
                                         $vendor = @{}
                                         if ($devRef.image -eq "camera" -or $devRef.name -like "*カメラ*") {
                                             $vendor.type = "Camera"
-                                            $vendor.resolution = "1920x1080"
-                                            $vendor.fps = 30
-                                            $vendor.temperature = "42.0 °C"
-                                            $vendor.fanSpeed = "1600 RPM"
+                                            $vendor.resolution = "N/A"
+                                            $vendor.fps = "N/A"
+                                            $vendor.temperature = "N/A"
+                                            $vendor.fanSpeed = "N/A"
                                         }
                                         elseif ($devRef.image -eq "power" -or $devRef.name -like "*UPS*" -or $devRef.name -like "*電源*") {
                                             $vendor.type = "UPS"
-                                            $vendor.batteryStatus = "88%"
-                                            $vendor.voltage = "100.8 V"
-                                            $vendor.load = "32.0 %"
+                                            $vendor.batteryStatus = "N/A"
+                                            $vendor.voltage = "N/A"
+                                            $vendor.load = "N/A"
                                         }
                                         elseif ($devRef.image -eq "switch" -or $devRef.image -eq "bridge" -or $devRef.name -like "*Switch*" -or $devRef.name -like "*SW*" -or $devRef.name -like "*BR*") {
                                             $vendor.type = "Switch"
-                                            $vendor.fanStatus = "OK"
-                                            $vendor.powerRedundancy = "Active / Redundant"
-                                            $vendor.chassisTemp = "36.5 °C"
+                                            $vendor.fanStatus = "N/A"
+                                            $vendor.powerRedundancy = "N/A"
+                                            $vendor.chassisTemp = "N/A"
                                         }
                                         
                                         # Enhance interface data with errors/discards
