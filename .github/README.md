@@ -117,6 +117,7 @@ NetworkDeviceMonitor/
 ├── 📂 【システム内部実装部】（system/ フォルダ）
 │   ├── Server.ps1                     # メインバックエンドHTTPサーバー＆監視コーディネーター
 │   ├── Watchdog.ps1                   # 監視サーバー外形死活監視＆自己治癒（自動再起動）
+│   ├── api/                           # 画面から呼ばれる API の処理（機器・リモート操作・設定・iperf3・履歴など機能ごとのファイル）
 │   ├── config.json                    # システム全体設定ファイル（Git の管理対象外）
 │   ├── devices.json                   # 監視対象デバイス設定ファイル（社内の機器情報が入るので Git の管理対象外）
 │   ├── devices.example.json           # devices.json の形式の見本
@@ -134,8 +135,14 @@ NetworkDeviceMonitor/
 │   │   ├── GEMINI.md / CYCLE.md       # 開発の運用ルール・自律サイクルの手順
 │   │   └── PLAN.md / PROGRESS.md      # タスクと進捗の記録
 │   ├── modules/                       # バックエンド機能モジュール群
-│   │   ├── Common.psm1                # 共通処理・Runspace生成・設定JSON暗号化保存（DPAPI）
-│   │   ├── RemoteExec.psm1            # 🔧 リモート制御実行エンジン（SSH / WinRM / カスタム・安全タイムアウト管理）
+│   │   ├── Common.psm1                # 下の共通の部品をまとめて読み込む入口
+│   │   ├── Secrets.psm1               # パスワードの暗号化と復号（DPAPI）
+│   │   ├── AccessGuard.psm1           # 接続元・別サイトからの呼び出し・合言葉・ログの送信元の確認
+│   │   ├── AppLog.psm1                # 操作履歴（audit.log）とサーバーのログ（debug.log）の記録
+│   │   ├── HttpResponse.psm1          # 画面への応答（JSON・ファイルの種類）
+│   │   ├── ConfigStore.psm1           # devices.json / config.json の保存・自動の控え・復元
+│   │   ├── Prerequisites.psm1         # 動作に必要なものの確認と SNMP モジュールのインストール
+│   │   ├── AppRunspace.psm1           # 並行スレッド（Runspace）の作成│   │   ├── RemoteExec.psm1            # 🔧 リモート制御実行エンジン（SSH / WinRM / カスタム・安全タイムアウト管理）
 │   │   ├── PingEngine.psm1            # 高精度Ping死活監視・パケットロス・ジッター計算
 │   │   ├── SnmpService.psm1           # SNMP v2c/v3 トラフィック・インターフェース情報取得
 │   │   ├── ReportGenerator.psm1       # CSVセッション記録・点検報告書（HTML）生成

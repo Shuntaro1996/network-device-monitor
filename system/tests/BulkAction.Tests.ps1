@@ -25,13 +25,13 @@ $authHeaders = @{ "X-NDM-Auth" = (Get-AppAuthToken) }
 $PSDefaultParameterValues = @{ "Invoke-RestMethod:Headers" = $authHeaders; "Invoke-WebRequest:Headers" = $authHeaders }
 
 Describe "画面とサーバーで名前がそろっていること (ソースの比較)" {
-    $serverCode = [System.IO.File]::ReadAllText((Join-Path $systemDir "Server.ps1"))
+    # API の処理は system\api に分かれているので、Server.ps1 と合わせて読む
+    . (Join-Path $systemDir "tests\ServerSource.ps1")
+    $serverCode = Get-ServerSourceText -SystemDir $systemDir
     $appCode = [System.IO.File]::ReadAllText((Join-Path $systemDir "public\app.js"))
 
     It "app.js が送る一括操作の名前を、サーバーがすべて受け付けること" {
-        $routeStart = $serverCode.IndexOf('"/api/devices/bulk-action"')
-        $routeEnd = $serverCode.IndexOf('"/api/config"', $routeStart)
-        $routeCode = $serverCode.Substring($routeStart, $routeEnd - $routeStart)
+        $routeCode = Get-ApiRouteText -SystemDir $systemDir -Path "/api/devices/bulk-action"
         $known = @([regex]::Matches($routeCode, '\$action -eq "([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
         $sent = @([regex]::Matches($appCode, "doBulkAction\('([^']+)'") | ForEach-Object { $_.Groups[1].Value })
 
@@ -42,9 +42,7 @@ Describe "画面とサーバーで名前がそろっていること (ソース�
     It "機器情報の控えが読む項目が、SNMP の処理が書く項目と同じ名前であること" {
         $writeBlock = [regex]::Match($serverCode, '(?s)\$syncHash\.SnmpDetail\[\$ip\] = @\{(.*?)\n\s*\}').Groups[1].Value
         $written = @([regex]::Matches($writeBlock, '(?m)^\s*(\w+)\s*=') | ForEach-Object { $_.Groups[1].Value })
-        $routeStart = $serverCode.IndexOf('"/api/config-backup/run"')
-        $routeEnd = $serverCode.IndexOf('"/api/config-backup/list"', $routeStart)
-        $read = @([regex]::Matches($serverCode.Substring($routeStart, $routeEnd - $routeStart), '\$snmpD\.(\w+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+        $read = @([regex]::Matches((Get-ApiRouteText -SystemDir $systemDir -Path "/api/config-backup/run"), '\$snmpD\.(\w+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
 
         $written -contains "wifiBand" | Should Be $true
         $read -contains "wifiBand" | Should Be $true

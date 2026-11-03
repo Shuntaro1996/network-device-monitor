@@ -3,6 +3,8 @@
 # ==============================================================================
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+# API の処理は system\api に分かれているので、ソースを読むテストは Server.ps1 と合わせて読む (Get-ServerSourceText)
+. (Join-Path $here "ServerSource.ps1")
 $projectRoot = Resolve-Path (Join-Path $here "..\..")
 $moduleDir = Join-Path $projectRoot "system\modules"
 
@@ -111,14 +113,14 @@ Describe "4. Iperf エラーログ除外 (ReportGenerator.psm1 / Clean-IperfLogL
     }
 
     It "Ping の応答時間から計算した帯域を監視画面に出さないこと" {
-        $server = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\Server.ps1"), [System.Text.Encoding]::UTF8)
+        $server = Get-ServerSourceText -SystemDir (Join-Path $projectRoot "system")
         $app = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\public\app.js"), [System.Text.Encoding]::UTF8)
         $server | Should Not Match 'syncHash\.Bandwidth'
         $app | Should Not Match '(data|statusData|fromStatus)\.bandwidth|帯域_Mbps'
     }
 
     It "設置場所とトラブル対応マニュアルの項目を持たないこと" {
-        $server = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\Server.ps1"), [System.Text.Encoding]::UTF8)
+        $server = Get-ServerSourceText -SystemDir (Join-Path $projectRoot "system")
         $html = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\public\index.html"), [System.Text.Encoding]::UTF8)
         $app = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\public\app.js"), [System.Text.Encoding]::UTF8)
         $common = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\modules\ConfigStore.psm1"), [System.Text.Encoding]::UTF8)
@@ -789,7 +791,7 @@ Describe "12. 長時間・高頻度稼働時のログ記録・ローテーショ
     }
 
     It "Server.ps1 のPingループ内チェックポイント処理で重いCSV全行読み込みが排除されていること" {
-        $serverRaw = Get-Content (Join-Path $projectRoot "system\Server.ps1") -Raw -Encoding UTF8
+        $serverRaw = Get-ServerSourceText -SystemDir (Join-Path $projectRoot "system")
         # _checkpoint.json 保存箇所の直後に ReadAllLines による同期CSVパースが存在しないこと
         ($serverRaw -match '_checkpoint\.json[\s\S]{1,400}ReadAllLines') | Should Be $false
     }
@@ -820,7 +822,7 @@ Describe "13. 外部サイトからの API 呼び出し拒否 (CSRF 対策 / Tes
     }
 
     It "Server.ps1 が全開放の CORS ヘッダー (Access-Control-Allow-Origin: *) を返さないこと" {
-        $serverSrc = Get-Content (Join-Path $projectRoot "system\Server.ps1") -Raw -Encoding UTF8
+        $serverSrc = Get-ServerSourceText -SystemDir (Join-Path $projectRoot "system")
         $serverSrc | Should Not Match 'Access-Control-Allow-Origin'
         $serverSrc | Should Match 'Test-ApiRequestAllowed'
     }

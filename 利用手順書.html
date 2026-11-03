@@ -148,6 +148,7 @@ li { margin: 4px 0; }
 ├── 📂 【システム内部実装部】（system/ フォルダ）
 │   ├── Server.ps1                     # メインバックエンドHTTPサーバー＆監視コーディネーター
 │   ├── Watchdog.ps1                   # 監視サーバーの死活監視・自己治癒（自動再起動プロセス）
+│   ├── api/                           # 画面から呼ばれる API の処理（機器・リモート操作・設定・iperf3・履歴など機能ごとのファイル）
 │   ├── tools/                         # 起動前の点検と補助のスクリプト
 │   │   ├── Check-Prerequisites.ps1    # 起動前モジュール診断＆自動インストール
 │   │   ├── Ensure-Utf8Bom.ps1         # 文字化け防止のための文字コード（UTF-8 BOM）検証ツール
@@ -159,8 +160,14 @@ li { margin: 4px 0; }
 │   ├── docs/                          # 開発者・管理者向けの資料
 │   ├── config.json / devices.json     # システム設定・登録機器構成データ（自動保存）
 │   ├── modules/                       # 内部機能モジュール群
-│   │   ├── Common.psm1                # 共通処理・並行スレッド生成（Runspace）・設定JSON暗号化保存（DPAPI）
-│   │   ├── RemoteExec.psm1            # 🔧 リモート制御実行エンジン（SSH / WinRM / カスタム・安全タイムアウト管理）
+│   │   ├── Common.psm1                # 下の共通の部品をまとめて読み込む入口
+│   │   ├── Secrets.psm1               # パスワードの暗号化と復号（DPAPI）
+│   │   ├── AccessGuard.psm1           # 接続元・別サイトからの呼び出し・合言葉・ログの送信元の確認
+│   │   ├── AppLog.psm1                # 操作履歴（audit.log）とサーバーのログ（debug.log）の記録
+│   │   ├── HttpResponse.psm1          # 画面への応答（JSON・ファイルの種類）
+│   │   ├── ConfigStore.psm1           # devices.json / config.json の保存・自動の控え・復元
+│   │   ├── Prerequisites.psm1         # 動作に必要なものの確認と SNMP モジュールのインストール
+│   │   ├── AppRunspace.psm1           # 並行スレッド（Runspace）の作成│   │   ├── RemoteExec.psm1            # 🔧 リモート制御実行エンジン（SSH / WinRM / カスタム・安全タイムアウト管理）
 │   │   ├── PingEngine.psm1            # 高精度Ping死活監視・パケットロス・ジッター算出
 │   │   ├── SnmpService.psm1           # SNMP v2c/v3 トラフィック・インターフェース情報取得
 │   │   ├── ReportGenerator.psm1       # CSVセッション記録・点検報告書（HTML）生成

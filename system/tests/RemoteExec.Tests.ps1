@@ -3,6 +3,8 @@
 # ==============================================================================
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+# API の処理は system\api に分かれているので、ソースを読むテストは Server.ps1 と合わせて読む (Get-ServerSourceText)
+. (Join-Path $here "ServerSource.ps1")
 $projectRoot = Resolve-Path (Join-Path $here "..\..")
 $moduleDir = Join-Path $projectRoot "system\modules"
 
@@ -636,7 +638,7 @@ Describe "9. カスタム {command} 置換 & WinRM 再起動コマンド解決" 
 
 Describe "10. リモート実行の非同期化 (HTTP 受付ループを止めない)" {
     It "remote-exec / fetch-log の実行が Start-BackgroundScript（別スレッド）で行われること" {
-        $serverSrc = Get-Content (Join-Path $projectRoot "system\Server.ps1") -Raw -Encoding UTF8
+        $serverSrc = Get-ServerSourceText -SystemDir (Join-Path $projectRoot "system")
         $pattern = 'Start-BackgroundScript[^\n]*\n[^\n]*\n\s*Import-Module \$remoteExecModule[^\n]*\n\s*try \{\s*\$execResult = Invoke-RemoteDeviceCommand'
         [regex]::Matches($serverSrc, $pattern).Count | Should Be 2
     }
@@ -688,7 +690,7 @@ Describe "11. タイムアウト時の子プロセス終了・非 ASCII パス�
     }
 
     It "timeoutSec が TryParse で検証され、数値以外でも 500 エラーにならないこと" {
-        $serverSrc = Get-Content (Join-Path $projectRoot "system\Server.ps1") -Raw -Encoding UTF8
+        $serverSrc = Get-ServerSourceText -SystemDir (Join-Path $projectRoot "system")
         [regex]::Matches($serverSrc, '\[int\]::TryParse\(\[string\]\$payload\.timeoutSec').Count | Should Be 2
         $serverSrc | Should Not Match '\[int\]\$payload\.timeoutSec'
     }

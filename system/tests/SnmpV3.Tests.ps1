@@ -13,6 +13,8 @@
 # ==============================================================================
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+# API の処理は system\api に分かれているので、ソースを読むテストは Server.ps1 と合わせて読む (Get-ServerSourceText)
+. (Join-Path $here "ServerSource.ps1")
 $systemDir = Split-Path -Parent $here
 
 Describe "New-SnmpV3PrivacyProvider (暗号化方式の選択)" {
@@ -85,7 +87,7 @@ foreach ($c in $cases) {
 
 Describe "SNMPv3 の暗号化の処理が 1 か所にまとまっていること" {
     It "Server.ps1 と SnmpService.psm1 の問い合わせが、共通の関数を使うこと" {
-        $server = [System.IO.File]::ReadAllText((Join-Path $systemDir "Server.ps1"), [System.Text.Encoding]::UTF8)
+        $server = Get-ServerSourceText -SystemDir $systemDir
         $service = [System.IO.File]::ReadAllText((Join-Path $systemDir "modules\SnmpService.psm1"), [System.Text.Encoding]::UTF8)
         $server | Should Not Match "DESPrivacyProvider"
         ([regex]::Matches($server, "New-SnmpV3PrivacyProvider -AuthProvider")).Count | Should Be 2
@@ -93,7 +95,7 @@ Describe "SNMPv3 の暗号化の処理が 1 か所にまとまっていること
     }
 
     It "別スレッドでも使えるよう、Server.ps1 の SNMP の処理が SnmpService.psm1 を読み込むこと" {
-        $server = [System.IO.File]::ReadAllText((Join-Path $systemDir "Server.ps1"), [System.Text.Encoding]::UTF8)
+        $server = Get-ServerSourceText -SystemDir $systemDir
         $server | Should Match '\$snmpHelpersScript = \{[^\}]*?Import-Module[^\r\n]*SnmpService\.psm1'
     }
 }

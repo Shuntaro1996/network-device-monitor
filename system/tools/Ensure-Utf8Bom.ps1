@@ -23,6 +23,7 @@ $projectRoot = if ($PSScriptRoot) {
 $scanDirs = @(
     (Join-Path $projectRoot "system"),
     (Join-Path $projectRoot "system\modules"),
+    (Join-Path $projectRoot "system\api"),
     (Join-Path $projectRoot "system\tools"),
     (Join-Path $projectRoot "system\tests")
 )

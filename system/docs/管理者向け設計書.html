@@ -133,6 +133,7 @@ li { margin: 4px 0; }
 └── system/
     ├── Watchdog.ps1               # サーバーの死活監視と自動再起動
     ├── Server.ps1                 # ★メインバックエンドサーバー（Runspace並列処理）
+    ├── api/                       # 画面から呼ばれる API の処理（機能ごとのファイル。Server.ps1 が起動時に読み込む）
     ├── docs/                      # 資料
     │   ├── 管理者向け設計書.html    # ★本ドキュメント
     │   ├── SPECIFICATION.md       # 開発者向け機能仕様書

@@ -11,7 +11,9 @@
 # ==============================================================================
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$serverCode = [System.IO.File]::ReadAllText((Join-Path (Split-Path -Parent $here) "Server.ps1"))
+# 機器の詳細の API は system\api\DeviceSnmp.ps1 にあるので、Server.ps1 と合わせて読む
+. (Join-Path $here "ServerSource.ps1")
+$serverCode = Get-ServerSourceText -SystemDir (Split-Path -Parent $here)
 
 Describe "個別仕様タブの値" {
     $start = $serverCode.IndexOf('$vendor = @{}')

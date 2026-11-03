@@ -13,6 +13,8 @@
 # ==============================================================================
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+# API の処理は system\api に分かれているので、ソースを読むテストは Server.ps1 と合わせて読む (Get-ServerSourceText)
+. (Join-Path $here "ServerSource.ps1")
 $systemDir = Split-Path -Parent $here
 Import-Module (Join-Path $systemDir "modules\IperfRunner.psm1") -Force -DisableNameChecking
 Import-Module (Join-Path $systemDir "modules\Common.psm1") -Force -DisableNameChecking
@@ -123,7 +125,7 @@ Describe "ConvertTo-SafeIperfOptions (iperf3 の追加オプションの安全�
     }
 
     It "Server.ps1 がこの関数を使っていること" {
-        $serverSource = [System.IO.File]::ReadAllText((Join-Path $systemDir "Server.ps1"), [System.Text.Encoding]::UTF8)
+        $serverSource = Get-ServerSourceText -SystemDir $systemDir
         $serverSource | Should Match 'ConvertTo-SafeIperfOptions -Options \$customOpts'
     }
 }

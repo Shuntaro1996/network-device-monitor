@@ -227,7 +227,7 @@ flowchart LR
        [System.Threading.Monitor]::Exit($syncHash.DevicesLock)
    }
    ```
-   保存の処理は `Common.psm1` の `Save-DevicesJson` の 1 か所にある。`Server.ps1` の `Save-DevicesJson` は `$syncHash` を渡すだけの入口で、MAC 取得と SNMP 詳細の別スレッドでは入口の先頭で `Common.psm1` を読み込む。画面の操作の保存に失敗すると例外になり、API は `500` を返す。`-Routine`（機器のドラッグや自動検出）の失敗はログに残すだけで、スナップショットは 1 分に 1 回に間引く。
+   保存の処理は `ConfigStore.psm1` の `Save-DevicesJson` の 1 か所にある。`Server.ps1` の `Save-DevicesJson` は `$syncHash` を渡すだけの入口で、MAC 取得と SNMP 詳細の別スレッドでは入口の先頭で `ConfigStore.psm1` を読み込む（パスワードの暗号化に使う `Secrets.psm1` は `ConfigStore.psm1` が読み込む）。画面の操作の保存に失敗すると例外になり、API は `500` を返す。`-Routine`（機器のドラッグや自動検出）の失敗はログに残すだけで、スナップショットは 1 分に 1 回に間引く。
 2. **イミュータブル・スナップショット列挙**:
    各監視Runspaceは、ループ開始時に `$devices = $syncHash.Devices` で配列の参照スナップショットを取得してから `foreach` 処理を行います。これにより、反復処理中にAPIからデバイスが追加・削除されても `Collection was modified` 例外が発生しません。
 3. **Syslog キューの排他制御**:
@@ -606,6 +606,21 @@ Ping監視Runspace（`$pingScript`）内で、約10秒周期でOSの近隣キャ
 ## 4. 全 REST API 完全仕様書
 
 ### 4.1 API共通仕様
+* **処理の置き場所**: 各 API の処理は `system/api/` の機能ごとのファイルにある。`Server.ps1` が起動時に `api/*.ps1` をすべて読み込み、各ファイルが `Register-ApiRoute "GET" "/api/devices" { ... }` の形で「HTTP の種類と URL」と処理を登録する。受付のループは `Find-ApiRoute` で処理を探し、見つからなければ `404`（`{ error: "Not found" }`）を返す。HTTP の種類を問わない API（`/api/heartbeat`）は `*` で登録する。同じ組み合わせを 2 回登録すると起動時にエラーになる。
+
+  | ファイル | 内容 |
+  |---|---|
+  | `Devices.ps1` | 機器の一覧・登録・編集・削除・並べ替え・一括操作、全機器の状態、画像のアップロード |
+  | `DeviceRemote.ps1` | リモート操作とログの取得、機器の設定のバックアップ |
+  | `DeviceSnmp.ps1` | SNMP で取得する機器の詳細 |
+  | `Settings.ps1` | 設定の読み書き・書き出し・取り込み、通知のテスト、控えからの復元 |
+  | `NetworkTools.ps1` | MTR・traceroute・機器の探索・Web の応答確認 |
+  | `Iperf.ps1` | iperf3 による帯域の計測と iperf3 サーバー |
+  | `History.ps1` | 監視の履歴・OBR の無線履歴・期間の比較・点検報告書・Syslog・操作履歴 |
+  | `SystemControl.ps1` | 生存確認・終了・古い記録の削除・動作に必要なものの確認 |
+
+  処理は受付のループと同じスコープで実行される（`. $handler`）。そのため `$request` / `$response` / `$syncHash` などをそのまま使え、`continue` で次の要求へ進む。`api` のファイルの中では `$PSScriptRoot` が `system/api` になるので、`system` フォルダは `$ServerRoot` で参照する。
+* **点検報告書の入力**: `Generate-SessionReportHtml`（`ReportGenerator.psm1`）は `$syncHash` を受け取らず、使う値（記録のフォルダ・機器の一覧・状態・統計・機器名・グループ・監視の間隔など）を引数で受け取る。`Server.ps1` の `Get-SessionReportArguments` が `$syncHash` から選び出して渡す。
 * **ベースURL**: `http://localhost:8081` (または起動時指定ポート)
 * **データフォーマット**: `Content-Type: application/json; charset=utf-8`
 * **エラーレスポンス形式**:
@@ -987,11 +1002,11 @@ while ($syncHash.Running) {
 * **Path Traversal 防御**: 静的ファイル配信時、リクエストパスの正規化（`GetFullPath`）を行い、`publicDir` 外へのディレクトリトラバーサルアクセスを `403 Forbidden` で遮断。
 * **IPアドレス形式の厳格検証**: すべてのAPI入力において、正規表現 `^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$` によるIPv4形式検証を実施。
 * **SNMPv3 暗号化通信**: 認証は MD5 / SHA、暗号化は DES / AES（128 ビット）に対応する。方式の選択は `SnmpService.psm1` の `New-SnmpV3PrivacyProvider` の 1 か所で行う。暗号化を指定されたのに暗号化できないとき（認証なし、または AES192 / AES256 など対応していない方式）は、暗号化なしで送らず例外にして、その機器の問い合わせをやめ、理由を `debug.log` に残す。
-* **接続元の制限（このPC以外の拒否）**: `http://localhost:<port>/` で待ち受けていても、HTTP.sys は `Host: localhost` と書かれた要求をネットワーク側からも受け取るため、全リクエスト（画面と `/api/*`）をルーティング前に `Test-ClientAddressAllowed`（`Common.psm1`）で検査する。接続元アドレスがループバック（`127.0.0.0/8`, `::1`, `::ffff:127.0.0.1` など）以外の場合は `403`（`status: FORBIDDEN_CLIENT`）で遮断する。同じPCの LAN 側アドレス宛ての接続も遮断対象。同じPC上の他のユーザーからの接続は、次の認証で防ぐ。
+* **接続元の制限（このPC以外の拒否）**: `http://localhost:<port>/` で待ち受けていても、HTTP.sys は `Host: localhost` と書かれた要求をネットワーク側からも受け取るため、全リクエスト（画面と `/api/*`）をルーティング前に `Test-ClientAddressAllowed`（`AccessGuard.psm1`）で検査する。接続元アドレスがループバック（`127.0.0.0/8`, `::1`, `::ffff:127.0.0.1` など）以外の場合は `403`（`status: FORBIDDEN_CLIENT`）で遮断する。同じPCの LAN 側アドレス宛ての接続も遮断対象。同じPC上の他のユーザーからの接続は、次の認証で防ぐ。
 * **認証（合言葉）**: 全リクエスト（`/api/health` を除く）に合言葉を求め、なければ API は `401`（`status: UNAUTHORIZED`）、画面は `401` の案内ページを返す。合言葉は `Get-AppAuthToken` が初回に作り（ランダムな 32 バイト）、`%LOCALAPPDATA%\NetworkDeviceMonitor\auth_token.txt` に保存する（Windows のユーザーごとのフォルダで、Git の管理対象にもならない）。`Watchdog.ps1` がブラウザを `/?auth=<合言葉>` で開くと、サーバーはクッキー `NDM_Auth`（`HttpOnly` / `SameSite=Strict` / 1 年）を設定して `/` へ移動させる。ブラウザ以外のプログラムは `X-NDM-Auth` ヘッダーで渡す。起動中に `Start-Monitor.bat` を実行すると、2 つ目のサーバーを起動せず、既定のブラウザで画面を開いて終わる。同じ Windows ユーザーで動くプログラムと管理者は合言葉を読めるので防げない。`/?auth=` の URL はブラウザの履歴に残る。
-* **操作の制限**: `POST /api/system/install-module` は `SNMP` のみインストールする（それ以外は失敗を返す）。`/api/shutdown` は `POST` のみ受け付ける。`/api/iperf` の追加オプションは `ConvertTo-SafeIperfOptions`（`Common.psm1`）で検査し、PC 内のファイルを扱うオプション（`-F` / `--file` / `-I` / `--pidfile` / `--logfile`。まとめ書きや省略形を含む）を取り除く。
+* **操作の制限**: `POST /api/system/install-module` は `SNMP` のみインストールする（それ以外は失敗を返す）。`/api/shutdown` は `POST` のみ受け付ける。`/api/iperf` の追加オプションは `ConvertTo-SafeIperfOptions`（`IperfRunner.psm1`）で検査し、PC 内のファイルを扱うオプション（`-F` / `--file` / `-I` / `--pidfile` / `--logfile`。まとめ書きや省略形を含む）を取り除く。
 * **応答の保護ヘッダー**: 全応答に `X-Frame-Options: DENY` / `Content-Security-Policy: frame-ancestors 'none'`（別サイトへの埋め込み禁止）と `X-Content-Type-Options: nosniff`（ファイル種類の推測禁止）を付ける。
-* **CSRF（外部サイトからの API 呼び出し）防御**: `/api/*` へのリクエストは、ルーティング前に `Test-ApiRequestAllowed`（`Common.psm1`）で検査。`Origin` ヘッダーが `http://localhost:<port>` / `http://127.0.0.1:<port>` / `http://[::1]:<port>` 以外、または `Sec-Fetch-Site` が `same-origin` / `none` 以外（`cross-site`, `same-site`）の場合は `403`（`status: FORBIDDEN_ORIGIN`）で遮断。`Access-Control-Allow-Origin: *` は返さない（UI は同一オリジンのため不要）。ヘッダーを付けないブラウザ以外のクライアント（PowerShell, テスト, Watchdog の `/api/health`）は従来どおり利用可能。
+* **CSRF（外部サイトからの API 呼び出し）防御**: `/api/*` へのリクエストは、ルーティング前に `Test-ApiRequestAllowed`（`AccessGuard.psm1`）で検査。`Origin` ヘッダーが `http://localhost:<port>` / `http://127.0.0.1:<port>` / `http://[::1]:<port>` 以外、または `Sec-Fetch-Site` が `same-origin` / `none` 以外（`cross-site`, `same-site`）の場合は `403`（`status: FORBIDDEN_ORIGIN`）で遮断。`Access-Control-Allow-Origin: *` は返さない（UI は同一オリジンのため不要）。ヘッダーを付けないブラウザ以外のクライアント（PowerShell, テスト, Watchdog の `/api/health`）は従来どおり利用可能。
 * **リモート実行のコマンド注入防御**（`RemoteExec.psm1`）:
   * SSH: 接続先・鍵パス・コマンドを `ConvertTo-ProcessArgument`（MSVC 引数解析規則に準拠したエスケープ）で 1 引数として渡し、`-` で始まる接続先/ユーザー名は `INVALID_TARGET` で拒否。パスワードは環境変数 `NDM_SSH_PASS` 経由で askpass（遅延展開 `!NDM_SSH_PASS!`）に渡し、ディスクへは書き込まない。パスワードに非 ASCII 文字を含む場合は、cmd の `echo` がコードページ変換で文字化けさせるため、askpass を `powershell.exe` で UTF-8 バイト列を直接出力する版に切り替える（`Get-SshAskPassScript`）。
   * WinRM: 実行スクリプトは固定文とし、接続先・認証情報・コマンドは環境変数（`NDM_REMOTE_HOST/USER/PASS/CMD`）で渡して `[ScriptBlock]::Create()` で生成。コマンド文字列が監視PC側の構文として解釈されることはない。
@@ -999,7 +1014,7 @@ while ($syncHash.Running) {
 * **パスワードの暗号化の失敗**: `Protect-SecretString` は暗号化に失敗すると例外にし、平文を返さない。API の処理では `500` のエラーになる。`Save-DevicesJson` は保存をやめて `$false` を返し、今の `devices.json` を残す。起動時の読み込みだけは、残りの機器を読めなくなるのを防ぐため `Protect-SecretOrKeep` で読んだ値を保持して起動を続ける（この場合も、保存のときに暗号化できなければ保存しない）。
 * **設定の保存の失敗**: `Save-ConfigJsonSafely` は保存できないとき（暗号化の失敗、ファイルの置き換えの失敗、起動時に `config.json` を開けなかったとき）に例外にする。`POST /api/config` はファイルへ保存してから応答し、失敗すると `500` と `error` を返す（動いているサーバーには反映済みで、再起動すると元に戻る）。`POST /api/config/import` も `500` を返す。パスワード（`smtpPass`）の暗号化はこの関数で行うので、平文のバックアップを復元しても平文では保存しない。
 * **リモート実行の非同期化**: `/api/device/remote-exec` と `/api/device/fetch-log` の実行本体は `Start-BackgroundScript`（`$asyncWorkerPool`, 最大10並列）で行い、HTTP 受付ループ・`/api/health` を最大300秒のコマンド実行中もブロックしない（Watchdog による誤った強制再起動を防止）。
-* **入力値・異常系の堅牢化**: `timeoutSec` は `[int]::TryParse` で検証し、数値以外・範囲外（1〜300秒以外）は既定値（remote-exec: 15秒 / fetch-log: 20秒）に戻す。CSRF ガードは `Test-ApiRequestAllowed` が使えない（`Common.psm1` 読み込み失敗）場合も例外で落ちず、`Origin` / `Sec-Fetch-Site` 付きのブラウザ要求は遮断、ヘッダーなしのクライアント（Watchdog）は許可する。
+* **入力値・異常系の堅牢化**: `timeoutSec` は `[int]::TryParse` で検証し、数値以外・範囲外（1〜300秒以外）は既定値（remote-exec: 15秒 / fetch-log: 20秒）に戻す。CSRF ガードは `Test-ApiRequestAllowed` が使えない（`AccessGuard.psm1` 読み込み失敗）場合も例外で落ちず、`Origin` / `Sec-Fetch-Site` 付きのブラウザ要求は遮断、ヘッダーなしのクライアント（Watchdog）は許可する。
 * **タイムアウト時のプロセスツリー終了**: `Invoke-ProcessWithTimeout` はタイムアウト時に `taskkill /T /F /PID` で子プロセスごと終了し、失敗時は `Process.Kill()` で本体を終了する。
 * **実行確認ダイアログ**: 安全確認チェックボックスは開くたびに未チェックで始まり、チェックするまで実行ボタンは無効。機器ログ検索のハイライトは生テキストを分割してから各部分をエスケープするため、`&amp;` などの実体参照内で一致して表示が崩れることはない。
 * **WinRM 再起動**: `rebootCommand` 登録時はそれを `Invoke-Command` で実行。未登録かつパスワード認証設定時はその資格情報で `Restart-Computer -Force`。どちらもない場合のみ `shutdown.exe /m \\host` を監視PCのログインユーザー権限で実行。
@@ -1023,6 +1038,7 @@ NetworkDeviceMonitor/
 └── system/                   # システムコアディレクトリ
     ├── Server.ps1            # バックエンドサーバー & 監視コアエンジン
     ├── Watchdog.ps1          # サーバーの死活監視と自動再起動
+    ├── api/                  # API の処理 (機能ごとのファイル。4.1 を参照)
     ├── tools/                # 起動前の点検と補助のスクリプト
     │   ├── Check-Prerequisites.ps1 # 前提モジュールの確認
     │   ├── Ensure-Utf8Bom.ps1      # BOM の検査と付与
