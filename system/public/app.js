@@ -3437,6 +3437,50 @@ return 'http://' + u;
         }
     }
 
+    // 閉じた知らせの種類と、右上の通知を出した種類。その種類の知らせが消えたら忘れる
+    // (同じ問題が再び起きたときは、もう一度知らせるため)
+    const dismissedRecordingKinds = new Set();
+    const toastedRecordingKinds = new Set();
+
+    // 記録の見守りの知らせを画面に出す。
+    // 入力: /api/status の _recording (kind / severity / message の一覧)  結果: 帯の表示と、新しい異常の右上の通知
+    // 変更するときの注意: message はサーバーが作る文章だが、機器の名前などが入り得るので escapeHTML を通すこと
+    function updateRecordingAlerts(issues) {
+        const banner = document.getElementById('recording-alert-banner');
+        const detailsEl = document.getElementById('recording-alert-details');
+        if (!banner || !detailsEl) return;
+
+        const list = Array.isArray(issues) ? issues : (issues && issues.kind ? [issues] : []);
+        const activeKinds = new Set(list.map(i => i.kind));
+        [dismissedRecordingKinds, toastedRecordingKinds].forEach(kinds => {
+            [...kinds].filter(k => !activeKinds.has(k)).forEach(k => kinds.delete(k));
+        });
+
+        // 別のタブを見ていても気づけるよう、右上にも出す。設定どおりの状態 (info) は出さない
+        list.filter(i => i.severity !== 'info' && !toastedRecordingKinds.has(i.kind)).forEach(i => {
+            toastedRecordingKinds.add(i.kind);
+            showToast(i.severity === 'critical' ? 'error' : 'warning', '監視データの記録', i.message, 12000);
+        });
+
+        const visible = list.filter(i => !dismissedRecordingKinds.has(i.kind));
+        if (visible.length === 0) {
+            banner.style.display = 'none';
+            return;
+        }
+        banner.style.display = 'block';
+        detailsEl.innerHTML = visible.map(i => `<div>${i.severity === 'critical' ? '🔴' : (i.severity === 'info' ? 'ℹ️' : '⚠️')} ${escapeHTML(i.message)}</div>`).join('');
+    }
+
+    const dismissRecordingBtn = document.getElementById('btn-dismiss-recording');
+    if (dismissRecordingBtn) {
+        // 今出ている知らせを閉じる。残り時間の数字が変わっても、同じ種類なら再び出さない
+        dismissRecordingBtn.addEventListener('click', () => {
+            const statusNow = window.lastStatusData && window.lastStatusData._recording;
+            (Array.isArray(statusNow) ? statusNow : []).forEach(i => dismissedRecordingKinds.add(i.kind));
+            document.getElementById('recording-alert-banner').style.display = 'none';
+        });
+    }
+
     // 監視データを定期的に取得して画面へ反映する、画面の更新の中心。
     // サーバーが遅いときに要求が重ならないよう、実行中は次を始めない。
     async function fetchStatus() {
@@ -3484,6 +3528,7 @@ return 'http://' + u;
                 updateDeviceData(statusData);
                 updateTopologyStatus();
                 updateIpConflicts(statusData._ipConflicts);
+                updateRecordingAlerts(statusData._recording);
             } catch (renderErr) {
                 console.error('Error rendering status:', renderErr);
             }

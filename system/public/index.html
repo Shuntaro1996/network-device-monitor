@@ -223,6 +223,20 @@
                     </div>
                 </div>
 
+                <!-- Recording Alert Banner (Dynamic): 記録の異常と、データが消える前の知らせ -->
+                <div id="recording-alert-banner" class="glass-card" style="display:none; margin-bottom:16px; padding:12px 18px; border:1px solid rgba(245, 158, 11, 0.45); background:rgba(245, 158, 11, 0.12); border-radius:12px;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+                        <div style="display:flex; align-items:center; gap:12px; flex:1; min-width:240px;">
+                            <span style="font-size:1.6rem;">💾</span>
+                            <div>
+                                <h4 style="margin:0; font-size:0.95rem; font-weight:700; color:var(--text-amber-strong);">監視データの記録についてのお知らせ</h4>
+                                <div id="recording-alert-details" style="font-size:0.82rem; color:var(--text-main); margin-top:4px; line-height:1.5;"></div>
+                            </div>
+                        </div>
+                        <button id="btn-dismiss-recording" class="btn secondary-btn" style="font-size:0.78rem; padding:5px 12px; border-radius:8px; font-weight:600;" title="今出ているお知らせを閉じます。別の種類のお知らせが出たら、また表示します">閉じる</button>
+                    </div>
+                </div>
+
                 <!-- IP Conflict Alert Banner (Dynamic) -->
                 <div id="ip-conflict-banner" class="glass-card" style="
                     display: none;

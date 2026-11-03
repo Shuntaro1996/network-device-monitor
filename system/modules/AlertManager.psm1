@@ -56,6 +56,8 @@ function Send-WebhookNotification {
         "critical"  { [char]::ConvertFromUtf32(0x1F6A8) } # 🚨
         "latency"   { [char]::ConvertFromUtf32(0x26A0) }  # ⚠️
         "test"      { [char]::ConvertFromUtf32(0x1F514) } # 🔔
+        "recording" { [char]::ConvertFromUtf32(0x1F4BE) } # 💾
+        "recording-ok" { [char]::ConvertFromUtf32(0x1F7E2) } # 🟢
         default     { [char]::ConvertFromUtf32(0x1F4E2) } # 📢
     }
 
@@ -66,6 +68,8 @@ function Send-WebhookNotification {
         "critical"  { "【重度障害】通信断・連続応答失敗" }
         "latency"   { "【遅延警告】応答時間悪化" }
         "test"      { "【テスト通知】Webhook疎通テスト" }
+        "recording" { "【記録の異常】監視データの記録に問題があります" }
+        "recording-ok" { "【記録の回復】監視データの記録が回復しました" }
         default     { "ネットワーク監視アラート" }
     }
 

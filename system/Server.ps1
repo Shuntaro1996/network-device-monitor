@@ -144,6 +144,8 @@ $syncHash.Y = [hashtable]::Synchronized(@{})
 $syncHash.Stats = [hashtable]::Synchronized(@{})
 $syncHash.Mac = [hashtable]::Synchronized(@{})  # MAC addresses
 $syncHash.SnmpDetail = [hashtable]::Synchronized(@{})  # link speed, neighbors, wifi band
+$syncHash.RecordingState = [hashtable]::Synchronized(@{})  # 機器ごとの CSV の書き込み状況 (最後に書けた時刻・失敗の理由)。記録の見守りが読む
+$syncHash.RecordingIssues = @()  # 記録の見守りが作る、画面に出す知らせの一覧
     
 # Contact & Web extensions
 $syncHash.VendorContact = [hashtable]::Synchronized(@{})
@@ -1761,6 +1763,12 @@ $lastCheckpointTime = [DateTime]::Now   # 60秒ごとに Stats を _checkpoint.j
                         $safeIp = $ip -replace '[\\/:*?"<>|]', '_'
                         $csvPath = Join-Path $syncHash.SessionDir "${safeIp}.csv"
                         
+                        # 記録の見守り用に、この機器の書き込み状況を残す表を用意する
+                        if (-not $syncHash.RecordingState.ContainsKey($ip)) {
+                            $syncHash.RecordingState[$ip] = [hashtable]::Synchronized(@{ LastWriteUtc = $null; WriteError = $null })
+                        }
+                        $recordingState = $syncHash.RecordingState[$ip]
+
                         $writeSuccess = $false
                         try {
                             # CSV log rotation (max 10MB, keep up to 10 old files as _1.csv, _2.csv, etc. => max ~100MB per device)
@@ -1786,6 +1794,7 @@ $lastCheckpointTime = [DateTime]::Now   # 60秒ごとに Stats を _checkpoint.j
                             $writeSuccess = $true
                         }
                         catch {
+                            $recordingState.WriteError = $_.Exception.Message
                             # CSV書き込み失敗をdebug.logに記録
                             try {
                                 $errMsg = "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] CSV write failed for ${ip}: $($_.Exception.Message)`r`n"
@@ -1796,6 +1805,8 @@ $lastCheckpointTime = [DateTime]::Now   # 60秒ごとに Stats を _checkpoint.j
 
                         if ($writeSuccess) {
                             $syncHash.LastDiskWriteUtc = [DateTime]::UtcNow
+                            $recordingState.LastWriteUtc = [DateTime]::UtcNow
+                            $recordingState.WriteError = $null
                             [System.Threading.Monitor]::Enter($historyList.SyncRoot)
 try {
                                 # 保存した分だけ取り除く。書き込み中に古い記録が捨てられていても、未保存の新しい記録を消さないよう
@@ -1886,6 +1897,108 @@ try {
 $diskWriterPipeline = $diskWriterRunspace.CreatePipeline()
 $null = $diskWriterPipeline.Commands.AddScript($diskWriterScript)
 $diskWriterAsyncResult = $diskWriterPipeline.InvokeAsync()
+
+# ─────────────────────────────────────────
+# 1c. 記録の見守り Runspace (15 秒ごと)
+# 目的: 「監視は動いているのに CSV に残っていない」を、データ確認のときまで気づかない事態を防ぐ。
+# 結果: 知らせの一覧を $syncHash.RecordingIssues に入れる (/api/status の _recording で画面へ渡す)。
+#       新しい異常と回復は Webhook とメールでも知らせる。
+# なぜ記録の処理とは別の Runspace か: 書き込みの処理そのものが止まったときも検知するため。
+#       ここで通知の完了を待っても、監視や記録は止まらない。
+# 変更するときの注意: 判定は modules\RecordingHealth.psm1 にある。ここは状態を集めて渡すことと、通知だけを行う。
+#       機器ごとの情報 ($syncHash.RecordingState) は、ここで一覧にない機器の分を消すので、削除の API に消す処理を足す必要はない。
+# ─────────────────────────────────────────
+$recordingRunspace = [runspacefactory]::CreateRunspace()
+$recordingRunspace.ApartmentState = "STA"
+$recordingRunspace.ThreadOptions = "ReuseThread"
+$recordingRunspace.Open()
+$recordingRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
+$recordingScript = {
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\RecordingHealth.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\AlertManager.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    $notified = @{}
+    # 機器を見始めた時刻。これより前の記録がなくても「止まっている」と判断しないための基準
+    $watchStart = @{}
+    $lastPass = [DateTime]::UtcNow
+
+    # Webhook とメールの両方へ送る。失敗しても見守りを止めない (Send- 系は失敗を例外にしない)
+    $sendNotice = {
+        param([string]$eventType, [string]$severity, [string]$subject, [string]$message)
+        if ($syncHash.WebhookEnabled) {
+            $null = Send-WebhookNotification -url $syncHash.WebhookUrl -deviceName "記録の見守り" -ip "このPC" -eventType $eventType -severity $severity -details $message
+        }
+        if ($syncHash.EmailEnabled -and $syncHash.SmtpHost -and $syncHash.SmtpTo) {
+            $null = Send-EmailNotification -smtpHost $syncHash.SmtpHost -smtpPort $syncHash.SmtpPort -useSsl $syncHash.SmtpSsl -smtpUser $syncHash.SmtpUser -smtpPass $syncHash.SmtpPass -from $syncHash.SmtpFrom -to $syncHash.SmtpTo -subject $subject -body "$message`n発生時刻: $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))"
+        }
+    }
+
+    while ($syncHash.Running) {
+        try {
+            $now = [DateTime]::UtcNow
+            # PC のスリープなどで間が空いたときは、その間を「更新なし」と数えないよう見始めの時刻を取り直す
+            if (($now - $lastPass).TotalSeconds -gt 60) { $watchStart = @{} }
+            $lastPass = $now
+            $loggingOn = $syncHash.LoggingEnabled -ne $false
+            $devicesNow = @($syncHash.Devices)
+
+            foreach ($staleKey in @($syncHash.RecordingState.Keys)) {
+                if ($devicesNow -notcontains $staleKey) { $syncHash.RecordingState.Remove($staleKey) }
+            }
+            foreach ($watchedKey in @($watchStart.Keys)) {
+                if ($devicesNow -notcontains $watchedKey) { $watchStart.Remove($watchedKey) }
+            }
+
+            $failedIps = @()
+            $staleIps = @()
+            $staleSeconds = Get-RecordingStaleSeconds -PollIntervalMs $(if ($syncHash.PollInterval -gt 0) { $syncHash.PollInterval } else { 1000 })
+            foreach ($ip in $devicesNow) {
+                # 記録がオフのときと、一時停止中の機器は、更新されなくて当たり前なので数えない
+                if (-not $loggingOn -or ($syncHash.IsMonitored.ContainsKey($ip) -and -not $syncHash.IsMonitored[$ip])) {
+                    $watchStart.Remove($ip)
+                    continue
+                }
+                if (-not $watchStart.ContainsKey($ip)) { $watchStart[$ip] = $now }
+                $state = $syncHash.RecordingState[$ip]
+                if ($null -ne $state -and $state.WriteError) {
+                    $failedIps += $ip
+                    continue
+                }
+                $lastWrite = if ($null -ne $state -and $state.LastWriteUtc -and $state.LastWriteUtc -gt $watchStart[$ip]) { $state.LastWriteUtc } else { $watchStart[$ip] }
+                if (($now - $lastWrite).TotalSeconds -gt $staleSeconds) { $staleIps += $ip }
+            }
+
+            # 空き容量。ネットワークのドライブ (\\サーバー\共有) は調べられないので、そのときは知らせない
+            $freeBytes = $null
+            $driveName = ""
+            try {
+                $driveName = [System.IO.Path]::GetPathRoot($syncHash.SessionDir)
+                $freeBytes = [long](New-Object System.IO.DriveInfo($driveName)).AvailableFreeSpace
+            }
+            catch {}
+
+            $issues = Get-RecordingIssues -LoggingEnabled $loggingOn -FreeBytes $freeBytes -DriveName $driveName -WriteFailedIps $failedIps -StaleIps $staleIps
+            $syncHash.RecordingIssues = $issues
+
+            $changes = Get-IssueNotificationChanges -Notified $notified -Issues $issues
+            $notified = $changes.Notified
+            foreach ($issue in @($changes.New)) {
+                & $sendNotice "recording" $issue.severity.ToUpper() "[記録の異常] 監視データの記録に問題があります" $issue.message
+            }
+            foreach ($kind in @($changes.Recovered)) {
+                $recoveredMessage = Get-RecordingRecoveredMessage -Kind $kind
+                & $sendNotice "recording-ok" "INFO" "[記録の回復] $recoveredMessage" $recoveredMessage
+            }
+        }
+        catch {
+            try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Recording monitor error: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {}
+        }
+        # 終了の指示にすぐ応じられるよう、1 秒ずつ待つ
+        for ($waited = 0; $waited -lt 15 -and $syncHash.Running; $waited++) { Start-Sleep -Seconds 1 }
+    }
+}
+$recordingPipeline = $recordingRunspace.CreatePipeline()
+$null = $recordingPipeline.Commands.AddScript($recordingScript)
+$recordingAsyncResult = $recordingPipeline.InvokeAsync()
 
 # ─────────────────────────────────────────
 # 2.5 Start background SNMP runspace (5s loop)
@@ -3409,7 +3522,7 @@ try {
                 }
                 elseif ($urlPath -eq "/api/status" -and $method -eq "GET") {
                     # 【全機器の現在の状態】画面が定期的に呼び、一覧や構成図の表示を更新するための窓口
-                    # 入力: なし  結果: { "機器の IP": { 状態・遅延・通信量・断の統計 など }, "_iperf": {...}, "_ipConflicts": [...] }
+                    # 入力: なし  結果: { "機器の IP": { 状態・遅延・通信量・断の統計 など }, "_iperf": {...}, "_ipConflicts": [...], "_recording": [...] }
                     # 「_」で始まるキーは機器ではなく、画面全体で使う情報。機器の一覧として数えるときは除くこと
                     # 変更するときの注意: 呼ばれる回数が多く、メインのループで動く。ここを重くすると全ての API の応答が遅れるので、
                     # 時間のかかる計算やファイルの読み書きを足さないこと
@@ -3505,6 +3618,9 @@ try {
                     # 先頭の「,」は配列を配列のまま渡すための書き方
                     # (付けないと、0件のときは {}、1件のときは配列でない値になり、画面側の処理が毎回エラーになる)
                     $statusCopy["_ipConflicts"] = if ($syncHash.IpConflicts) { , @($syncHash.IpConflicts.Values) } else { , @() }
+                    # 記録の見守りの知らせ。ここは作ってある一覧を渡すだけで、ファイルには触らない
+                    # 注意: 上の _ipConflicts と違って「,」を付けない。if の出力を通さず直接入れるので、付けると二重の配列になる
+                    $statusCopy["_recording"] = @($syncHash.RecordingIssues)
                     Write-JsonResponse $response $statusCopy
                 }
                 elseif ($urlPath -eq "/api/ip-conflicts" -and $method -eq "GET") {
@@ -7460,6 +7576,7 @@ finally {
     # Stop and close the background runspaces first to ensure no concurrent writes
     if ($null -ne $runspace) { try { $runspace.Close(); $runspace.Dispose() } catch {} }
     if ($null -ne $diskWriterRunspace) { try { $diskWriterRunspace.Close(); $diskWriterRunspace.Dispose() } catch {} }
+    if ($null -ne $recordingRunspace) { try { $recordingRunspace.Close(); $recordingRunspace.Dispose() } catch {} }
     if ($null -ne $trapRunspace) { try { $trapRunspace.Close(); $trapRunspace.Dispose() } catch {} }
     if ($null -ne $obrRunspace) { try { $obrRunspace.Close(); $obrRunspace.Dispose() } catch {} }
     if ($null -ne $snmpRunspace) { try { $snmpRunspace.Close(); $snmpRunspace.Dispose() } catch {} }

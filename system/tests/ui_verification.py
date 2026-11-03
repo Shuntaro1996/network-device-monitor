@@ -383,6 +383,23 @@ def run_ui_verification(port, headless=True, preferred_browser=None):
                     # 札が作り直されると選択は消えるので、バーも消えること
                     record_test("Bulk bar hides after the device list is rebuilt", not page.is_visible("#bulk-action-bar"))
 
+            # 8. 記録の知らせの帯
+            # /api/status の応答を差し替えて、異常がある状態を作る (サーバーの実際の状態は変わらない)
+            print(f"\n{BOLD}=== Test Phase 3c: Recording Alert Banner ==={RESET}")
+            fake_status = json.dumps({"_recording": [{"kind": "write-failed", "severity": "critical", "message": "<b>UI-Test</b> message", "notify": True}], "_ipConflicts": []})
+            page.route("**/api/status", lambda route: route.fulfill(status=200, content_type="application/json", body=fake_status))
+            try:
+                page.wait_for_selector("#recording-alert-banner", state="visible", timeout=12000)
+                record_test("Recording banner appears when the server reports an issue", True)
+                details_html = page.inner_html("#recording-alert-details")
+                record_test("Recording banner escapes the message", "&lt;b&gt;UI-Test" in details_html, f"HTML: {details_html}")
+                page.click("#btn-dismiss-recording")
+                time.sleep(3)
+                record_test("Dismissed recording banner stays closed for the same kind", not page.is_visible("#recording-alert-banner"))
+            except Exception as ex:
+                record_test("Recording banner appears when the server reports an issue", False, str(ex))
+            page.unroute("**/api/status")
+
             print(f"\n{BOLD}=== Test Phase 4: Network Resilience & Offline Banner (#network-offline-banner) ==={RESET}")
             banner_el = page.query_selector("#network-offline-banner")
             record_test("Offline warning banner element (#network-offline-banner) present in DOM", banner_el is not None)
