@@ -30,7 +30,7 @@
 #     リモート操作: /api/device/remote-exec, /api/device/fetch-log, /api/device/logs, /api/config-backup/*
 #     設定       : /api/config, /api/config/export, /api/config/import, /api/snapshots/*
 #     診断       : /api/scan, /api/traceroute, /api/mtr, /api/iperf*, /api/web-check, /api/obr/history
-#     通知と記録 : /api/webhook/test, /api/email/test, /api/syslog*, /api/audit-logs, /api/reports/export
+#     通知と記録 : /api/webhook/test, /api/email/test, /api/syslog*, /api/audit-logs, /api/reports/export, /api/reports/compare
 #     本体の管理 : /api/heartbeat, /api/shutdown, /api/health, /api/system/*
 #
 # 【変更するときの注意】
@@ -7385,6 +7385,43 @@ $(if ($snmpD.neighbors) { "Neighbors: " + ($snmpD.neighbors -join ", ") } else {
                     }
                     else {
                         Write-JsonResponse $response @{ error = "Backup files not found" } 404
+                    }
+                }
+                elseif ($urlPath -eq "/api/reports/compare" -and $method -eq "GET") {
+                    # 【期間の比較】2 つの期間の監視記録を集計し、機器ごとの到達率・遅延・瞬断を並べて返す
+                    # 入力: ?fromA=&toA=&fromB=&toB= (すべて yyyy-MM-dd)  結果: { status, periodA, periodB, devices: [{ ip, name, a, b }] }
+                    # 失敗: 日付が足りない・形が違う・開始が終了より後のとき 400
+                    # なぜ別スレッドか: 記録のフォルダが多いと読み込みに時間がかかり、メインのループを止めてしまうため
+                    # 変更するときの注意: 集計の中身は modules\PeriodCompare.psm1 にある
+                    $compareDates = @{}
+                    $compareValid = $true
+                    foreach ($dateKey in @("fromA", "toA", "fromB", "toB")) {
+                        $parsedDate = [datetime]::MinValue
+                        if ([DateTime]::TryParseExact([string]$request.QueryString[$dateKey], "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$parsedDate)) {
+                            $compareDates[$dateKey] = $parsedDate
+                        }
+                        else { $compareValid = $false }
+                    }
+                    if ($compareValid -and ($compareDates.fromA -gt $compareDates.toA -or $compareDates.fromB -gt $compareDates.toB)) { $compareValid = $false }
+                    if (-not $compareValid) {
+                        Write-JsonResponse $response @{ error = "Invalid period" } 400
+                    }
+                    else {
+                        # 機器名の表は、別スレッドで読む間に変わらないよう写しを渡す
+                        $compareNames = @{}
+                        foreach ($nameKey in @($syncHash.DeviceName.Keys)) { $compareNames[$nameKey] = $syncHash.DeviceName[$nameKey] }
+                        Start-BackgroundScript -ArgumentList @($response, (Join-Path $modulesDir "PeriodCompare.psm1"), $ReportsDir, $compareDates, $compareNames) -ScriptBlock {
+                            param($response, $modulePath, $reportsDirectory, $dates, $names)
+                            try {
+                                Import-Module $modulePath -DisableNameChecking -ErrorAction Stop
+                                $comparison = Get-PeriodComparison -ReportsDirectory $reportsDirectory -FromA $dates.fromA -ToA $dates.toA -FromB $dates.fromB -ToB $dates.toB -DeviceNames $names
+                                $comparison.status = "success"
+                                Write-JsonResponse $response $comparison
+                            }
+                            catch {
+                                Write-JsonResponse $response @{ error = "Failed to compare periods" } 500
+                            }
+                        }
                     }
                 }
                 elseif ($urlPath -eq "/api/reports/export" -and $method -eq "GET") {

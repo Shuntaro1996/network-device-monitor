@@ -8436,6 +8436,135 @@ return toCsvCell(d[c.key]);
         });
     }
 
+    // 期間の比較モーダル
+    // 目的: 起動ごとに分かれている監視記録をまとめて、2 つの期間の差を機器ごとに見られるようにする。
+    // 変更するときの注意: 集計はサーバーの /api/reports/compare が行う。機器名は escapeHTML を通すこと。
+    const compareModal = document.getElementById('compare-modal');
+
+    // 日付を入力欄の形 (yyyy-MM-dd) にする。toISOString は世界標準時になり、日本の朝には前日になるので使わない
+    function toLocalDateValue(date) {
+        return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    }
+
+    // 4 つの日付の入力欄へまとめて入れる
+    function setComparePeriods(fromA, toA, fromB, toB) {
+        document.getElementById('compare-from-a').value = toLocalDateValue(fromA);
+        document.getElementById('compare-to-a').value = toLocalDateValue(toA);
+        document.getElementById('compare-from-b').value = toLocalDateValue(fromB);
+        document.getElementById('compare-to-b').value = toLocalDateValue(toB);
+    }
+
+    // 先週と今週 (月曜始まり) を入れる。getDay は日曜が 0 なので、月曜からの日数に直す
+    function setCompareLastWeek() {
+        const today = new Date();
+        const monday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - ((today.getDay() + 6) % 7));
+        const lastMonday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() - 7);
+        const lastSunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() - 1);
+        setComparePeriods(lastMonday, lastSunday, monday, today);
+    }
+
+    // 先月と今月を入れる。Date の日に 0 を指定すると、前の月の末日になる
+    function setCompareLastMonth() {
+        const today = new Date();
+        setComparePeriods(new Date(today.getFullYear(), today.getMonth() - 1, 1), new Date(today.getFullYear(), today.getMonth(), 0), new Date(today.getFullYear(), today.getMonth(), 1), today);
+    }
+
+    // 1 つの項目の表示を作る (期間 A の値・期間 B の値・差)。
+    // higherIsBetter は到達率のように大きいほうが良い項目。差の色を、良くなったら緑、悪くなったら赤にする
+    function compareCell(aValue, bValue, unit, higherIsBetter) {
+        const show = (v) => (v === null || v === undefined) ? '-' : `${escapeHTML(v)}${unit}`;
+        let diffHtml = '<span style="color:var(--text-muted);">-</span>';
+        if (aValue !== null && aValue !== undefined && bValue !== null && bValue !== undefined) {
+            const diff = Math.round((Number(bValue) - Number(aValue)) * 100) / 100;
+            const isBetter = higherIsBetter ? diff > 0 : diff < 0;
+            const color = diff === 0 ? 'var(--text-muted)' : (isBetter ? 'var(--text-emerald)' : 'var(--text-red)');
+            diffHtml = `<span class="compare-diff" style="color:${color}; font-weight:700;">${diff > 0 ? '+' : ''}${diff}${unit}</span>`;
+        }
+        return `<td style="padding:6px 8px; white-space:nowrap;">${show(aValue)} → ${show(bValue)}<br>${diffHtml}</td>`;
+    }
+
+    // サーバーへ問い合わせて、結果の表を作る
+    async function runPeriodComparison() {
+        const summaryEl = document.getElementById('compare-summary');
+        const resultEl = document.getElementById('compare-result');
+        const query = new URLSearchParams({
+            fromA: document.getElementById('compare-from-a').value,
+            toA: document.getElementById('compare-to-a').value,
+            fromB: document.getElementById('compare-from-b').value,
+            toB: document.getElementById('compare-to-b').value
+        });
+        resultEl.innerHTML = '<div style="color:var(--text-muted); padding:12px;">集計しています...</div>';
+        summaryEl.textContent = '';
+        try {
+            const res = await fetch(`/api/reports/compare?${query}`);
+            if (res.status === 400) {
+                resultEl.innerHTML = '<div style="color:var(--text-red); padding:12px;">期間の指定を確認してください（開始日は終了日より前にしてください）。</div>';
+                return;
+            }
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const data = await res.json();
+            const devicesInResult = Array.isArray(data.devices) ? data.devices : [];
+            const skipped = (data.periodA.skipped || 0) + (data.periodB.skipped || 0);
+            summaryEl.textContent = `期間 A: 監視記録 ${data.periodA.sessions} 件 / 期間 B: 監視記録 ${data.periodB.sessions} 件` + (skipped > 0 ? `（統計がなく集計できなかった記録が ${skipped} 件あります）` : '');
+            if (devicesInResult.length === 0) {
+                resultEl.innerHTML = '<div style="color:var(--text-muted); padding:12px;">この期間の記録はありません。</div>';
+                return;
+            }
+            const rows = devicesInResult.map(d => {
+                const a = d.a || {};
+                const b = d.b || {};
+                return `<tr style="border-top:1px solid var(--glass-border);">
+                    <td style="padding:6px 8px;"><strong>${escapeHTML(d.name)}</strong><br><span style="font-size:0.75rem; color:var(--text-muted);">${escapeHTML(d.ip)}</span></td>
+                    ${compareCell(a.reachRate, b.reachRate, ' %', true)}
+                    ${compareCell(a.avgLat, b.avgLat, ' ms', false)}
+                    ${compareCell(a.avgJitter, b.avgJitter, ' ms', false)}
+                    ${compareCell(a.maxOutageSec, b.maxOutageSec, ' 秒', false)}
+                    ${compareCell(a.outage600ms, b.outage600ms, ' 回', false)}
+                </tr>`;
+            }).join('');
+            resultEl.innerHTML = `<table style="width:100%; border-collapse:collapse; font-size:0.82rem;">
+                <thead><tr style="text-align:left; color:var(--text-muted);">
+                    <th style="padding:6px 8px;">機器</th>
+                    <th style="padding:6px 8px;" title="応答があった割合">到達率</th>
+                    <th style="padding:6px 8px;" title="応答にかかった時間の平均">平均遅延</th>
+                    <th style="padding:6px 8px;" title="応答時間のばらつき">ジッター</th>
+                    <th style="padding:6px 8px;" title="いちばん長く途切れた時間">最大瞬断</th>
+                    <th style="padding:6px 8px;" title="0.6 秒以上途切れた回数">瞬断回数</th>
+                </tr></thead>
+                <tbody>${rows}</tbody>
+            </table>`;
+        } catch (err) {
+            console.error('Failed to compare periods:', err);
+            resultEl.innerHTML = '<div style="color:var(--text-red); padding:12px;">集計に失敗しました。もう一度お試しください。</div>';
+        }
+    }
+
+    // 画面を閉じる。閉じる動きが終わってから非表示にする (監査ログの画面と同じ作り)
+    function closeCompareModal() {
+        compareModal.classList.remove('active');
+        setTimeout(() => { compareModal.style.display = 'none'; }, 250);
+    }
+
+    if (compareModal) {
+        // 開いたら、よく使う「先週と今週」ですぐ比べる。入力済みの期間があれば残す
+        document.getElementById('btn-open-compare-modal').addEventListener('click', () => {
+            compareModal.style.display = 'flex';
+            setTimeout(() => compareModal.classList.add('active'), 10);
+            if (!document.getElementById('compare-from-a').value) setCompareLastWeek();
+            runPeriodComparison();
+        });
+        // 期間のボタンは、日付を入れてそのまま比べる
+        document.getElementById('compare-preset-week').addEventListener('click', () => { setCompareLastWeek(); runPeriodComparison(); });
+        document.getElementById('compare-preset-month').addEventListener('click', () => { setCompareLastMonth(); runPeriodComparison(); });
+        document.getElementById('compare-run-btn').addEventListener('click', runPeriodComparison);
+        document.getElementById('close-compare-modal-btn').addEventListener('click', closeCompareModal);
+        document.getElementById('close-compare-modal-footer-btn').addEventListener('click', closeCompareModal);
+        // 画面の外側 (暗い部分) を押したら閉じる。中身を押したときは閉じない
+        compareModal.addEventListener('click', (e) => {
+            if (e.target === compareModal) closeCompareModal();
+        });
+    }
+
     // OBR の無線履歴モーダル (電波の強さ・通信速度のグラフと、切断などの出来事の一覧)
     const obrHistoryModal = document.getElementById('obr-history-modal');
     const obrHistoryTitle = document.getElementById('obr-history-title');

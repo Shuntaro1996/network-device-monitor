@@ -220,6 +220,9 @@
                         <button id="btn-open-audit-modal" class="btn secondary-btn" style="display:flex; align-items:center; gap:6px; font-size:0.85rem; padding:7px 14px; border-radius:10px; font-weight:600;" title="機器の追加・変更・削除などの操作履歴を閲覧します">
                             <span>🛡️</span> 操作履歴 (Audit Log)
                         </button>
+                        <button id="btn-open-compare-modal" class="btn secondary-btn" style="display:flex; align-items:center; gap:6px; font-size:0.85rem; padding:7px 14px; border-radius:10px; font-weight:600;" title="2 つの期間の到達率・遅延・瞬断を機器ごとに比べます">
+                            <span>📈</span> 期間の比較
+                        </button>
                     </div>
                 </div>
 
@@ -2033,6 +2036,41 @@
     </div>
 
     <!-- Audit Log Modal (操作履歴・監査ログ) -->
+    <!-- 期間の比較 -->
+    <div id="compare-modal" class="modal-overlay" style="display:none;">
+        <div class="glass-modal config-modal-box" style="max-width:960px; width:92%;">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <span style="font-size:1.4rem;">📈</span>
+                    <div>
+                        <h2 class="modal-title" style="margin:0; font-size:1.15rem;">期間の比較</h2>
+                        <span style="font-size:0.75rem; color:var(--text-muted);">期間 A を基準に、期間 B で良くなったか悪くなったかを機器ごとに比べます</span>
+                    </div>
+                </div>
+                <button id="close-compare-modal-btn" class="modal-close-btn">&times;</button>
+            </div>
+            <div class="modal-body-scroll config-modal-body" style="max-height:62vh; padding:16px;">
+                <div style="display:flex; flex-wrap:wrap; gap:12px; align-items:flex-end; margin-bottom:12px;">
+                    <label style="font-size:0.8rem; color:var(--text-muted);">期間 A（基準）<br>
+                        <input type="date" id="compare-from-a" class="form-input-sm"> 〜 <input type="date" id="compare-to-a" class="form-input-sm">
+                    </label>
+                    <label style="font-size:0.8rem; color:var(--text-muted);">期間 B（比べる側）<br>
+                        <input type="date" id="compare-from-b" class="form-input-sm"> 〜 <input type="date" id="compare-to-b" class="form-input-sm">
+                    </label>
+                    <button id="compare-preset-week" class="btn secondary-btn small">先週と今週</button>
+                    <button id="compare-preset-month" class="btn secondary-btn small">先月と今月</button>
+                    <button id="compare-run-btn" class="btn primary-btn small">比較する</button>
+                </div>
+                <div id="compare-summary" style="font-size:0.8rem; color:var(--text-muted); margin-bottom:8px;"></div>
+                <div id="compare-result" style="overflow-x:auto;"></div>
+                <p style="font-size:0.75rem; color:var(--text-muted); margin:10px 0 0;">監視を始めた日で期間に振り分けます。1 分未満で終えた監視記録と、保存期間を過ぎて削除された記録は含まれません。</p>
+            </div>
+            <div class="modal-footer">
+                <button class="btn primary-btn" id="close-compare-modal-footer-btn">閉じる</button>
+            </div>
+        </div>
+    </div>
+
     <div id="audit-modal" class="modal-overlay" style="display:none;">
         <div class="glass-modal config-modal-box" style="max-width:840px; width:90%;">
             <div class="modal-header">

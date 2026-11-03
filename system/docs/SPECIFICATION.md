@@ -670,6 +670,7 @@ Ping監視Runspace（`$pingScript`）内で、約10秒周期でOSの近隣キャ
 | `POST`| `/api/devices/reorder` | 機器の並び順（表示順序）の保存 | `DevicesLock` 排他制御 |
 | `POST`| `/api/devices/positions`| トポロジー図上の座標（x, y）の一括保存 | `DevicesLock` 排他制御 |
 | `POST`| `/api/devices/bulk-action`| 選択機器の一括操作（`action`: `pause`・`disable` / `resume`・`enable` / `delete` / `change-group`。知らない名前は 400） | `DevicesLock` 排他制御 |
+| `GET` | `/api/reports/compare` | 期間の比較。`fromA` / `toA` / `fromB` / `toB`（`yyyy-MM-dd`）の 2 つの期間について、各監視記録の `_checkpoint.json` を機器ごとに集計して返す。日付が不正なときは 400 | 別スレッドで集計（`PeriodCompare.psm1`） |
 | `POST`| `/api/devices/import` | 機器設定のインポート（JSONによる一括復元） | `DevicesLock` 排他制御 |
 
 #### `POST /api/device/edit` リクエスト例

@@ -402,6 +402,34 @@ def run_ui_verification(port, headless=True, preferred_browser=None):
                 record_test("Recording banner appears when the server reports an issue", False, str(ex))
             page.unroute("**/api/status")
 
+            # 9. 期間の比較
+            # /api/reports/compare の応答を差し替えて、表示と色を確かめる (サーバーの実際の記録には触らない)
+            print(f"\n{BOLD}=== Test Phase 3d: Period Comparison ==={RESET}")
+            fake_compare = json.dumps({"status": "success", "periodA": {"sessions": 2, "skipped": 0}, "periodB": {"sessions": 3, "skipped": 1}, "devices": [
+                {"ip": "192.0.2.1", "name": "<b>UI-Router</b>", "a": {"reachRate": 100, "avgLat": 10, "avgJitter": 1, "maxOutageSec": 0, "outage600ms": 0}, "b": {"reachRate": 90, "avgLat": 40, "avgJitter": 1, "maxOutageSec": 0, "outage600ms": 2}}
+            ]})
+            compare_queries = []
+
+            def on_compare(route):
+                compare_queries.append(route.request.url)
+                route.fulfill(status=200, content_type="application/json", body=fake_compare)
+
+            page.route("**/api/reports/compare*", on_compare)
+            page.click("#btn-open-compare-modal")
+            try:
+                page.wait_for_selector("#compare-result table", state="visible", timeout=5000)
+                result_html = page.inner_html("#compare-result")
+                record_test("Period comparison shows a result table when opened", True)
+                record_test("Period comparison escapes the device name", "&lt;b&gt;UI-Router" in result_html, result_html[:200])
+                record_test("Period comparison shows the difference", "-10 %" in page.inner_text("#compare-result") and "+30 ms" in page.inner_text("#compare-result"), page.inner_text("#compare-result")[:200])
+                record_test("Period comparison reports records it could not read", "1 件" in page.inner_text("#compare-summary"), page.inner_text("#compare-summary"))
+                record_test("Period comparison sends all four dates", all(k in (compare_queries[0] if compare_queries else "") for k in ["fromA=2", "toA=2", "fromB=2", "toB=2"]), str(compare_queries))
+            except Exception as ex:
+                record_test("Period comparison shows a result table when opened", False, str(ex))
+            page.unroute("**/api/reports/compare*")
+            page.click("#close-compare-modal-btn")
+            time.sleep(0.4)
+
             print(f"\n{BOLD}=== Test Phase 4: Network Resilience & Offline Banner (#network-offline-banner) ==={RESET}")
             banner_el = page.query_selector("#network-offline-banner")
             record_test("Offline warning banner element (#network-offline-banner) present in DOM", banner_el is not None)
