@@ -391,6 +391,8 @@ def run_ui_verification(port, headless=True, preferred_browser=None):
             try:
                 page.wait_for_selector("#recording-alert-banner", state="visible", timeout=12000)
                 record_test("Recording banner appears when the server reports an issue", True)
+                # 差し替えた応答が反映されるまで待つ (その前に実際の知らせで帯が出ていることがある)
+                page.wait_for_function("() => document.getElementById('recording-alert-details').innerHTML.includes('UI-Test')", timeout=12000)
                 details_html = page.inner_html("#recording-alert-details")
                 record_test("Recording banner escapes the message", "&lt;b&gt;UI-Test" in details_html, f"HTML: {details_html}")
                 page.click("#btn-dismiss-recording")

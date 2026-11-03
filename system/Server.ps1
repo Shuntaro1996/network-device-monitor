@@ -1765,7 +1765,7 @@ $lastCheckpointTime = [DateTime]::Now   # 60秒ごとに Stats を _checkpoint.j
                         
                         # 記録の見守り用に、この機器の書き込み状況を残す表を用意する
                         if (-not $syncHash.RecordingState.ContainsKey($ip)) {
-                            $syncHash.RecordingState[$ip] = [hashtable]::Synchronized(@{ LastWriteUtc = $null; WriteError = $null })
+                            $syncHash.RecordingState[$ip] = [hashtable]::Synchronized(@{ LastWriteUtc = $null; WriteError = $null; BytesWritten = [long]0; DataLost = $false })
                         }
                         $recordingState = $syncHash.RecordingState[$ip]
 
@@ -1775,7 +1775,10 @@ $lastCheckpointTime = [DateTime]::Now   # 60秒ごとに Stats を _checkpoint.j
                             if (Test-Path $csvPath) {
                                 $fileInfo = Get-Item $csvPath
                                 if ($fileInfo.Length -gt 10MB) {
+                                    # 変更するときの注意: 10MB と 10 世代を変えたら、RecordingHealth.psm1 の Get-CsvDataLossSeconds の標準値も変えること
                                     $maxRotations = 10
+                                    # 一番古いファイルが残っている状態で世代交代すると、その分の記録が消える。記録の見守りが知らせるために覚えておく
+                                    if (Test-Path (Join-Path $syncHash.SessionDir "${safeIp}_${maxRotations}.csv")) { $recordingState.DataLost = $true }
                                     for ($i = ($maxRotations - 1); $i -ge 1; $i--) {
                                         $oldPath = Join-Path $syncHash.SessionDir "${safeIp}_${i}.csv"
                                         $newPath = Join-Path $syncHash.SessionDir "${safeIp}_$( $i + 1 ).csv"
@@ -1792,6 +1795,8 @@ $lastCheckpointTime = [DateTime]::Now   # 60秒ごとに Stats を _checkpoint.j
                             $contentToAppend = ($linesToSave -join "`r`n") + "`r`n"
                             [System.IO.File]::AppendAllText($csvPath, $contentToAppend, [System.Text.Encoding]::GetEncoding(932))
                             $writeSuccess = $true
+                            # 増える速さを記録の見守りが計算するための累計。ファイルの大きさは世代交代で減るので使えない
+                            $recordingState.BytesWritten = [long]$recordingState.BytesWritten + [System.Text.Encoding]::GetEncoding(932).GetByteCount($contentToAppend)
                         }
                         catch {
                             $recordingState.WriteError = $_.Exception.Message
@@ -1901,6 +1906,7 @@ $diskWriterAsyncResult = $diskWriterPipeline.InvokeAsync()
 # ─────────────────────────────────────────
 # 1c. 記録の見守り Runspace (15 秒ごと)
 # 目的: 「監視は動いているのに CSV に残っていない」を、データ確認のときまで気づかない事態を防ぐ。
+#       古いデータが消える前に、あと何時間で消えるかも知らせる。
 # 結果: 知らせの一覧を $syncHash.RecordingIssues に入れる (/api/status の _recording で画面へ渡す)。
 #       新しい異常と回復は Webhook とメールでも知らせる。
 # なぜ記録の処理とは別の Runspace か: 書き込みの処理そのものが止まったときも検知するため。
@@ -1919,6 +1925,8 @@ $recordingScript = {
     $notified = @{}
     # 機器を見始めた時刻。これより前の記録がなくても「止まっている」と判断しないための基準
     $watchStart = @{}
+    # 機器ごとの (時刻, 累計バイト数) の履歴。直近 10 分の増え方から、データが消えるまでの時間を計算する
+    $byteSamples = @{}
     $lastPass = [DateTime]::UtcNow
 
     # Webhook とメールの両方へ送る。失敗しても見守りを止めない (Send- 系は失敗を例外にしない)
@@ -1946,6 +1954,9 @@ $recordingScript = {
             }
             foreach ($watchedKey in @($watchStart.Keys)) {
                 if ($devicesNow -notcontains $watchedKey) { $watchStart.Remove($watchedKey) }
+            }
+            foreach ($sampleKey in @($byteSamples.Keys)) {
+                if ($devicesNow -notcontains $sampleKey) { $byteSamples.Remove($sampleKey) }
             }
 
             $failedIps = @()
@@ -1977,6 +1988,32 @@ $recordingScript = {
             catch {}
 
             $issues = Get-RecordingIssues -LoggingEnabled $loggingOn -FreeBytes $freeBytes -DriveName $driveName -WriteFailedIps $failedIps -StaleIps $staleIps
+
+            # データが消えるまでの時間。増え方の履歴が 1 分たまるまでは計算しない (起動直後の値は当てにならないため)
+            $csvLimits = @()
+            $losingIps = @()
+            foreach ($ip in $devicesNow) {
+                $state = $syncHash.RecordingState[$ip]
+                if ($null -eq $state) { continue }
+                if ($state.DataLost) { $losingIps += $ip }
+                if (-not $byteSamples.ContainsKey($ip)) { $byteSamples[$ip] = New-Object System.Collections.ArrayList }
+                $samples = $byteSamples[$ip]
+                $null = $samples.Add(@{ At = $now; Bytes = [long]$state.BytesWritten })
+                while ($samples.Count -gt 1 -and ($now - $samples[0].At).TotalMinutes -gt 10) { $samples.RemoveAt(0) }
+                $elapsedSec = ($now - $samples[0].At).TotalSeconds
+                if (-not $loggingOn -or $elapsedSec -lt 60) { continue }
+                $safeIp = $ip -replace '[\\/:*?"<>|]', '_'
+                $csvFile = Get-Item -LiteralPath (Join-Path $syncHash.SessionDir "${safeIp}.csv") -ErrorAction SilentlyContinue
+                $rotatedCount = @(Get-ChildItem -LiteralPath $syncHash.SessionDir -Filter "${safeIp}_*.csv" -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -match '_\d+$' }).Count
+                $secondsLeft = Get-CsvDataLossSeconds -CurrentBytes $(if ($csvFile) { $csvFile.Length } else { 0 }) -RotatedCount $rotatedCount -BytesPerSec (($state.BytesWritten - $samples[0].Bytes) / $elapsedSec)
+                if ($null -ne $secondsLeft) { $csvLimits += [pscustomobject]@{ Ip = $ip; Seconds = $secondsLeft } }
+            }
+            $retentionDays = [int]$syncHash.LogRetentionDays
+            $retentionItems = Get-RetentionExpiries -ReportsDirectory (Split-Path -Parent $syncHash.SessionDir) -RetentionDays $retentionDays -ActiveSessionDir $syncHash.SessionDir
+            # 一度変数に入れてからつなぐ。@(関数の呼び出し) と書くと、配列のまま返す関数の結果が二重の配列になり、中身のない知らせが混ざる
+            $lossIssues = Get-DataLossIssues -CsvLimits $csvLimits -LosingIps $losingIps -RetentionItems $retentionItems -RetentionDays $retentionDays
+            $issues = @($issues) + $lossIssues
+
             $syncHash.RecordingIssues = $issues
 
             $changes = Get-IssueNotificationChanges -Notified $notified -Issues $issues

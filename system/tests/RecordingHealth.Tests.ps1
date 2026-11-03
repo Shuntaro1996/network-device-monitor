@@ -103,6 +103,87 @@ Describe "Get-IssueNotificationChanges (通知するかどうか)" {
     }
 }
 
+Describe "Get-CsvDataLossSeconds (古い記録が消え始めるまでの時間)" {
+    It "空の状態からは、全世代の分を書き終えるまでの時間になること" {
+        Get-CsvDataLossSeconds -CurrentBytes 0 -RotatedCount 0 -BytesPerSec 1000 -RotationBytes 1000 -MaxRotations 10 | Should Be 11
+    }
+    It "古いファイルが上限まであれば、今のファイルの残りだけになること" {
+        Get-CsvDataLossSeconds -CurrentBytes 400 -RotatedCount 10 -BytesPerSec 100 -RotationBytes 1000 -MaxRotations 10 | Should Be 6
+    }
+    It "今のファイルが世代交代の大きさを超えていれば、0 になること" {
+        Get-CsvDataLossSeconds -CurrentBytes 2000 -RotatedCount 10 -BytesPerSec 100 -RotationBytes 1000 -MaxRotations 10 | Should Be 0
+    }
+    It "増えていない機器は、時間を出さないこと" {
+        Get-CsvDataLossSeconds -CurrentBytes 400 -RotatedCount 10 -BytesPerSec 0 | Should Be $null
+    }
+    It "0.1 秒間隔の目安 (10MB が約 3 時間) で、約 33 時間になること" {
+        $hours = (Get-CsvDataLossSeconds -CurrentBytes 0 -RotatedCount 0 -BytesPerSec (10MB / (3 * 3600))) / 3600
+        [math]::Round($hours) | Should Be 33
+    }
+}
+
+Describe "Get-RetentionExpiries (保存日数で削除される記録)" {
+    $reports = Join-Path $TestDrive "Reports"
+    foreach ($name in @("20261001_090000", "20261010_090000", "device_logs", "Configs", "20261020_090000")) {
+        $null = New-Item -ItemType Directory -Path (Join-Path $reports $name) -Force
+    }
+    $active = Join-Path $reports "20261020_090000"
+
+    It "期限の早い順に返し、残すフォルダと今のフォルダを除くこと" {
+        $items = @(Get-RetentionExpiries -ReportsDirectory $reports -RetentionDays 30 -ActiveSessionDir $active)
+        @($items | ForEach-Object { $_.Name }) -join "," | Should Be "20261001_090000,20261010_090000"
+        $items[0].ExpiresAt | Should Be ([datetime]"2026-10-31 09:00:00")
+    }
+    It "保存日数が 0 のときは何も返さないこと" {
+        @(Get-RetentionExpiries -ReportsDirectory $reports -RetentionDays 0).Count | Should Be 0
+    }
+}
+
+Describe "Get-DataLossIssues (消える前の知らせ)" {
+    $now = [datetime]"2026-11-03 12:00:00"
+
+    It "12 時間以内の機器だけを知らせ、一番早い時間を文章に入れること" {
+        $limits = @(
+            [pscustomobject]@{ Ip = "192.0.2.1"; Seconds = 20 * 3600 },
+            [pscustomobject]@{ Ip = "192.0.2.2"; Seconds = 5.2 * 3600 },
+            [pscustomobject]@{ Ip = "192.0.2.3"; Seconds = 8 * 3600 }
+        )
+        $issues = Get-DataLossIssues -CsvLimits $limits -Now $now
+        $issues.Count | Should Be 1
+        $issues[0].kind | Should Be "data-limit"
+        $issues[0].hoursLeft | Should Be 5.2
+        $issues[0].message | Should Match "あと約 5\.2 時間"
+        $issues[0].message | Should Match "192\.0\.2\.2 ほか 1 台"
+    }
+    It "余裕があれば知らせないこと" {
+        (Get-DataLossIssues -CsvLimits @([pscustomobject]@{ Ip = "192.0.2.1"; Seconds = 13 * 3600 }) -Now $now).Count | Should Be 0
+    }
+    It "1 時間未満は「1 時間以内」と書くこと" {
+        (Get-DataLossIssues -CsvLimits @([pscustomobject]@{ Ip = "192.0.2.1"; Seconds = 600 }) -Now $now)[0].message | Should Match "あと1 時間以内"
+    }
+    It "消え始めた機器は、残り時間ではなく消えていることを知らせること" {
+        $issues = Get-DataLossIssues -CsvLimits @([pscustomobject]@{ Ip = "192.0.2.1"; Seconds = 0 }) -LosingIps @("192.0.2.1") -Now $now
+        $issues.Count | Should Be 1
+        $issues[0].kind | Should Be "data-losing"
+        $issues[0].severity | Should Be "critical"
+    }
+    It "保存期間は 72 時間前から知らせ、件数を文章に入れること" {
+        $items = @(
+            [pscustomobject]@{ Name = "20261006_120000"; ExpiresAt = $now.AddHours(48) },
+            [pscustomobject]@{ Name = "20261007_120000"; ExpiresAt = $now.AddHours(70) },
+            [pscustomobject]@{ Name = "20261020_120000"; ExpiresAt = $now.AddHours(400) }
+        )
+        $issues = Get-DataLossIssues -RetentionItems $items -RetentionDays 30 -Now $now
+        $issues[0].kind | Should Be "retention"
+        $issues[0].hoursLeft | Should Be 48
+        $issues[0].message | Should Match "20261006_120000 ほか 1 件"
+        $issues[0].message | Should Match "30 日"
+    }
+    It "消える予定がなくなっても、回復の通知は送らないこと" {
+        @((Get-IssueNotificationChanges -Notified @{ "retention" = "warning"; "data-limit" = "warning"; "data-losing" = "critical" } -Issues @()).Recovered).Count | Should Be 0
+    }
+}
+
 Describe "記録の見守り (サーバーを起動して確認)" {
     $workDir = Join-Path ([System.IO.Path]::GetTempPath()) "NDM_Recording_$([Guid]::NewGuid().ToString('N'))"
     $serverProcess = $null
@@ -145,6 +226,10 @@ Describe "記録の見守り (サーバーを起動して確認)" {
             }
         }
 
+        # 保存期間があと約 24 時間で切れる、過去の記録のフォルダを置く
+        $oldSessionName = (Get-Date).AddDays(-29).ToString("yyyyMMdd_HHmmss")
+        $null = New-Item -ItemType Directory -Path (Join-Path $workDir "Reports\$oldSessionName") -Force
+
         $noBom = New-Object System.Text.UTF8Encoding($false)
         [System.IO.File]::WriteAllText((Join-Path $copySystem "devices.json"), '[{"ip":"127.0.0.1","name":"Self","group":"T","image":"router"}]', $noBom)
         [System.IO.File]::WriteAllText((Join-Path $copySystem "config.json"), "{`"autoShutdownOnDisconnect`": false, `"pollInterval`": 500, `"webhookEnabled`": true, `"webhookUrl`": `"http://127.0.0.1:$receiverPort/hook`"}", $noBom)
@@ -184,7 +269,19 @@ Describe "記録の見守り (サーバーを起動して確認)" {
             $kinds = & $getKinds
             ($kinds -contains "write-failed") | Should Be $false
             ($kinds -contains "not-updating") | Should Be $false
-            @($received | Where-Object { $_ -match "recording" }).Count | Should Be 0
+            @($received | Where-Object { $_ -match '書き込めません' }).Count | Should Be 0
+        }
+
+        It "保存期間が近い記録を、残り時間と一緒に知らせること" {
+            # 一覧のどの要素も、種類と文章を持っていること (配列が混ざると、画面に中身のない行が出る)
+            $raw = (Invoke-WebRequest -Uri "$baseUrl/api/status" -UseBasicParsing -TimeoutSec 5).Content
+            $all = @(($raw | ConvertFrom-Json)._recording)
+            $all.Count | Should BeGreaterThan 0
+            @($all | Where-Object { $_ -is [array] -or -not $_.kind -or -not $_.message }).Count | Should Be 0
+            $retention = @($all | Where-Object { $_.kind -eq "retention" })
+            $retention.Count | Should Be 1
+            [math]::Round($retention[0].hoursLeft) | Should Be 24
+            $retention[0].message | Should Match $oldSessionName
         }
 
         $reportsDir = Join-Path $workDir "Reports"
@@ -198,13 +295,13 @@ Describe "記録の見守り (サーバーを起動して確認)" {
             # 画面は一覧の各要素から message を読むので、二重の配列になっていないこと
             $raw = (Invoke-WebRequest -Uri "$baseUrl/api/status" -UseBasicParsing -TimeoutSec 5).Content
             $raw | Should Not Match '"_recording"\s*:\s*\[\s*\['
-            (& $waitUntil { @($received | Where-Object { $_ -match '"eventType"\s*:\s*"recording"' }).Count -gt 0 } 20) | Should Be $true
+            (& $waitUntil { @($received | Where-Object { $_ -match '書き込めません' }).Count -gt 0 } 20) | Should Be $true
         }
 
         It "同じ異常が続いている間は、通知を繰り返さないこと" {
             Start-Sleep -Seconds 20
             & $pumpReceiver
-            @($received | Where-Object { $_ -match '"eventType"\s*:\s*"recording"' }).Count | Should Be 1
+            @($received | Where-Object { $_ -match '書き込めません' }).Count | Should Be 1
         }
 
         It "書き込めるようになると知らせが消え、回復の通知が出ること" {
