@@ -253,8 +253,18 @@ function Generate-SessionReportHtml {
     <#
     .SYNOPSIS
         監視の結果から点検報告書 (HTML) を作ります。
-    .PARAMETER sync
-        監視の共有データ ($syncHash)。機器の一覧、状態、統計、セッションのフォルダなどを使います。
+    .PARAMETER SessionDir
+        監視記録のフォルダ。CSV を読み、未保存の記録を書き出します。
+    .PARAMETER Devices
+        報告書に載せる機器の IP アドレスの一覧。
+    .PARAMETER HistoryByIp
+        IP アドレスごとの、まだ CSV に書いていない記録の行 (書き出したあと空にします)。
+    .PARAMETER StatusByIp / StatsByIp / NameByIp / GroupByIp
+        IP アドレスごとの状態・統計・機器名・グループ。
+    .PARAMETER PollInterval / HighFreqTargetIps / OutageThresh1Ms
+        監視の間隔 (ミリ秒)・高頻度で監視する機器 (カンマ区切り)・瞬断とみなす長さ (ミリ秒)。
+    .PARAMETER BaseDir
+        system フォルダ。グラフの部品 (public\chart.js) を探すのに使います。
     .PARAMETER period
         報告書に表示する対象期間の文字。
     .PARAMETER savePath
@@ -264,21 +274,42 @@ function Generate-SessionReportHtml {
     .NOTES
         最初にメモリ上の未保存の記録を CSV へ書き出します。そのため、この関数は記録の書き込みも行います。
         一時停止中の機器と、まだ計測していない機器は報告書に載りません。
+        【なぜ値を 1 つずつ受け取るのか】
+        以前は監視の共有データ ($syncHash) を丸ごと受け取り、中の項目を直接読んでいました。それだと、どの項目に
+        頼っているかが外から分からず、Server.ps1 側で項目の名前や形を変えると報告書だけが黙って壊れます。
+        必要な値だけを引数にして、頼っているものをここに書き出しています。
+        引数の別名 (Alias) は $syncHash の項目名と同じなので、Server.ps1 は項目を選んでそのまま渡せます。
+        【変更するときの注意】新しい値が必要になったら、$syncHash を渡すのではなく引数を追加してください。
+        Server.ps1 の Get-SessionReportArguments にも追加が必要です。
     #>
     param(
-        [hashtable]$sync,
+        [string]$SessionDir,
+        [object[]]$Devices,
+        [Alias("History")][hashtable]$HistoryByIp,
+        [Alias("Status")][hashtable]$StatusByIp,
+        [Alias("Stats")][hashtable]$StatsByIp,
+        [Alias("DeviceName")][hashtable]$NameByIp,
+        [Alias("Group")][hashtable]$GroupByIp,
+        [int]$PollInterval = 0,
+        [string]$HighFreqTargetIps = "",
+        [int]$OutageThresh1Ms = 600,
+        [string]$BaseDir,
         [string]$period = "today",
         [string]$savePath = $null
     )
     $tsNow = (Get-Date).ToString("yyyy年MM月dd日 HH:mm:ss")
-    $sessionDir = $sync.SessionDir
-    $devices = $sync.Devices
-    if ($null -eq $devices) { $devices = @() }
+    # 受け取らなかった表は空の表にして、下の処理で「表がない」場合を考えずに済むようにする
+    if ($null -eq $Devices) { $Devices = @() }
+    if ($null -eq $StatusByIp) { $StatusByIp = @{} }
+    if ($null -eq $StatsByIp) { $StatsByIp = @{} }
+    if ($null -eq $NameByIp) { $NameByIp = @{} }
+    if ($null -eq $GroupByIp) { $GroupByIp = @{} }
+    $devices = $Devices
 
     # メモリ内キューのディスクフラッシュ
-    if ($sync.History) {
+    if ($HistoryByIp) {
         foreach ($ip in $devices) {
-            $hList = $sync.History[$ip]
+            $hList = $HistoryByIp[$ip]
             if ($null -ne $hList) {
                 $lines = @()
                 [System.Threading.Monitor]::Enter($hList.SyncRoot)
@@ -301,7 +332,7 @@ function Generate-SessionReportHtml {
 
     # Chart.js のインラインコード取得
     $chartJsInline = ""
-    $baseDir = if ($sync.PSScriptRoot) { $sync.PSScriptRoot } else { (Get-Location).Path }
+    $baseDir = if ($BaseDir) { $BaseDir } else { (Get-Location).Path }
     $candidatePaths = @(
         (Join-Path $baseDir "public\chart.js"),
         (Join-Path $baseDir "system\public\chart.js")
@@ -349,8 +380,8 @@ function Generate-SessionReportHtml {
     }
 
     foreach ($ip in $devices) {
-        $st = if ($sync.Status.ContainsKey($ip) -and $sync.Status[$ip].status) { $sync.Status[$ip].status } else { "Unknown" }
-        $stats = $sync.Stats[$ip]
+        $st = if ($StatusByIp.ContainsKey($ip) -and $StatusByIp[$ip].status) { $StatusByIp[$ip].status } else { "Unknown" }
+        $stats = $StatsByIp[$ip]
 
         # PAUSEDまたは未計測の機器は除外
         $isPaused = ($st -eq "PAUSED")
@@ -359,8 +390,8 @@ function Generate-SessionReportHtml {
             continue
         }
 
-        $dName   = if ($sync.DeviceName.ContainsKey($ip) -and $sync.DeviceName[$ip]) { $sync.DeviceName[$ip] } else { $ip }
-        $dGroup  = if ($sync.Group.ContainsKey($ip) -and $sync.Group[$ip]) { $sync.Group[$ip] } else { "未分類" }
+        $dName   = if ($NameByIp.ContainsKey($ip) -and $NameByIp[$ip]) { $NameByIp[$ip] } else { $ip }
+        $dGroup  = if ($GroupByIp.ContainsKey($ip) -and $GroupByIp[$ip]) { $GroupByIp[$ip] } else { "未分類" }
         $color   = $palette[$devIdx % $palette.Count]
 
         $totalPings = 0
@@ -410,8 +441,8 @@ function Generate-SessionReportHtml {
         }
 
         # 監視頻度 (Ping間隔) の算出
-        $baseIntervalMs = if ($sync.PollInterval -gt 0) { [int]$sync.PollInterval } else { 1000 }
-        $highFreqIps = if ($sync.HighFreqTargetIps) { ($sync.HighFreqTargetIps -split ',') | ForEach-Object { $_.Trim() } } else { @() }
+        $baseIntervalMs = if ($PollInterval -gt 0) { [int]$PollInterval } else { 1000 }
+        $highFreqIps = if ($HighFreqTargetIps) { ($HighFreqTargetIps -split ',') | ForEach-Object { $_.Trim() } } else { @() }
         $isUltraHighFreq = ($baseIntervalMs -le 100)
 
         $freqDisplay = if ($isUltraHighFreq) {
@@ -579,9 +610,9 @@ function Generate-SessionReportHtml {
     # 瞬断発生履歴明細
     $outageEventsAll = @()
     foreach ($ip in $devices) {
-        $s = $sync.Stats[$ip]
+        $s = $StatsByIp[$ip]
         if ($null -ne $s -and $null -ne $s.OutageEvents -and $s.OutageEvents.Count -gt 0) {
-            $dName = if ($sync.DeviceName.ContainsKey($ip)) { $sync.DeviceName[$ip] } else { $ip }
+            $dName = if ($NameByIp.ContainsKey($ip)) { $NameByIp[$ip] } else { $ip }
             foreach ($ev in $s.OutageEvents) {
                 $outageEventsAll += @{
                     DeviceName = $dName
@@ -634,7 +665,7 @@ function Generate-SessionReportHtml {
     } else {
         $outageDetailsHtml = @"
         <div style="padding:14px 18px; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; color:#15803d; font-size:11.5px; margin-top:8px;">
-            ✔ 本計測期間中に規定閾値（$($sync.OutageThresh1Ms)ms以上）を超える瞬断・通信途絶は検知されませんでした（完全安定稼働）。
+            ✔ 本計測期間中に規定閾値（$($OutageThresh1Ms)ms以上）を超える瞬断・通信途絶は検知されませんでした（完全安定稼働）。
         </div>
 "@
     }
@@ -648,7 +679,7 @@ function Generate-SessionReportHtml {
         $iperfFiles = Get-ChildItem -Path $sessionDir -Filter "iperf_*.log" -ErrorAction SilentlyContinue
         foreach ($ipfFile in $iperfFiles) {
             $targetIp = $ipfFile.BaseName -replace '^iperf_', ''
-            $dName = if ($sync.DeviceName.ContainsKey($targetIp)) { $sync.DeviceName[$targetIp] } else { $targetIp }
+            $dName = if ($NameByIp.ContainsKey($targetIp)) { $NameByIp[$targetIp] } else { $targetIp }
             
             try {
                 $rawLogContent = [System.IO.File]::ReadAllLines($ipfFile.FullName, [System.Text.Encoding]::UTF8)

@@ -71,7 +71,7 @@ Describe "Generate-SessionReportHtml (報告書に渡すグラフのデータ)" 
             [System.IO.File]::WriteAllLines((Join-Path $tempDir "127.0.0.2.csv"), $lines, [System.Text.Encoding]::GetEncoding(932))
             $sync = @{
                 SessionDir = $tempDir
-                PSScriptRoot = $systemDir
+                BaseDir = $systemDir
                 Devices = @("127.0.0.2")
                 Status = @{ "127.0.0.2" = @{ status = "Success" } }
                 Stats = @{ "127.0.0.2" = @{ Total = 3; Success = 3; Failed = 0; MinLat = 7; MaxLat = 11; SumLat = 27; LatCount = 3; MaxOutageSec = 0; Outage600msCount = 0; Outage5sCount = 0; JitterSum = 4; JitterCount = 1 } }
@@ -80,7 +80,7 @@ Describe "Generate-SessionReportHtml (報告書に渡すグラフのデータ)" 
                 PollInterval = 100
                 HighFreqTargetIps = "127.0.0.2"
             }
-            $html = Generate-SessionReportHtml -sync $sync -period "Session"
+            $html = Generate-SessionReportHtml @sync -period "Session"
             $html | Should Match '"timeX":\[22287,22287\.5,22288\]'
             $html | Should Match "type: 'linear'"
             $html | Should Not Match "allTimestamps"

@@ -547,6 +547,28 @@ function Clean-IperfLogLines([string[]]$lines) {
 }
 # Generate-SessionReportHtml is imported from ReportGenerator.psm1
 
+# 点検報告書 (Generate-SessionReportHtml) に渡す値を、共有データ ($syncHash) から選び出す
+# 目的: 報告書が使う項目を 1 か所に書き出し、$syncHash を丸ごと渡さないようにする
+#       (丸ごと渡すと、報告書がどの項目に頼っているかが分からず、項目を変えたときに報告書だけが黙って壊れる)
+# 結果: Generate-SessionReportHtml の引数の名前をキーにした表。@ を付けて渡す (例: $reportArgs = Get-SessionReportArguments; Generate-SessionReportHtml @reportArgs)
+# 変更するときの注意: 報告書に新しい値が必要になったら、ReportGenerator.psm1 の引数と、ここの両方に追加する
+# History は記録の書き出しで中身を空にするので、写しではなく $syncHash の表そのものを渡している
+function Get-SessionReportArguments {
+    return @{
+        SessionDir        = $syncHash.SessionDir
+        Devices           = $syncHash.Devices
+        HistoryByIp       = $syncHash.History
+        StatusByIp        = $syncHash.Status
+        StatsByIp         = $syncHash.Stats
+        NameByIp          = $syncHash.DeviceName
+        GroupByIp         = $syncHash.Group
+        PollInterval      = [int]$syncHash.PollInterval
+        HighFreqTargetIps = [string]$syncHash.HighFreqTargetIps
+        OutageThresh1Ms   = [int]$syncHash.OutageThresh1Ms
+        BaseDir           = $PSScriptRoot
+    }
+}
+
 # Helper: Check HTTP/HTTPS response & SSL Certificate Expiry
 function Check-WebAndSslEndpoint {
     param([string]$url, [int]$timeoutMs = 4000)
@@ -7429,7 +7451,8 @@ $(if ($snmpD.neighbors) { "Neighbors: " + ($snmpD.neighbors -join ", ") } else {
                 elseif ($urlPath -eq "/api/reports/export" -and $method -eq "GET") {
                     # 【レポートの出力】入力: ?period=期間 (省略すると today)  結果: レポートの HTML
                     $period = if ($request.QueryString["period"]) { $request.QueryString["period"] } else { "today" }
-                    $reportHtml = Generate-SessionReportHtml -sync $syncHash -period $period
+                    $reportArgs = Get-SessionReportArguments
+                    $reportHtml = Generate-SessionReportHtml @reportArgs -period $period
                     $respBytes = [System.Text.Encoding]::UTF8.GetBytes($reportHtml)
                     $response.ContentType = "text/html; charset=utf-8"
                     $response.ContentLength64 = $respBytes.Length
@@ -7810,7 +7833,8 @@ $devices = $syncHash.Devices
     if ($syncHash.LoggingEnabled -ne $false -and $syncHash.SessionDir -and (Test-Path $syncHash.SessionDir)) {
         try {
             $reportFile = Join-Path $syncHash.SessionDir "report.html"
-            $null = Generate-SessionReportHtml -sync $syncHash -period "Session" -savePath $reportFile
+            $reportArgs = Get-SessionReportArguments
+            $null = Generate-SessionReportHtml @reportArgs -period "Session" -savePath $reportFile
             Write-Host "Generated graph inspection report: $reportFile" -ForegroundColor Green
         }
         catch {

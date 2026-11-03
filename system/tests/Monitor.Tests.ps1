@@ -708,7 +708,7 @@ Describe "12. 長時間・高頻度稼働時のログ記録・ローテーショ
 
             $sync = @{
                 SessionDir = $tempDir
-                PSScriptRoot = (Join-Path $projectRoot "system")
+                BaseDir = (Join-Path $projectRoot "system")
                 Devices = @("192.168.1.10")
                 Status = @{ "192.168.1.10" = @{ status = "Success" } }
                 Stats = @{ "192.168.1.10" = @{ Total = 72000; Success = 72000; Failed = 0; MinLat = 3; MaxLat = 9; SumLat = 360000; LatCount = 72000; MaxOutageSec = 0; Outage600msCount = 0; Outage5sCount = 0; JitterSum = 57600; JitterCount = 72000 } }
@@ -719,7 +719,7 @@ Describe "12. 長時間・高頻度稼働時のログ記録・ローテーショ
             }
 
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $html = Generate-SessionReportHtml -sync $sync -period "Session"
+            $html = Generate-SessionReportHtml @sync -period "Session"
             $sw.Stop()
 
             $html | Should Not BeNullOrEmpty
@@ -743,7 +743,7 @@ Describe "12. 長時間・高頻度稼働時のログ記録・ローテーショ
 
             $sync = @{
                 SessionDir = $tempDir
-                PSScriptRoot = (Join-Path $projectRoot "system")
+                BaseDir = (Join-Path $projectRoot "system")
                 Devices = @("192.168.1.50")
                 Status = @{ "192.168.1.50" = @{ status = "Success" } }
                 Stats = @{ "192.168.1.50" = @{ Total = 3; Success = 3; Failed = 0; MinLat = 2; MaxLat = 6; SumLat = 12; LatCount = 3; MaxOutageSec = 0; Outage600msCount = 0; Outage5sCount = 0; JitterSum = 1.2; JitterCount = 3 } }
@@ -753,7 +753,7 @@ Describe "12. 長時間・高頻度稼働時のログ記録・ローテーショ
                 HighFreqTargetIps = "192.168.1.50"
             }
 
-            $html = Generate-SessionReportHtml -sync $sync -period "Session"
+            $html = Generate-SessionReportHtml @sync -period "Session"
             $html.Contains("10:00:01") | Should Be $true
             $html.Contains("11:00:02") | Should Be $true
             $html.Contains("12:00:03") | Should Be $true
@@ -770,7 +770,7 @@ Describe "12. 長時間・高頻度稼働時のログ記録・ローテーショ
             $badIp = '10.0.0.1<img src=x onerror=alert(1)>'
             $sync = @{
                 SessionDir = $tempDir
-                PSScriptRoot = (Join-Path $projectRoot "system")
+                BaseDir = (Join-Path $projectRoot "system")
                 Devices = @($badIp)
                 Status = @{ $badIp = @{ status = "Success" } }
                 Stats = @{ $badIp = @{ Total = 1; Success = 1; Failed = 0; MinLat = 1; MaxLat = 1; SumLat = 1; LatCount = 1; MaxOutageSec = 0; Outage600msCount = 0; Outage5sCount = 0; JitterSum = 0; JitterCount = 1
@@ -780,7 +780,7 @@ Describe "12. 長時間・高頻度稼働時のログ記録・ローテーショ
                 PollInterval = 1000
                 HighFreqTargetIps = ""
             }
-            $html = Generate-SessionReportHtml -sync $sync -period "Session"
+            $html = Generate-SessionReportHtml @sync -period "Session"
             $html.Contains('<img src=x') | Should Be $false
             $html.Contains('10.0.0.1&lt;img src=x') | Should Be $true
         } finally {

@@ -160,6 +160,13 @@ Describe "/api/reports/compare (サーバーを起動して確認)" {
             $raw | Should Match '"devices"\s*:\s*\[\s*\]'
         }
 
+        It "点検報告書の API が、機器名の入った HTML を返すこと (報告書に渡す値の選び出しの確認)" {
+            # Server.ps1 の Get-SessionReportArguments が、報告書に必要な値をそろえて渡せているかを確かめる
+            $reportResponse = Invoke-WebRequest -Uri "$baseUrl/api/reports/export" -UseBasicParsing -TimeoutSec 30
+            $reportResponse.StatusCode | Should Be 200
+            $reportResponse.Content | Should Match "Router"
+        }
+
         It "日付の形が違うときと、不足しているときと、順番が逆のときは 400 を返すこと" {
             (& $getCode "fromA=abc&toA=2026-01-02&fromB=2026-02-01&toB=2026-02-02") | Should Be 400
             (& $getCode "fromA=2026-01-01") | Should Be 400
