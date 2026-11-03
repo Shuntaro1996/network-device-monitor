@@ -95,27 +95,27 @@
                         <label style="color:var(--text-amber); font-size:0.8rem; font-weight:700;">⚡ 超高頻度モード 監視対象 (最大2台)</label>
                         <div style="margin-top:6px; display:flex; flex-direction:column; gap:6px;">
                             <div style="display:flex; align-items:center; gap:6px;">
-                                <span style="font-size:0.75rem; color:var(--text-amber); min-width:36px; font-weight:600;">対象①</span>
+                                <span style="font-size:0.8rem; color:var(--text-amber); min-width:36px; font-weight:600;">対象①</span>
                                 <select id="highfreq-target-select-1" class="form-select" style="flex:1; font-size:0.82rem;"></select>
                             </div>
                             <div style="display:flex; align-items:center; gap:6px;">
-                                <span style="font-size:0.75rem; color:var(--text-amber); min-width:36px; font-weight:600;">対象②</span>
+                                <span style="font-size:0.8rem; color:var(--text-amber); min-width:36px; font-weight:600;">対象②</span>
                                 <select id="highfreq-target-select-2" class="form-select" style="flex:1; font-size:0.82rem;"></select>
                             </div>
                         </div>
-                        <p style="font-size:0.72rem; color:var(--text-amber); margin-top:6px; margin-bottom:0; opacity:0.85;">⚠ 選択した最大2台のみ 0.1s 間隔で監視。他機器は5.0s間隔で継続します。</p>
+                        <p style="font-size:0.78rem; color:var(--text-amber); margin-top:6px; margin-bottom:0; opacity:0.85;">⚠ 選択した最大2台のみ 0.1s 間隔で監視。他機器は5.0s間隔で継続します。</p>
                     </div>
                     <div class="threshold-item border-top">
                         <label>⚡ 瞬断カウント閾値</label>
                         <div style="display:flex; flex-direction:column; gap:6px; margin-top:4px;">
                             <div class="input-group">
-                                <span style="font-size:0.75rem; color:var(--text-muted); min-width:20px;">①</span>
+                                <span style="font-size:0.8rem; color:var(--text-muted); min-width:20px;">①</span>
                                 <input type="number" id="config-outage-thresh1" value="600" min="100" max="60000"
                                     title="瞬断カウント閾値①（ms）。この時間以上の瞬断を回数としてカウント" placeholder="600">
                                 <span class="unit-label">ms 以上</span>
                             </div>
                             <div class="input-group">
-                                <span style="font-size:0.75rem; color:var(--text-muted); min-width:20px;">②</span>
+                                <span style="font-size:0.8rem; color:var(--text-muted); min-width:20px;">②</span>
                                 <input type="number" id="config-outage-thresh2" value="5000" min="100" max="600000"
                                     title="瞬断カウント閾値②（ms）。この時間以上の瞬断を回数としてカウント" placeholder="5000">
                                 <span class="unit-label">ms 以上</span>
@@ -174,7 +174,7 @@
                     border-radius: 10px;
                     padding: 7px 12px;
                     color: var(--text-muted);
-                    font-size: 0.75rem;
+                    font-size: 0.8rem;
                     font-weight: 500;
                     cursor: pointer;
                     transition: all 0.2s ease;
@@ -236,7 +236,7 @@
                                 <div id="recording-alert-details" style="font-size:0.82rem; color:var(--text-main); margin-top:4px; line-height:1.5;"></div>
                             </div>
                         </div>
-                        <button id="btn-dismiss-recording" class="btn secondary-btn" style="font-size:0.78rem; padding:5px 12px; border-radius:8px; font-weight:600;" title="今出ているお知らせを閉じます。別の種類のお知らせが出たら、また表示します">閉じる</button>
+                        <button id="btn-dismiss-recording" class="btn secondary-btn" style="font-size:0.82rem; padding:5px 12px; border-radius:8px; font-weight:600;" title="今出ているお知らせを閉じます。別の種類のお知らせが出たら、また表示します">閉じる</button>
                     </div>
                 </div>
 
@@ -258,7 +258,7 @@
                                 <div id="ip-conflict-details" style="font-size:0.82rem; color:var(--text-main); margin-top:4px; line-height:1.5;"></div>
                             </div>
                         </div>
-                        <button id="btn-dismiss-conflict" class="btn secondary-btn" style="font-size:0.78rem; padding:5px 12px; border-radius:8px; font-weight:600;" title="一時的に警告を非表示にします">閉じる</button>
+                        <button id="btn-dismiss-conflict" class="btn secondary-btn" style="font-size:0.82rem; padding:5px 12px; border-radius:8px; font-weight:600;" title="一時的に警告を非表示にします">閉じる</button>
                     </div>
                 </div>
 
@@ -403,7 +403,7 @@
                                     <span class="pulse-live-dot"></span>
                                     <span>受信ログストリーム (iperf3 -s --forceflush)</span>
                                 </div>
-                                <span id="iperf-server-uptime" style="font-size:0.78rem; color:var(--text-muted);"></span>
+                                <span id="iperf-server-uptime" style="font-size:0.82rem; color:var(--text-muted);"></span>
                             </div>
                             <div id="iperf-server-live-console" class="live-console" style="min-height:300px; max-height:450px; overflow-y:auto; font-family:'Cascadia Code', Consolas, monospace; font-size:0.82rem; line-height:1.6; padding:12px; background:var(--console-bg-strong); border:1px solid var(--glass-border); border-radius:10px; white-space:pre-wrap;">
                                 <div style="color:#94a3b8; text-align:center; padding:40px;">サーバーは停止しています。「▶️ サーバー起動」を押すとクライアントからの受信待機を開始します。</div>
@@ -504,7 +504,7 @@
                                         </tbody>
                                     </table>
                                 </div>
-                                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:10px; font-size:0.78rem; color:var(--text-muted);">
+                                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:10px; font-size:0.82rem; color:var(--text-muted);">
                                     <div style="background:rgba(59,130,246,0.06); border:1px solid rgba(59,130,246,0.2); border-radius:8px; padding:8px 12px;">
                                         <strong style="color:var(--text-blue);">💡 TCPモードのポイント:</strong><br>
                                         確実な転送を行うため、パケットロスが起きると再送が発生して速度が低下します。複数並列で限界を測る場合は <code>-P 4</code> などの指定が効果的です。
@@ -590,10 +590,10 @@
                             <div id="topo-trace-panel" class="glass-card" style="display:none; position:absolute; top:12px; right:12px; width:260px; max-height:70%; overflow-y:auto; padding:10px; z-index:20;">
                                 <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:4px;">
                                     <strong style="font-size:0.85rem;">🧭 経路トレース</strong>
-                                    <span id="topo-trace-status" style="font-size:0.7rem; padding:2px 6px; border-radius:4px;"></span>
+                                    <span id="topo-trace-status" style="font-size:0.78rem; padding:2px 6px; border-radius:4px;"></span>
                                     <button id="topo-trace-close" class="btn secondary-btn small" title="トレース結果を閉じて、構成図の強調表示を消します">✕</button>
                                 </div>
-                                <div id="topo-trace-target" style="font-size:0.72rem; color:var(--text-muted); margin-bottom:6px;"></div>
+                                <div id="topo-trace-target" style="font-size:0.78rem; color:var(--text-muted); margin-bottom:6px;"></div>
                                 <div id="topo-trace-list" style="display:flex; flex-direction:column; gap:4px;"></div>
                             </div>
 </div>
@@ -761,7 +761,7 @@
                                     <select id="dev-parent-ip" class="form-select-lg">
                                         <option value="">なし (最上位 / ルート機器)</option>
                                     </select>
-                                    <span class="hint-text" style="display:block; margin-top:4px; font-size:0.75rem; color:var(--text-muted);">※ 親機器が障害中の場合、この機器のアラート通知（メール・Webhook・音）を自動抑制します</span>
+                                    <span class="hint-text" style="display:block; margin-top:4px; font-size:0.8rem; color:var(--text-muted);">※ 親機器が障害中の場合、この機器のアラート通知（メール・Webhook・音）を自動抑制します</span>
                                 </div>
                                 <div class="form-group">
                                     <label for="dev-web-url">🌐 Web URL / SSL監視対象 (任意)</label>
@@ -888,13 +888,13 @@
                                         <div class="form-group" style="margin-bottom: 0; padding-top: 8px; border-top: 1px dashed var(--line-15);">
                                             <label style="display: flex; justify-content: space-between; align-items: center;">
                                                 <span>⚡ 登録カスタムコマンド一覧</span>
-                                                <span class="label-hint" style="font-size: 0.72rem;">診断画面から選んで実行可能</span>
+                                                <span class="label-hint" style="font-size: 0.78rem;">診断画面から選んで実行可能</span>
                                             </label>
                                             <div id="dev-remote-commands-list" style="margin-top: 6px; display: flex; flex-direction: column; gap: 6px; max-height: 160px; overflow-y: auto;">
                                                 <!-- Dynamic commands list -->
                                             </div>
                                             <div style="margin-top: 8px; padding: 10px; background: var(--sink-20); border-radius: 6px; border: 1px solid var(--glass-border); display: flex; flex-direction: column; gap: 6px;">
-                                                <div style="font-size: 0.75rem; font-weight: 700; color: var(--text-muted);">➕ 新しいコマンドを追加</div>
+                                                <div style="font-size: 0.8rem; font-weight: 700; color: var(--text-muted);">➕ 新しいコマンドを追加</div>
                                                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
                                                     <input type="text" id="dev-cmd-name-input" class="form-input-sm" placeholder="表示名 (例: 稼働時間確認)">
                                                     <input type="text" id="dev-cmd-desc-input" class="form-input-sm" placeholder="説明 (例: uptimeを表示)">
@@ -1005,7 +1005,7 @@
                                         <div style="color:var(--text-muted); text-align:center; padding:10px;">履歴なし</div>
                                     </div>
                                     <div style="display:flex; gap:6px; margin-top:8px;">
-                                        <button id="btn-diff-configs" class="btn secondary-btn full-width" style="font-size:0.78rem; padding:5px;">🔍 選択した2世代の差分比較 (Diff)</button>
+                                        <button id="btn-diff-configs" class="btn secondary-btn full-width" style="font-size:0.82rem; padding:5px;">🔍 選択した2世代の差分比較 (Diff)</button>
                                     </div>
                                 </div>
                                 <div>
@@ -1040,7 +1040,7 @@
                                     <div>
                                         <div style="font-weight:700; font-size:1rem; display:flex; align-items:center; gap:8px;">
                                             <span id="remote-summary-name">コアルーター</span>
-                                            <span id="remote-summary-status" class="badge-success" style="font-size:0.7rem; padding:2px 8px; border-radius:12px;">有効</span>
+                                            <span id="remote-summary-status" class="badge-success" style="font-size:0.78rem; padding:2px 8px; border-radius:12px;">有効</span>
                                         </div>
                                         <div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;">
                                             IP: <code id="remote-summary-ip" style="color:var(--text-blue); font-weight:700;">192.168.1.1</code> | 
@@ -1066,7 +1066,7 @@
                                 ">
                                     <span style="font-size:1.1rem;">🔄</span>
                                     <span>機器を再起動 (Reboot)</span>
-                                    <span style="font-size:0.68rem; background:rgba(0,0,0,0.25); padding:2px 6px; border-radius:4px; margin-left:2px;">⚠️ 要確認</span>
+                                    <span style="font-size:0.78rem; background:rgba(0,0,0,0.25); padding:2px 6px; border-radius:4px; margin-left:2px;">⚠️ 要確認</span>
                                 </button>
                             </div>
 
@@ -1144,7 +1144,7 @@
                                     <div>
                                         <div style="font-weight:700; font-size:1rem; display:flex; align-items:center; gap:8px;">
                                             <span id="device-log-summary-name">対象機器名</span>
-                                            <span id="device-log-summary-status" class="badge-success" style="font-size:0.7rem; padding:2px 8px; border-radius:12px;">有効</span>
+                                            <span id="device-log-summary-status" class="badge-success" style="font-size:0.78rem; padding:2px 8px; border-radius:12px;">有効</span>
                                         </div>
                                         <div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;">
                                             IP: <code id="device-log-summary-ip" style="color:var(--text-blue); font-weight:700;">-</code> | 
@@ -1215,7 +1215,7 @@
                                     <div style="font-size:0.85rem; font-weight:700; display:flex; align-items:center; gap:6px;">
                                         <span id="device-log-status-dot" class="status-dot"></span>
                                         <span>機器ログ出力ビューワー</span>
-                                        <span id="device-log-meta-info" style="font-size:0.75rem; color:var(--text-muted); font-weight:normal; margin-left:8px;"></span>
+                                        <span id="device-log-meta-info" style="font-size:0.8rem; color:var(--text-muted); font-weight:normal; margin-left:8px;"></span>
                                     </div>
                                     <div style="display:flex; gap:6px; flex-wrap:wrap;">
                                         <button id="device-log-clear-btn" class="btn secondary-btn small" type="button" title="コンソール表示を消去">🗑 クリア</button>
@@ -1229,7 +1229,7 @@
                                     <div style="display:flex; align-items:center; gap:6px; flex:1; min-width:200px;">
                                         <span style="font-size:0.9rem;">🔍</span>
                                         <input type="text" id="device-log-search-input" class="form-input" placeholder="ログ内をキーワード検索 (リアルタイム強調)..." style="flex:1; padding:4px 8px; font-size:0.8rem;">
-                                        <span id="device-log-search-count" style="font-size:0.75rem; color:var(--text-muted); white-space:nowrap;"></span>
+                                        <span id="device-log-search-count" style="font-size:0.8rem; color:var(--text-muted); white-space:nowrap;"></span>
                                     </div>
                                     <div style="display:flex; align-items:center; gap:6px;">
                                         <label style="font-size:0.8rem; color:var(--text-muted); display:inline-flex; align-items:center; gap:4px; cursor:pointer;">
@@ -1399,15 +1399,15 @@
                             <label style="color:var(--text-amber); font-size:0.82rem; font-weight:700; display:block; margin-bottom:6px;">⚡ 超高頻度対象機器 (最大2台)</label>
                             <div style="display:flex; flex-direction:column; gap:8px;">
                                 <div style="display:flex; align-items:center; gap:8px;">
-                                    <span style="font-size:0.75rem; color:var(--text-amber); min-width:40px; font-weight:600;">対象①</span>
+                                    <span style="font-size:0.8rem; color:var(--text-amber); min-width:40px; font-weight:600;">対象①</span>
                                     <select id="modal-highfreq-target-select-1" class="form-select" style="flex:1; font-size:0.82rem;"></select>
                                 </div>
                                 <div style="display:flex; align-items:center; gap:8px;">
-                                    <span style="font-size:0.75rem; color:var(--text-amber); min-width:40px; font-weight:600;">対象②</span>
+                                    <span style="font-size:0.8rem; color:var(--text-amber); min-width:40px; font-weight:600;">対象②</span>
                                     <select id="modal-highfreq-target-select-2" class="form-select" style="flex:1; font-size:0.82rem;"></select>
                                 </div>
                             </div>
-                            <p style="font-size:0.72rem; color:var(--text-amber); margin:6px 0 0 0; opacity:0.85;">※ 対象外の機器は 5.0 秒間隔の低速レートで監視を継続（デュアルレート監視）します。</p>
+                            <p style="font-size:0.78rem; color:var(--text-amber); margin:6px 0 0 0; opacity:0.85;">※ 対象外の機器は 5.0 秒間隔の低速レートで監視を継続（デュアルレート監視）します。</p>
                         </div>
                     </div>
 
@@ -1481,7 +1481,7 @@
                                 <span class="unit-label">ms 超過で注意警告（黄色）</span>
                             </div>
                         </div>
-                        <p style="font-size:0.75rem; color:var(--text-muted); margin:4px 0 0 0;">完全停止に至らないWeb会議・VoIP品質悪化や回線輻輳の前兆を早期検知します。</p>
+                        <p style="font-size:0.8rem; color:var(--text-muted); margin:4px 0 0 0;">完全停止に至らないWeb会議・VoIP品質悪化や回線輻輳の前兆を早期検知します。</p>
                     </div>
 
                     <div class="config-section">
@@ -1490,7 +1490,7 @@
                             <input type="checkbox" id="modal-config-enable-parent-suppression" checked style="width:18px; height:18px; cursor:pointer;">
                             <label for="modal-config-enable-parent-suppression" style="cursor:pointer; font-size:0.9rem; font-weight:600;">親機器（上位）が障害時は配下機器のアラート通知を自動抑制する</label>
                         </div>
-                        <p style="font-size:0.75rem; color:var(--text-muted); margin:4px 0 0 26px;">上位スイッチやルーター停止時のアラートストーム（通知の洪水）を防止します。</p>
+                        <p style="font-size:0.8rem; color:var(--text-muted); margin:4px 0 0 26px;">上位スイッチやルーター停止時のアラートストーム（通知の洪水）を防止します。</p>
                     </div>
                 </div>
 
@@ -1619,14 +1619,14 @@
                     <div class="config-section" style="margin-top:16px; border-top:1px solid var(--glass-border); padding-top:14px;">
                         <div style="display:flex; justify-content:space-between; align-items:center;">
                             <h4 class="config-section-title" style="margin:0;">🔄 自動スナップショット履歴＆ロールバック</h4>
-                            <button type="button" id="btn-refresh-snapshots" class="btn secondary-btn" style="padding:3px 10px; font-size:0.75rem;">
+                            <button type="button" id="btn-refresh-snapshots" class="btn secondary-btn" style="padding:3px 10px; font-size:0.8rem;">
                                 <span>🔃 履歴更新</span>
                             </button>
                         </div>
                         <p class="config-desc" style="margin-top:4px;">機器の追加・削除や設定変更の直前に自動保存されたスナップショット（最新20世代）から、ワンクリックで以前の状態へ安全に戻します。</p>
                         <div id="snapshot-history-container" style="margin-top:10px; max-height:200px; overflow-y:auto; border:1px solid var(--glass-border); border-radius:8px; background:var(--sink-15);">
                             <div id="snapshot-history-list" style="display:flex; flex-direction:column; gap:2px; padding:6px;">
-                                <div style="font-size:0.75rem; color:var(--text-muted); text-align:center; padding:10px;">スナップショットを読み込み中...</div>
+                                <div style="font-size:0.8rem; color:var(--text-muted); text-align:center; padding:10px;">スナップショットを読み込み中...</div>
                             </div>
                         </div>
                     </div>
@@ -1645,15 +1645,15 @@
 
                         <!-- Preset Buttons -->
                         <div style="display:flex; align-items:center; gap:6px; margin-top:8px; flex-wrap:wrap;">
-                            <span style="font-size:0.75rem; color:var(--text-muted);">プリセット:</span>
-                            <button type="button" class="btn secondary-btn btn-retention-preset" data-days="7" style="padding:3px 8px; font-size:0.75rem;">7日</button>
-                            <button type="button" class="btn secondary-btn btn-retention-preset" data-days="14" style="padding:3px 8px; font-size:0.75rem;">14日</button>
-                            <button type="button" class="btn secondary-btn btn-retention-preset active" data-days="30" style="padding:3px 8px; font-size:0.75rem;">30日 (推奨)</button>
-                            <button type="button" class="btn secondary-btn btn-retention-preset" data-days="60" style="padding:3px 8px; font-size:0.75rem;">60日</button>
-                            <button type="button" class="btn secondary-btn btn-retention-preset" data-days="90" style="padding:3px 8px; font-size:0.75rem;">90日</button>
-                            <button type="button" class="btn secondary-btn btn-retention-preset" data-days="0" style="padding:3px 8px; font-size:0.75rem;">無期限</button>
+                            <span style="font-size:0.8rem; color:var(--text-muted);">プリセット:</span>
+                            <button type="button" class="btn secondary-btn btn-retention-preset" data-days="7" style="padding:3px 8px; font-size:0.8rem;">7日</button>
+                            <button type="button" class="btn secondary-btn btn-retention-preset" data-days="14" style="padding:3px 8px; font-size:0.8rem;">14日</button>
+                            <button type="button" class="btn secondary-btn btn-retention-preset active" data-days="30" style="padding:3px 8px; font-size:0.8rem;">30日 (推奨)</button>
+                            <button type="button" class="btn secondary-btn btn-retention-preset" data-days="60" style="padding:3px 8px; font-size:0.8rem;">60日</button>
+                            <button type="button" class="btn secondary-btn btn-retention-preset" data-days="90" style="padding:3px 8px; font-size:0.8rem;">90日</button>
+                            <button type="button" class="btn secondary-btn btn-retention-preset" data-days="0" style="padding:3px 8px; font-size:0.8rem;">無期限</button>
                         </div>
-                        <p style="font-size:0.75rem; color:var(--text-muted); margin-top:8px;">※ サーバー起動時・終了時・設定保存時に古いセッションフォルダ（`Reports/YYYYMMDD_HHMMSS`）が自動パージされます（現在計測中のセッションは保護されます）。</p>
+                        <p style="font-size:0.8rem; color:var(--text-muted); margin-top:8px;">※ サーバー起動時・終了時・設定保存時に古いセッションフォルダ（`Reports/YYYYMMDD_HHMMSS`）が自動パージされます（現在計測中のセッションは保護されます）。</p>
                     </div>
 
                     <div class="config-section" style="margin-top:16px; border-top:1px solid var(--glass-border); padding-top:14px;">
@@ -1673,7 +1673,7 @@
                     <div class="config-section">
                         <div style="display:flex; justify-content:space-between; align-items:center;">
                             <h4 class="config-section-title" style="margin:0;">📋 システム前提環境・モジュール診断</h4>
-                            <button type="button" id="btn-refresh-prereq" class="btn secondary-btn" style="padding:3px 10px; font-size:0.75rem;">
+                            <button type="button" id="btn-refresh-prereq" class="btn secondary-btn" style="padding:3px 10px; font-size:0.8rem;">
                                 <span>🔃 最新状態を再診断</span>
                             </button>
                         </div>
@@ -1696,16 +1696,16 @@
                                     <div>
                                         <div style="font-size:0.88rem; font-weight:700; color:var(--text-light); display:flex; align-items:center; gap:8px;">
                                             <span>SNMP 通信モジュール (PowerShell)</span>
-                                            <span id="prereq-badge-snmp" style="font-size:0.7rem; padding:1px 6px; border-radius:4px; font-weight:600; background:var(--lift-10);">確認中</span>
+                                            <span id="prereq-badge-snmp" style="font-size:0.78rem; padding:1px 6px; border-radius:4px; font-weight:600; background:var(--lift-10);">確認中</span>
                                         </div>
-                                        <div style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">
+                                        <div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;">
                                             SNMPトラフィック帯域監視、機器詳細情報、隣接トポロジー探索に必要です。
                                         </div>
-                                        <div id="prereq-detail-snmp" style="font-size:0.72rem; color:var(--text-blue-soft); font-family:monospace; margin-top:2px;"></div>
+                                        <div id="prereq-detail-snmp" style="font-size:0.78rem; color:var(--text-blue-soft); font-family:monospace; margin-top:2px;"></div>
                                     </div>
                                 </div>
                                 <div>
-                                    <button type="button" id="btn-install-snmp" class="btn primary-btn" style="padding:4px 12px; font-size:0.75rem; display:none;">
+                                    <button type="button" id="btn-install-snmp" class="btn primary-btn" style="padding:4px 12px; font-size:0.8rem; display:none;">
                                         ⚡ 今すぐインストール
                                     </button>
                                 </div>
@@ -1718,12 +1718,12 @@
                                     <div>
                                         <div style="font-size:0.88rem; font-weight:700; color:var(--text-light); display:flex; align-items:center; gap:8px;">
                                             <span>Iperf3 帯域計測ツール (iperf3.exe)</span>
-                                            <span id="prereq-badge-iperf" style="font-size:0.7rem; padding:1px 6px; border-radius:4px; font-weight:600; background:var(--lift-10);">確認中</span>
+                                            <span id="prereq-badge-iperf" style="font-size:0.78rem; padding:1px 6px; border-radius:4px; font-weight:600; background:var(--lift-10);">確認中</span>
                                         </div>
-                                        <div style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">
+                                        <div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;">
                                             回線の実効通信速度（スループット）およびジッター計測に必要です。
                                         </div>
-                                        <div id="prereq-detail-iperf" style="font-size:0.72rem; color:var(--text-blue-soft); font-family:monospace; margin-top:2px;"></div>
+                                        <div id="prereq-detail-iperf" style="font-size:0.78rem; color:var(--text-blue-soft); font-family:monospace; margin-top:2px;"></div>
                                     </div>
                                 </div>
                             </div>
@@ -1735,16 +1735,16 @@
                                     <div>
                                         <div style="font-size:0.88rem; font-weight:700; color:var(--text-light); display:flex; align-items:center; gap:8px;">
                                             <span>Pester 自動テストフレームワーク</span>
-                                            <span id="prereq-badge-pester" style="font-size:0.7rem; padding:1px 6px; border-radius:4px; font-weight:600; background:var(--lift-10);">確認中</span>
+                                            <span id="prereq-badge-pester" style="font-size:0.78rem; padding:1px 6px; border-radius:4px; font-weight:600; background:var(--lift-10);">確認中</span>
                                         </div>
-                                        <div style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">
+                                        <div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;">
                                             単体テスト・機能結合テスト（system/tests/Run-Tests.ps1）の実行に必要です。
                                         </div>
-                                        <div id="prereq-detail-pester" style="font-size:0.72rem; color:var(--text-blue-soft); font-family:monospace; margin-top:2px;"></div>
+                                        <div id="prereq-detail-pester" style="font-size:0.78rem; color:var(--text-blue-soft); font-family:monospace; margin-top:2px;"></div>
                                     </div>
                                 </div>
                                 <div>
-                                    <button type="button" id="btn-install-pester" class="btn secondary-btn" style="padding:4px 12px; font-size:0.75rem; display:none;">
+                                    <button type="button" id="btn-install-pester" class="btn secondary-btn" style="padding:4px 12px; font-size:0.8rem; display:none;">
                                         ⚡ インストール
                                     </button>
                                 </div>
@@ -1757,12 +1757,12 @@
                                     <div>
                                         <div style="font-size:0.88rem; font-weight:700; color:var(--text-light); display:flex; align-items:center; gap:8px;">
                                             <span>PowerShell 実行環境 & ポリシー</span>
-                                            <span id="prereq-badge-ps" style="font-size:0.7rem; padding:1px 6px; border-radius:4px; font-weight:600; background:var(--lift-10);">確認中</span>
+                                            <span id="prereq-badge-ps" style="font-size:0.78rem; padding:1px 6px; border-radius:4px; font-weight:600; background:var(--lift-10);">確認中</span>
                                         </div>
-                                        <div style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">
+                                        <div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;">
                                             Windows PowerShell 5.1 以上およびスクリプト実行権限。
                                         </div>
-                                        <div id="prereq-detail-ps" style="font-size:0.72rem; color:var(--text-blue-soft); font-family:monospace; margin-top:2px;"></div>
+                                        <div id="prereq-detail-ps" style="font-size:0.78rem; color:var(--text-blue-soft); font-family:monospace; margin-top:2px;"></div>
                                     </div>
                                 </div>
                             </div>
@@ -2044,7 +2044,7 @@
                     <span style="font-size:1.4rem;">📈</span>
                     <div>
                         <h2 class="modal-title" style="margin:0; font-size:1.15rem;">期間の比較</h2>
-                        <span style="font-size:0.75rem; color:var(--text-muted);">期間 A を基準に、期間 B で良くなったか悪くなったかを機器ごとに比べます</span>
+                        <span style="font-size:0.8rem; color:var(--text-muted);">期間 A を基準に、期間 B で良くなったか悪くなったかを機器ごとに比べます</span>
                     </div>
                 </div>
                 <button id="close-compare-modal-btn" class="modal-close-btn">&times;</button>
@@ -2063,7 +2063,7 @@
                 </div>
                 <div id="compare-summary" style="font-size:0.8rem; color:var(--text-muted); margin-bottom:8px;"></div>
                 <div id="compare-result" style="overflow-x:auto;"></div>
-                <p style="font-size:0.75rem; color:var(--text-muted); margin:10px 0 0;">監視を始めた日で期間に振り分けます。1 分未満で終えた監視記録と、保存期間を過ぎて削除された記録は含まれません。</p>
+                <p style="font-size:0.8rem; color:var(--text-muted); margin:10px 0 0;">監視を始めた日で期間に振り分けます。1 分未満で終えた監視記録と、保存期間を過ぎて削除された記録は含まれません。</p>
             </div>
             <div class="modal-footer">
                 <button class="btn primary-btn" id="close-compare-modal-footer-btn">閉じる</button>
@@ -2078,7 +2078,7 @@
                     <span style="font-size:1.4rem;">🛡️</span>
                     <div>
                         <h2 class="modal-title" style="margin:0; font-size:1.15rem;">操作履歴・監査ログ (Audit Log)</h2>
-                        <span style="font-size:0.75rem; color:var(--text-muted);">システムの機器設定変更・追加・削除・しきい値調整などの全操作履歴</span>
+                        <span style="font-size:0.8rem; color:var(--text-muted);">システムの機器設定変更・追加・削除・しきい値調整などの全操作履歴</span>
                     </div>
                 </div>
                 <button id="close-audit-modal-btn" class="modal-close-btn">&times;</button>
@@ -2091,7 +2091,7 @@
             </div>
 
             <div class="modal-footer" style="justify-content:space-between;">
-                <span style="font-size:0.75rem; color:var(--text-muted);">※ 直近200件の操作ログが Reports/audit.log に永続保存されています</span>
+                <span style="font-size:0.8rem; color:var(--text-muted);">※ 直近200件の操作ログが Reports/audit.log に永続保存されています</span>
                 <button class="btn primary-btn" id="close-audit-modal-footer-btn">閉じる</button>
             </div>
         </div>
@@ -2105,7 +2105,7 @@
                     <span style="font-size:1.4rem;">📶</span>
                     <div>
                         <h2 id="obr-history-title" class="modal-title" style="margin:0; font-size:1.15rem;">無線履歴</h2>
-                        <span id="obr-history-summary" style="font-size:0.75rem; color:var(--text-muted);"></span>
+                        <span id="obr-history-summary" style="font-size:0.8rem; color:var(--text-muted);"></span>
                     </div>
                 </div>
                 <button id="close-obr-history-btn" class="modal-close-btn">&times;</button>
@@ -2122,7 +2122,7 @@
             </div>
 
             <div class="modal-footer" style="justify-content:space-between;">
-                <span style="font-size:0.75rem; color:var(--text-muted);">※ 今回の起動分を表示します（最新の記録は最大で約 10 秒遅れます）</span>
+                <span style="font-size:0.8rem; color:var(--text-muted);">※ 今回の起動分を表示します（最新の記録は最大で約 10 秒遅れます）</span>
                 <div style="display:flex; gap:8px;">
                     <button class="btn secondary-btn" id="obr-history-refresh-btn">更新</button>
                     <button class="btn primary-btn" id="close-obr-history-footer-btn">閉じる</button>
@@ -2139,7 +2139,7 @@
                     <span style="font-size:1.5rem;">🛑</span>
                     <div>
                         <h2 class="modal-title" style="margin:0; font-size:1.15rem; color:var(--text-red);">監視セッションの終了</h2>
-                        <span style="font-size:0.75rem; color:var(--text-muted);">本日の監視データを集計し、安全にサーバーを停止します</span>
+                        <span style="font-size:0.8rem; color:var(--text-muted);">本日の監視データを集計し、安全にサーバーを停止します</span>
                     </div>
                 </div>
                 <button id="close-shutdown-modal-btn" class="modal-close-btn">&times;</button>
@@ -2153,7 +2153,7 @@
                         <div>✔ バックグラウンドのPowerShellサーバーを安全に停止します</div>
                     </div>
                 </div>
-                <p style="font-size:0.78rem; color:var(--text-muted); margin-bottom:0;">※ 終了後も <code>Reports</code> フォルダーにすべてのログと報告書が保存されています。</p>
+                <p style="font-size:0.82rem; color:var(--text-muted); margin-bottom:0;">※ 終了後も <code>Reports</code> フォルダーにすべてのログと報告書が保存されています。</p>
             </div>
             <div class="modal-footer" style="justify-content:flex-end; gap:10px;">
                 <button class="btn secondary-btn" id="cancel-shutdown-btn">キャンセル</button>
@@ -2172,7 +2172,7 @@
                     <span style="font-size:1.6rem;" id="remote-confirm-icon">⚠️</span>
                     <div>
                         <h2 class="modal-title" style="margin:0; font-size:1.15rem; color:var(--text-red);">リモート操作の二重確認</h2>
-                        <span style="font-size:0.75rem; color:var(--text-muted);">実行前に対象機器と実行内容を必ずご確認ください</span>
+                        <span style="font-size:0.8rem; color:var(--text-muted);">実行前に対象機器と実行内容を必ずご確認ください</span>
                     </div>
                 </div>
                 <button id="close-remote-confirm-btn" class="modal-close-btn">&times;</button>

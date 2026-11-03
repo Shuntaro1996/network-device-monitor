@@ -348,7 +348,7 @@ body {
 }
 
 .threshold-item label {
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     color: var(--text-muted);
     font-weight: 600;
 }
@@ -376,13 +376,13 @@ body {
 .form-textarea { resize: vertical; min-height: 100px; }
 
 .unit-label {
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     color: var(--text-muted);
     white-space: nowrap;
 }
 
 .hint-text {
-    font-size: 0.72rem;
+    font-size: 0.78rem;
     color: var(--text-muted);
     display: none;
 }
@@ -418,7 +418,7 @@ body {
 
 .theme-btn {
     padding: 0.4rem 0.6rem;
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     border-radius: 8px;
     cursor: pointer;
     border: 1px solid var(--glass-border);
@@ -488,7 +488,10 @@ body {
 /* Device Grid */
 .device-list {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    /* グループの列の数は、機器カードが収まる幅で決める (1 列あたり 33rem 以上取れるときだけ 2 列以上にする)。
+       以前は画面幅 1200px を境に 2 列にしていたが、サイドバーの幅を引くと 1 列が狭くなり、
+       幅 1280px の画面では右の列のカードが切れていた。カードの最小の幅 (約 33rem) を変えたら、ここも合わせる */
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 33rem), 1fr));
     gap: 2rem;
     padding-bottom: 2rem;
     width: 100%;
@@ -571,7 +574,7 @@ body {
 .device-form-container { flex: 1; min-width: 300px; }
 .form-title { margin-bottom: 1.5rem; font-size: 1.2rem; font-weight: 700; }
 .vertical-form { display: flex; flex-direction: column; gap: 15px; }
-.label-hint { font-size: 0.75rem; color: var(--text-muted); font-weight: 400; }
+.label-hint { font-size: 0.8rem; color: var(--text-muted); font-weight: 400; }
 .upload-container { margin-top: 10px; padding: 10px; background: var(--sink-10); border-radius: 8px; display: flex; align-items: center; gap: 10px; }
 
 .snmpv3-container { display: flex; flex-direction: column; gap: 10px; background: var(--inset-bg); border: 1px solid var(--glass-border); border-radius: 10px; padding: 15px; margin-bottom: 1rem; }
@@ -655,7 +658,7 @@ body {
 .info-row .label { color: var(--text-muted); font-size: 0.8rem; min-width: 100px; flex-shrink: 0; }
 .info-row .value { font-size: 0.8rem; font-weight: 600; word-break: break-all; }
 .info-col { display: flex; flex-direction: column; gap: 4px; }
-.descr-box { font-size: 0.75rem; color: var(--text-muted); background: var(--inset-bg); padding: 8px; border-radius: 6px; max-height: 80px; overflow-y: auto; }
+.descr-box { font-size: 0.8rem; color: var(--text-muted); background: var(--inset-bg); padding: 8px; border-radius: 6px; max-height: 80px; overflow-y: auto; }
 .progress-list { display: flex; flex-direction: column; gap: 12px; }
 .progress-item { display: flex; flex-direction: column; gap: 4px; }
 .item-header { display: flex; justify-content: space-between; font-size: 0.8rem; }
@@ -669,7 +672,7 @@ body {
 .table-container, .table-card { padding: 1rem; }
 .table-scroll { max-height: 280px; overflow-y: auto; }
 .table-scroll-lg { max-height: 360px; overflow-y: auto; }
-.data-table, .data-table-sm { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+.data-table, .data-table-sm { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
 .data-table th, .data-table td, .data-table-sm th, .data-table-sm td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--glass-border); }
 .data-table th, .data-table-sm th { color: var(--text-muted); font-weight: 600; position: sticky; top: 0; background: var(--glass-bg); }
 .data-table tr:hover, .data-table-sm tr:hover { background: var(--lift-03); }
@@ -679,7 +682,7 @@ body {
 .mtr-container { padding: 1.25rem; }
 .mtr-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; }
 .mtr-loading { display: flex; align-items: center; gap: 10px; font-size: 0.85rem; color: var(--text-muted); margin-bottom: 10px; }
-.terminal-console { background: var(--console-bg); border-radius: 8px; padding: 12px; font-family: 'Courier New', monospace; font-size: 0.75rem; color: #4ade80; min-height: 100px; max-height: 320px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
+.terminal-console { background: var(--console-bg); border-radius: 8px; padding: 12px; font-family: 'Courier New', monospace; font-size: 0.8rem; color: #4ade80; min-height: 100px; max-height: 320px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
 
 /* History Charts */
 .history-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
@@ -701,7 +704,7 @@ body {
 .error-icon { font-size: 2.5rem; }
 .error-title { font-size: 1rem; font-weight: 700; color: var(--error); }
 .error-msg { font-size: 0.82rem; color: var(--text-muted); }
-.status-badge { font-size: 0.72rem; font-weight: 700; padding: 3px 10px; border-radius: 20px; background: rgba(16,185,129,0.2); color: var(--text-lime); }
+.status-badge { font-size: 0.78rem; font-weight: 700; padding: 3px 10px; border-radius: 20px; background: rgba(16,185,129,0.2); color: var(--text-lime); }
 
 /* =========================================================
    Network Offline Warning Banner
@@ -767,7 +770,7 @@ body {
     color: #ffffff;
     padding: 3px 12px;
     border-radius: 6px;
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     font-weight: 700;
     cursor: pointer;
     margin-left: 8px;
@@ -829,7 +832,7 @@ body.backend-offline .device-card {
 .toast-icon { font-size: 1.1rem; flex-shrink: 0; line-height: 1.4; }
 .toast-body { flex: 1; min-width: 0; }
 .toast-title { font-weight: 700; font-size: 0.85rem; color: #f1f5f9; }
-.toast-msg { font-size: 0.78rem; color: var(--text-slate); margin-top: 2px; word-break: break-word; }
+.toast-msg { font-size: 0.82rem; color: var(--text-slate); margin-top: 2px; word-break: break-word; }
 .toast-close { background: transparent; border: none; color: var(--text-slate-dim); cursor: pointer; font-size: 0.95rem; padding: 0; flex-shrink: 0; line-height: 1; }
 .toast-close:hover { color: #f1f5f9; }
 .toast-progress {
@@ -874,7 +877,7 @@ body.backend-offline .device-card {
     min-width: 400px;
 }
 .bulk-label { font-size: 0.85rem; font-weight: 700; color: var(--primary); white-space: nowrap; }
-.bulk-bar .btn.small { padding: 0.3rem 0.7rem; font-size: 0.78rem; border-radius: 8px; }
+.bulk-bar .btn.small { padding: 0.3rem 0.7rem; font-size: 0.82rem; border-radius: 8px; }
 .bulk-bar .divider { width: 1px; height: 24px; background: var(--line-10); }
 .danger-text { color: var(--text-red-strong) !important; }
 .bulk-popup { position: absolute; bottom: 60px; left: 50%; transform: translateX(-50%); background: var(--glass-bg); border: 1px solid var(--glass-border); border-radius: 10px; padding: 10px; display: flex; gap: 8px; backdrop-filter: blur(16px); }
@@ -884,7 +887,7 @@ body.backend-offline .device-card {
 .manage-list li { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--glass-border); margin-bottom: 6px; font-size: 0.85rem; }
 .manage-list li:hover { background: var(--lift-04); }
 .manage-list .item-actions { display: flex; gap: 6px; }
-.manage-list .btn.small { padding: 0.25rem 0.6rem; font-size: 0.75rem; border-radius: 6px; }
+.manage-list .btn.small { padding: 0.25rem 0.6rem; font-size: 0.8rem; border-radius: 6px; }
 .section-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; }
 .section-title { font-size: 1rem; font-weight: 700; margin: 0; }
 .scan-btn { padding: 0.4rem 0.9rem; font-size: 0.82rem; border-radius: 8px; }
@@ -893,7 +896,7 @@ body.backend-offline .device-card {
 .full-width { width: 100%; }
 .separator { color: var(--text-muted); font-size: 1rem; }
 .file-input { font-size: 0.8rem; color: var(--text-muted); }
-.text-link { background: transparent; border: none; color: var(--primary); font-size: 0.78rem; cursor: pointer; text-decoration: underline; padding: 0; }
+.text-link { background: transparent; border: none; color: var(--primary); font-size: 0.82rem; cursor: pointer; text-decoration: underline; padding: 0; }
 .form-input-sm, .form-select-sm { padding: 0.3rem 0.5rem; background: var(--input-bg); border: 1px solid var(--glass-border); border-radius: 6px; color: var(--text-main); font-size: 0.82rem; }
 .auto-width { width: auto; }
 .control-label { font-size: 0.8rem; color: var(--text-muted); font-weight: 600; white-space: nowrap; }
@@ -904,8 +907,8 @@ body.backend-offline .device-card {
 .loading-info { display: flex; align-items: center; gap: 10px; }
 .countdown { font-size: 0.85rem; color: var(--text-muted); }
 .warning-text { color: var(--text-amber-strong); font-weight: 700; }
-.executed-command { font-size: 0.75rem; font-family: monospace; color: var(--text-muted); background: var(--inset-bg); padding: 8px 12px; border-radius: 6px; margin-bottom: 8px; }
-.live-console { background: var(--console-bg); border-radius: 8px; padding: 10px; font-family: monospace; font-size: 0.72rem; color: #4ade80; max-height: 200px; overflow-y: auto; white-space: pre-wrap; margin-bottom: 8px; }
+.executed-command { font-size: 0.8rem; font-family: monospace; color: var(--text-muted); background: var(--inset-bg); padding: 8px 12px; border-radius: 6px; margin-bottom: 8px; }
+.live-console { background: var(--console-bg); border-radius: 8px; padding: 10px; font-family: monospace; font-size: 0.78rem; color: #4ade80; max-height: 200px; overflow-y: auto; white-space: pre-wrap; margin-bottom: 8px; }
 .result-summary { background: var(--inset-bg); padding: 1rem; border-radius: 10px; font-size: 0.85rem; }
 
 /* Iperf Real-time Speed Card */
@@ -983,16 +986,16 @@ body.backend-offline .device-card {
 :root[data-theme="day"] .section-subtitle.secondary { opacity: 1; }
 .guide-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .guide-grid-lg { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-.guide-list, .guide-list-sm { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 0.78rem; }
+.guide-list, .guide-list-sm { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; }
 .guide-list li, .guide-list-sm li { color: var(--text-muted); }
 .guide-group { display: flex; flex-direction: column; gap: 6px; }
-.group-label { font-size: 0.78rem; font-weight: 700; color: var(--text-main); }
+.group-label { font-size: 0.82rem; font-weight: 700; color: var(--text-main); }
 .iperf-footer { border-top: 1px solid var(--glass-border); padding-top: 1rem; margin-top: 1rem; display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
-.footer-notes { font-size: 0.75rem; color: var(--text-muted); line-height: 1.6; }
+.footer-notes { font-size: 0.8rem; color: var(--text-muted); line-height: 1.6; }
 .public-servers { text-align: right; }
 .servers-title { font-size: 0.8rem; font-weight: 700; margin-bottom: 6px; }
 .server-links { display: flex; flex-direction: column; gap: 4px; }
-.server-links a { font-size: 0.78rem; color: var(--primary); text-decoration: none; }
+.server-links a { font-size: 0.82rem; color: var(--primary); text-decoration: none; }
 .server-links a:hover { text-decoration: underline; }
 
 
@@ -1133,14 +1136,14 @@ body.backend-offline .device-card {
 }
 
 .topo-hint {
-    font-size: 0.75rem;
+    font-size: 0.8rem;
     color: var(--text-muted);
     margin-left: auto;
     white-space: nowrap;
 }
 
 .topo-mode-indicator {
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     color: var(--primary);
     font-weight: 600;
     padding: 4px 10px;
@@ -1337,7 +1340,7 @@ body.backend-offline .device-card {
     margin: 0;
 }
 .chart-unit {
-    font-size: 0.75rem;
+    font-size: 0.8rem;
     color: var(--text-muted);
 }
 .chart-wrapper {
@@ -1358,7 +1361,7 @@ body.backend-offline .device-card {
 }
 
 .summary-chip {
-    font-size: 0.72rem;
+    font-size: 0.78rem;
     font-weight: 600;
     padding: 3px 8px;
     border-radius: 20px;
@@ -1412,7 +1415,7 @@ body.backend-offline .device-card {
     display: flex;
     align-items: center;
     gap: 12px;
-    font-size: 0.72rem;
+    font-size: 0.78rem;
     color: var(--text-muted);
 }
 
@@ -1463,7 +1466,7 @@ body.backend-offline .device-card {
     border: 1px solid var(--glass-border);
     border-radius: 8px;
     gap: 8px;
-    font-size: 0.75rem;
+    font-size: 0.8rem;
 }
 
 .heatmap-device-name {
@@ -1565,7 +1568,7 @@ body.backend-offline .device-card {
 }
 
 .config-desc {
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     color: var(--text-muted);
     line-height: 1.4;
     margin-bottom: 8px;
@@ -1719,7 +1722,7 @@ body.backend-offline .device-card {
 
 .oss-file {
     font-family: 'Courier New', monospace;
-    font-size: 0.75rem;
+    font-size: 0.8rem;
     color: var(--text-muted);
     background: var(--lift-06);
     padding: 2px 7px;
@@ -1728,7 +1731,7 @@ body.backend-offline .device-card {
 }
 
 .oss-badge {
-    font-size: 0.7rem;
+    font-size: 0.78rem;
     font-weight: 700;
     padding: 3px 9px;
     border-radius: 20px;
@@ -1743,14 +1746,14 @@ body.backend-offline .device-card {
 .badge-zlib   { background: rgba(167,139,250,0.18); color: var(--text-violet); border: 1px solid rgba(167,139,250,0.35); }
 
 .oss-copyright {
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     color: var(--text-muted);
     margin: 0 0 6px;
     line-height: 1.5;
 }
 
 .oss-source-link {
-    font-size: 0.76rem;
+    font-size: 0.8rem;
     color: var(--primary);
     text-decoration: none;
     opacity: 0.85;
@@ -1811,7 +1814,7 @@ body.simple-mode .device-title-area .device-ip {
     background: var(--lift-05);
 }
 .syslog-tag {
-    font-size: 0.7rem;
+    font-size: 0.78rem;
     font-weight: 700;
     padding: 2px 6px;
     border-radius: 4px;
@@ -1847,7 +1850,7 @@ body.simple-mode .device-title-area .device-ip {
     grid-template-columns: 35px 1fr 1fr;
     gap: 8px;
     padding: 2px 4px;
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     border-bottom: 1px solid var(--line-05);
 }
 .diff-row.changed {
@@ -1885,7 +1888,7 @@ body.simple-mode .device-title-area .device-ip {
 .obr-history-chart { position: relative; height: 180px; margin-bottom: 12px; }
 
 .audit-action-tag {
-    font-size: 0.72rem;
+    font-size: 0.78rem;
     font-weight: 700;
     padding: 2px 8px;
     border-radius: 4px;
@@ -1934,7 +1937,7 @@ body.simple-mode .device-title-area .device-ip {
     text-align: left;
     padding: 8px 12px;
     border-radius: 8px;
-    font-size: 0.75rem;
+    font-size: 0.8rem;
     font-weight: 400;
     line-height: 1.45;
     box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.1);
@@ -2008,7 +2011,7 @@ body.simple-mode .device-title-area .device-ip {
     margin-bottom: 4px;
 }
 .guide-feature-box .feature-desc {
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     color: var(--text-muted);
     line-height: 1.5;
 }
@@ -2050,10 +2053,10 @@ body.simple-mode .device-title-area .device-ip {
     border-radius: 6px;
     background: rgba(59, 130, 246, 0.1);
     color: var(--text-blue);
-    font-size: 0.78rem;
+    font-size: 0.82rem;
 }
 .term-badge {
-    font-size: 0.7rem;
+    font-size: 0.78rem;
     font-weight: 700;
     padding: 2px 8px;
     border-radius: 6px;
@@ -2135,7 +2138,7 @@ body.simple-mode .device-title-area .device-ip {
     background: var(--lift-05);
     border: 1px solid var(--glass-border);
     color: var(--text-muted);
-    font-size: 0.75rem;
+    font-size: 0.8rem;
     font-weight: 600;
     padding: 3px 8px;
     border-radius: 6px;
@@ -2203,7 +2206,7 @@ body.simple-mode .device-title-area .device-ip {
 .remote-cmd-item code {
     color: var(--text-blue);
     font-family: 'Cascadia Code', Consolas, monospace;
-    font-size: 0.75rem;
+    font-size: 0.8rem;
 }
 .remote-summary-card {
     background: rgba(15, 23, 42, 0.6) !important;
@@ -2304,7 +2307,7 @@ mark.log-search-match {
     gap: 6px;
 }
 .device-log-history-sub {
-    font-size: 0.75rem;
+    font-size: 0.8rem;
     color: var(--text-muted);
 }
 .device-log-history-actions {
@@ -2315,3 +2318,32 @@ mark.log-search-match {
 
 
 
+
+/* =================================================================================
+   読みやすさの調整 (文字の大きさと余白)
+   ---------------------------------------------------------------------------------
+   【初心者向けの簡単な解説】
+   監視の画面は、少し離れた場所からも数字を読めることが大切です。以前は補足の数字
+   (送信・受信・ロス・最大/最小・瞬断) が 11px 前後で、詰まって読みにくかったので、ここで底上げします。
+   1. 基準の文字の大きさを 16px から 17px にします。この画面の文字と余白の多くは rem
+      (基準の文字の何倍か) で書いてあるので、全体が少しずつ大きくなり、つり合いは保たれます。
+   2. 機器カードは行の間と上下の余白を広げ、数字の行がくっつかないようにします。
+   3. 機器の詳細は画面の幅を広げ、タブを折り返して、右端のタブが隠れないようにします。
+   【変更するときの注意】
+   - 基準を大きくしすぎると、幅の狭い画面で機器カードの数字が折り返します。17px から上げるときは、
+     幅 1024px の画面で機器カードと機器の詳細を確かめてください。
+   - 個々の部品の極小の文字 (0.72rem 未満) は使わないでください。読めなくなります。
+   ================================================================================= */
+html { font-size: 106.25%; }
+
+.device-card { padding: 0.55rem 0.9rem; min-height: 3.6rem; }
+.device-card .header-latency { font-size: 1.25rem; }
+
+#snmp-details-modal .modal-content { max-width: 1120px; }
+.snmp-tab-bar { flex-wrap: wrap; row-gap: 2px; }
+.snmp-tab-btn { font-size: 0.88rem !important; }
+.info-list { gap: 0.6rem; }
+.info-row .label, .info-row .value, .item-header { font-size: 0.88rem; }
+.info-row .label { min-width: 110px; }
+.descr-box { font-size: 0.82rem; line-height: 1.55; max-height: 140px; }
+.data-table th, .data-table td, .data-table-sm th, .data-table-sm td { padding-top: 7px; padding-bottom: 7px; }

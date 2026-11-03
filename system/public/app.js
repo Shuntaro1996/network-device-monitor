@@ -92,7 +92,7 @@ document.addEventListener('DOMContentLoaded', () => {
                                 background: ${isAlreadyAdded ? 'var(--lift-05)' : 'rgba(59, 130, 246, 0.2)'};
                                 border: 1px solid ${isAlreadyAdded ? 'transparent' : 'rgba(59, 130, 246, 0.4)'};
                                 border-radius: 4px;
-                                font-size: 0.75rem;
+                                font-size: 0.8rem;
                                 display: flex;
                                 align-items: center;
                                 gap: 6px;
@@ -102,7 +102,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             div.innerHTML = `
                                 <input type="checkbox" value="${escapeHTML(ip)}" ${isAlreadyAdded ? 'disabled' : 'checked'}>
                                 <div style="min-width:0; overflow-wrap:anywhere;">
-                                    <div><strong>${escapeHTML(ip)}</strong>${isAlreadyAdded ? ' <span style="font-size:0.6rem;">(登録済み)</span>' : ''}</div>
+                                    <div><strong>${escapeHTML(ip)}</strong>${isAlreadyAdded ? ' <span style="font-size:0.72rem;">(登録済み)</span>' : ''}</div>
                                     ${details ? `<div>${escapeHTML(details)}</div>` : ''}
                                     <div style="color:var(--text-muted);">${escapeHTML(host.kind || '不明')}</div>
                                 </div>
@@ -410,7 +410,7 @@ return 'http://' + u;
         if (!devRemoteCommandsList) return;
         devRemoteCommandsList.innerHTML = '';
         if (!currentFormRemoteCommands || currentFormRemoteCommands.length === 0) {
-            devRemoteCommandsList.innerHTML = '<div style="color:var(--text-muted); font-size:0.75rem; padding:4px 0;">登録されたカスタムコマンドはありません。</div>';
+            devRemoteCommandsList.innerHTML = '<div style="color:var(--text-muted); font-size:0.8rem; padding:4px 0;">登録されたカスタムコマンドはありません。</div>';
             return;
         }
         currentFormRemoteCommands.forEach((cmd, idx) => {
@@ -418,10 +418,10 @@ return 'http://' + u;
             item.className = 'remote-cmd-item';
             item.innerHTML = `
                 <div style="overflow:hidden; flex:1;">
-                    <div><strong>${escapeHTML(cmd.name || 'コマンド')}</strong> ${cmd.description ? `<span style="color:var(--text-muted); font-size:0.72rem;">(${escapeHTML(cmd.description)})</span>` : ''}</div>
+                    <div><strong>${escapeHTML(cmd.name || 'コマンド')}</strong> ${cmd.description ? `<span style="color:var(--text-muted); font-size:0.78rem;">(${escapeHTML(cmd.description)})</span>` : ''}</div>
                     <code>${escapeHTML(cmd.command || '')}</code>
                 </div>
-                <button type="button" class="btn secondary-btn small danger-text" data-idx="${idx}" style="padding:2px 6px; font-size:0.75rem;" title="コマンドを削除">🗑</button>
+                <button type="button" class="btn secondary-btn small danger-text" data-idx="${idx}" style="padding:2px 6px; font-size:0.8rem;" title="コマンドを削除">🗑</button>
             `;
             // 登録コマンドを 1 件消して表示を作り直す。サーバーへ送るのは、機器を保存したとき
             item.querySelector('button').addEventListener('click', (e) => {
@@ -1295,32 +1295,32 @@ return 'http://' + u;
     async function loadSnapshotsList() {
         const listEl = document.getElementById('snapshot-history-list');
         if (!listEl) return;
-        listEl.innerHTML = '<div style="font-size:0.75rem; color:var(--text-muted); text-align:center; padding:10px;">スナップショットを読み込み中...</div>';
+        listEl.innerHTML = '<div style="font-size:0.8rem; color:var(--text-muted); text-align:center; padding:10px;">スナップショットを読み込み中...</div>';
         try {
             const res = await fetch('/api/snapshots/list');
             if (!res.ok) throw new Error('Failed to fetch snapshots');
             const data = await res.json();
             const snapshots = data.snapshots || [];
             if (snapshots.length === 0) {
-                listEl.innerHTML = '<div style="font-size:0.75rem; color:var(--text-muted); text-align:center; padding:10px;">自動保存されたスナップショットはまだありません。</div>';
+                listEl.innerHTML = '<div style="font-size:0.8rem; color:var(--text-muted); text-align:center; padding:10px;">自動保存されたスナップショットはまだありません。</div>';
                 return;
             }
 
             let html = '';
             snapshots.forEach(s => {
                 const typeBadge = s.type === 'devices' 
-                    ? '<span style="background:rgba(59,130,246,0.2); color:var(--text-blue); border:1px solid rgba(59,130,246,0.3); font-size:0.7rem; padding:1px 5px; border-radius:4px; font-weight:600;">機器構成</span>'
-                    : '<span style="background:rgba(168,85,247,0.2); color:var(--text-purple); border:1px solid rgba(168,85,247,0.3); font-size:0.7rem; padding:1px 5px; border-radius:4px; font-weight:600;">システム設定</span>';
+                    ? '<span style="background:rgba(59,130,246,0.2); color:var(--text-blue); border:1px solid rgba(59,130,246,0.3); font-size:0.78rem; padding:1px 5px; border-radius:4px; font-weight:600;">機器構成</span>'
+                    : '<span style="background:rgba(168,85,247,0.2); color:var(--text-purple); border:1px solid rgba(168,85,247,0.3); font-size:0.78rem; padding:1px 5px; border-radius:4px; font-weight:600;">システム設定</span>';
                 const sizeKb = (s.sizeBytes / 1024).toFixed(1);
                 
                 html += `
-                    <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 8px; border-bottom:1px solid var(--line-05); font-size:0.75rem;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 8px; border-bottom:1px solid var(--line-05); font-size:0.8rem;">
                         <div style="display:flex; align-items:center; gap:8px;">
                             ${typeBadge}
                             <span style="font-family:monospace; color:var(--text-light); font-weight:500;">${s.createdAt}</span>
-                            <span style="color:var(--text-muted); font-size:0.7rem;">(${sizeKb} KB)</span>
+                            <span style="color:var(--text-muted); font-size:0.78rem;">(${sizeKb} KB)</span>
                         </div>
-                        <button type="button" class="btn secondary-btn btn-rollback-snapshot" data-file="${s.fileName}" style="padding:2px 8px; font-size:0.7rem; color:var(--text-amber-strong); border-color:rgba(245,158,11,0.3);">
+                        <button type="button" class="btn secondary-btn btn-rollback-snapshot" data-file="${s.fileName}" style="padding:2px 8px; font-size:0.78rem; color:var(--text-amber-strong); border-color:rgba(245,158,11,0.3);">
                             ↺ この時点に戻す
                         </button>
                     </div>
@@ -1363,7 +1363,7 @@ return 'http://' + u;
                 });
             });
         } catch (err) {
-            listEl.innerHTML = `<div style="font-size:0.75rem; color:var(--text-red-strong); text-align:center; padding:10px;">スナップショット取得エラー: ${escapeHTML(err.message)}</div>`;
+            listEl.innerHTML = `<div style="font-size:0.8rem; color:var(--text-red-strong); text-align:center; padding:10px;">スナップショット取得エラー: ${escapeHTML(err.message)}</div>`;
         }
     }
 
@@ -2235,12 +2235,12 @@ return 'http://' + u;
             `;
 
             item.innerHTML = `
-                <div style="font-weight: 700; color: var(--text-muted); width: 14px; font-size: 0.75rem;">${index + 1}</div>
+                <div style="font-weight: 700; color: var(--text-muted); width: 14px; font-size: 0.8rem;">${index + 1}</div>
                 <div style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
                     <div style="font-weight: 600; color: var(--text-main); font-size: 0.8rem;">${safeName}</div>
-                    <div style="font-size: 0.65rem; color: var(--text-muted);">${isLocal ? 'Localhost' : safeIp}</div>
+                    <div style="font-size: 0.72rem; color: var(--text-muted);">${isLocal ? 'Localhost' : safeIp}</div>
                 </div>
-                ${safeLatency ? `<div style="font-size: 0.7rem; color: var(--primary); font-weight: 600;">${safeLatency}</div>` : ''}
+                ${safeLatency ? `<div style="font-size: 0.78rem; color: var(--primary); font-weight: 600;">${safeLatency}</div>` : ''}
             `;
             list.appendChild(item);
         });
@@ -3247,7 +3247,7 @@ return 'http://' + u;
                 li.innerHTML = `
                     <div style="overflow: hidden;">
                         <div style="font-weight: 600; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px;" title="${safeName}">${safeName}</div>
-                        <div style="font-size: 0.75rem; color: var(--text-muted);">${safeIp}${d.mac ? ` / MAC: ${escapeHTML(d.mac)}` : ''} ${!isEnabled ? '<span style="color:var(--text-amber-strong); margin-left:4px;">(一時停止中)</span>' : ''}</div>
+                        <div style="font-size: 0.8rem; color: var(--text-muted);">${safeIp}${d.mac ? ` / MAC: ${escapeHTML(d.mac)}` : ''} ${!isEnabled ? '<span style="color:var(--text-amber-strong); margin-left:4px;">(一時停止中)</span>' : ''}</div>
                     </div>
                     <div style="display: flex; gap: 8px; flex-shrink: 0;">
                         <button class="edit-dev-btn" data-ip="${safeIp}" style="background:transparent; border:none; color:var(--primary); cursor:pointer; font-size: 1rem;" title="機器を編集">✎</button>
@@ -3422,7 +3422,7 @@ return 'http://' + u;
             <div style="margin-top:2px;">
                 <strong>${escapeHTML(c.deviceName || c.ip)} (${escapeHTML(c.ip)})</strong>: 
                 <span style="color:var(--text-red-soft);">${escapeHTML(c.reason || '競合')}</span>
-                <span style="color:var(--text-muted); font-size:0.75rem; margin-left:6px;">[検知: ${escapeHTML(c.detectedAt || '')}]</span>
+                <span style="color:var(--text-muted); font-size:0.8rem; margin-left:6px;">[検知: ${escapeHTML(c.detectedAt || '')}]</span>
             </div>
         `).join('');
 
@@ -3645,9 +3645,9 @@ return 'http://' + u;
                 row.style.position = 'relative';
                 const color = !isPausedState ? chartColorOf(d) : 'transparent';
                 const displayName = escapeHTML(d.name || ip);
-                const rateBadge = ultraHighFreqActive ? (isUltraTarget ? '<span style="font-size:0.65rem; padding:1px 5px; border-radius:4px; background:rgba(251,191,36,0.2); color:var(--text-amber); font-weight:700; margin-left:4px;">0.1s</span>' : '<span style="font-size:0.65rem; padding:1px 5px; border-radius:4px; background:rgba(148,163,184,0.15); color:var(--text-slate); margin-left:4px;">5.0s</span>') : '';
-                const checkBadge = (d.checkType === 'tcp' && d.port > 0) ? `<span style="font-size:0.65rem; padding:1px 5px; border-radius:4px; background:rgba(99,102,241,0.2); color:var(--text-indigo); font-weight:700; margin-left:4px;" title="TCPポート ${d.port} 死活監視">TCP:${d.port}</span>` : '';
-                const conflictBadge = `<span id="conflict-badge-${safeIpId}" style="display:none; font-size:0.65rem; padding:1px 6px; border-radius:4px; background:rgba(239,68,68,0.25); color:var(--text-red); border:1px solid rgba(239,68,68,0.4); font-weight:700; margin-left:4px;" title="IPアドレス競合を検知中">🚨 IP競合</span>`;
+                const rateBadge = ultraHighFreqActive ? (isUltraTarget ? '<span style="font-size:0.72rem; padding:1px 5px; border-radius:4px; background:rgba(251,191,36,0.2); color:var(--text-amber); font-weight:700; margin-left:4px;">0.1s</span>' : '<span style="font-size:0.72rem; padding:1px 5px; border-radius:4px; background:rgba(148,163,184,0.15); color:var(--text-slate); margin-left:4px;">5.0s</span>') : '';
+                const checkBadge = (d.checkType === 'tcp' && d.port > 0) ? `<span style="font-size:0.72rem; padding:1px 5px; border-radius:4px; background:rgba(99,102,241,0.2); color:var(--text-indigo); font-weight:700; margin-left:4px;" title="TCPポート ${d.port} 死活監視">TCP:${d.port}</span>` : '';
+                const conflictBadge = `<span id="conflict-badge-${safeIpId}" style="display:none; font-size:0.72rem; padding:1px 6px; border-radius:4px; background:rgba(239,68,68,0.25); color:var(--text-red); border:1px solid rgba(239,68,68,0.4); font-weight:700; margin-left:4px;" title="IPアドレス競合を検知中">🚨 IP競合</span>`;
                 
                 row.innerHTML = `
                     ${!isPausedState ? `<div style="position:absolute;left:0;top:0;bottom:0;width:4px;background:${color};border-radius:8px 0 0 8px;"></div>` : ''}
@@ -3655,27 +3655,27 @@ return 'http://' + u;
                         <div class="status-dot" id="dot-${safeIpId}"></div>
                         <div style="display:flex;flex-direction:column;overflow:hidden;">
                             <div style="display:flex;align-items:center;">
-                                <span style="font-weight:600; font-size:0.88rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${displayName}">${displayName}</span>
+                                <span style="font-weight:600; font-size:0.98rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${displayName}">${displayName}</span>
                                 ${rateBadge}
                                 ${checkBadge}
                                 ${conflictBadge}
                             </div>
-                            <span style="font-size:0.72rem;color:var(--text-muted);">${escapeHTML(ip)}<span id="mac-${safeIpId}" style="font-family:monospace;">${d.mac ? ` / MAC: ${escapeHTML(d.mac)}` : ''}</span></span>
+                            <span style="font-size:0.78rem;color:var(--text-muted);">${escapeHTML(ip)}<span id="mac-${safeIpId}" style="font-family:monospace;">${d.mac ? ` / MAC: ${escapeHTML(d.mac)}` : ''}</span></span>
                         </div>
                     </div>
-                    <div style="flex:1.1; min-width:0; display:flex; flex-direction:column; gap:1px;">
-                        <span id="traffic-tx-${safeIpId}" style="font-size:0.71rem; color:var(--text-blue); white-space:nowrap;" title="SNMP 送信トラフィック速度 (Tx Mbps)">↑ TX: -</span>
-                        <span id="traffic-rx-${safeIpId}" style="font-size:0.71rem; color:var(--text-green); white-space:nowrap;" title="SNMP 受信トラフィック速度 (Rx Mbps)">↓ RX: -</span>
+                    <div style="flex:1.1; min-width:0; display:flex; flex-direction:column; gap:3px;">
+                        <span id="traffic-tx-${safeIpId}" style="font-size:0.78rem; color:var(--text-blue); white-space:nowrap;" title="SNMP 送信トラフィック速度 (Tx Mbps)">↑ TX: -</span>
+                        <span id="traffic-rx-${safeIpId}" style="font-size:0.78rem; color:var(--text-green); white-space:nowrap;" title="SNMP 受信トラフィック速度 (Rx Mbps)">↓ RX: -</span>
                     </div>
-                    <div style="flex:1.1; min-width:0; display:flex; flex-direction:column; gap:1px;">
-                        <span id="loss-${safeIpId}" style="font-size:0.71rem; color:var(--text-slate); white-space:nowrap;" title="パケット損失率: 直近30回のPing送信に対する失敗割合 (%)">ロス: 0.0%</span>
-                        <span id="jitter-${safeIpId}" style="font-size:0.71rem; color:var(--text-slate); white-space:nowrap;" title="ジッター (ms): 応答時間のブレ・揺らぎ (RFC 3550)。5ms未満が理想">揺らぎ: -</span>
-                        ${d.obrEnabled ? `<button type="button" id="obr-${safeIpId}" class="obr-history-btn" style="font-size:0.71rem; color:var(--text-slate);" title="押すと無線履歴を表示します">📶 無線: 確認中...</button>` : ''}
+                    <div style="flex:1.1; min-width:0; display:flex; flex-direction:column; gap:3px;">
+                        <span id="loss-${safeIpId}" style="font-size:0.78rem; color:var(--text-slate); white-space:nowrap;" title="パケット損失率: 直近30回のPing送信に対する失敗割合 (%)">ロス: 0.0%</span>
+                        <span id="jitter-${safeIpId}" style="font-size:0.78rem; color:var(--text-slate); white-space:nowrap;" title="ジッター (ms): 応答時間のブレ・揺らぎ (RFC 3550)。5ms未満が理想">揺らぎ: -</span>
+                        ${d.obrEnabled ? `<button type="button" id="obr-${safeIpId}" class="obr-history-btn" style="font-size:0.78rem; color:var(--text-slate);" title="押すと無線履歴を表示します">📶 無線: 確認中...</button>` : ''}
 </div>
-                    <div style="display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex-shrink:0;min-width:110px;">
+                    <div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex-shrink:0;min-width:120px;">
                         <span class="header-latency" id="latency-${safeIpId}" style="min-width:50px;text-align:right;font-weight:700;" title="現在のPing応答遅延時間 (ms)">-</span>
-                        <span id="minmax-${safeIpId}" style="font-size:0.7rem;white-space:nowrap;" title="セッション中の最大応答遅延 / 最小応答遅延 (ms)"><span style="color:var(--text-orange);">最大-</span> / <span style="color:var(--text-cyan);">最小-</span></span>
-                        <span id="outage-${safeIpId}" style="font-size:0.68rem;white-space:nowrap;color:var(--text-slate);" title="最大瞬断時間: 連続してPingが途絶えた最長ミリ秒数 (ms)">瞬断最大: -</span>
+                        <span id="minmax-${safeIpId}" style="font-size:0.78rem;white-space:nowrap;" title="セッション中の最大応答遅延 / 最小応答遅延 (ms)"><span style="color:var(--text-orange);">最大-</span> / <span style="color:var(--text-cyan);">最小-</span></span>
+                        <span id="outage-${safeIpId}" style="font-size:0.78rem;white-space:nowrap;color:var(--text-slate);" title="最大瞬断時間: 連続してPingが途絶えた最長ミリ秒数 (ms)">瞬断最大: -</span>
                     </div>
                     <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
                         <button class="device-detail-btn" data-ip="${ip}" title="ポート通信量・MTR経路・24h履歴の詳細診断を開きます">🔍 詳細</button>
@@ -3745,7 +3745,7 @@ return 'http://' + u;
                 const chartTitle = (activeTab === 'all') ? '全デバイス の遅延推移 (ms)' : `グループ [${activeTab}] の遅延推移 (ms)`;
                 const unifiedChartDiv = document.createElement('div');
                 unifiedChartDiv.className = 'dashboard-unified-chart';
-                unifiedChartDiv.innerHTML = `<div style="font-size:0.75rem;color:var(--text-muted);font-weight:600;margin-bottom:10px;">${escapeHTML(chartTitle)}</div><div style="flex:1;position:relative;width:100%;height:calc(100% - 25px);"><canvas id="dashboard-unified-canvas"></canvas></div>`;
+                unifiedChartDiv.innerHTML = `<div style="font-size:0.8rem;color:var(--text-muted);font-weight:600;margin-bottom:10px;">${escapeHTML(chartTitle)}</div><div style="flex:1;position:relative;width:100%;height:calc(100% - 25px);"><canvas id="dashboard-unified-canvas"></canvas></div>`;
                 unifiedChartContainer.appendChild(unifiedChartDiv);
                 // 超高頻度モードで5.0s間隔の機器は、点線と「(5.0s)」の表記で0.1s対象と見分けられるようにする
                 const isSlowRate = (d) => ultraHighFreqActive && ultraHighFreqTargetSet.size > 0 && !ultraHighFreqTargetSet.has(d.ip);
@@ -3775,13 +3775,13 @@ return 'http://' + u;
                     options: { responsive: true, maintainAspectRatio: false, animation: { duration: 0 },
                         scales: {
                             x: {
-                                ticks: { maxTicksLimit: 10, font: { size: 10 }, color: uTick },
+                                ticks: { maxTicksLimit: 10, font: { size: 12 }, color: uTick },
                                 grid: { color: uGrid, lineWidth: 1 },
                                 border: { color: uBorder, width: 1 }
                             },
                             y: {
                                 min: 0, grace: '15%',
-                                ticks: { font: { size: 10 }, color: uTick },
+                                ticks: { font: { size: 12 }, color: uTick },
                                 grid: { color: uGrid, lineWidth: 1 },
                                 border: { color: uBorder, width: 1 }
                             }
@@ -3790,7 +3790,7 @@ return 'http://' + u;
                             legend: { 
                                 display: true, 
                                 position: 'bottom', 
-                                labels: { font: { size: 9 }, color: uLegend, usePointStyle: true, boxWidth: 15 },
+                                labels: { font: { size: 11 }, color: uLegend, usePointStyle: true, boxWidth: 15 },
                                 onClick: (e, legendItem, legend) => {
                                     const index = legendItem.datasetIndex;
                                     const ci = legend.chart;
@@ -3884,7 +3884,7 @@ return 'http://' + u;
 
         const monitoredDevices = devices.filter(d => d.enabled !== false);
         if (monitoredDevices.length === 0) {
-            container.innerHTML = '<div style="font-size:0.75rem; color:var(--text-muted); padding:4px;">監視中の機器はありません。</div>';
+            container.innerHTML = '<div style="font-size:0.8rem; color:var(--text-muted); padding:4px;">監視中の機器はありません。</div>';
             return;
         }
 
@@ -4595,13 +4595,13 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                         scales: {
                             x: {
                                 grid: { color: isDayMode ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.05)' },
-                                ticks: { color: isDayMode ? '#4b5563' : 'rgba(200, 210, 230, 0.8)', font: { size: 10 } }
+                                ticks: { color: isDayMode ? '#4b5563' : 'rgba(200, 210, 230, 0.8)', font: { size: 12 } }
                             },
                             y: {
                                 beginAtZero: true,
                                 grid: { color: isDayMode ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.05)' },
-                                ticks: { color: isDayMode ? '#4b5563' : 'rgba(200, 210, 230, 0.8)', font: { size: 10 } },
-                                title: { display: true, text: 'Mbps', color: isDayMode ? '#0f172a' : 'rgba(200, 210, 230, 0.8)', font: { size: 11, weight: 'bold' } }
+                                ticks: { color: isDayMode ? '#4b5563' : 'rgba(200, 210, 230, 0.8)', font: { size: 12 } },
+                                title: { display: true, text: 'Mbps', color: isDayMode ? '#0f172a' : 'rgba(200, 210, 230, 0.8)', font: { size: 12, weight: 'bold' } }
                             }
                         },
                         plugins: {
@@ -6249,7 +6249,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                 scales: {
                     x: { 
                         display: true,
-                        ticks: { color: initialTickColor, maxTicksLimit: 6, font: { size: 10 } },
+                        ticks: { color: initialTickColor, maxTicksLimit: 6, font: { size: 12 } },
                         grid: { color: initialGridColor, lineWidth: 1 },
                         border: { color: initialBorderColor, width: 1 }
                     },
@@ -6257,7 +6257,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                         display: true, 
                         min: 0, 
                         grace: '15%',
-                        ticks: { color: initialTickColor, font: { size: 10 } },
+                        ticks: { color: initialTickColor, font: { size: 12 } },
                         grid: { color: initialGridColor, lineWidth: 1 },
                         border: { color: initialBorderColor, width: 1 }
                     }
@@ -6268,7 +6268,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                         position: 'bottom',
                         labels: {
                             color: initialLegendColor,
-                            font: { size: 9, family: 'Inter, sans-serif' },
+                            font: { size: 11, family: 'Inter, sans-serif' },
                             usePointStyle: true,
                             pointStyle: 'line',
                             boxWidth: 15,
@@ -6433,7 +6433,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
                 if (modeText) {
                     modeText.classList.remove('hidden');
                     modeText.style.display = 'inline';
-                    modeText.innerHTML = '接続作成モード: ON <span style="font-size:0.75rem;">⚡ 送信元から送信先へドラッグしてください</span>';
+                    modeText.innerHTML = '接続作成モード: ON <span style="font-size:0.8rem;">⚡ 送信元から送信先へドラッグしてください</span>';
                     modeText.style.color = 'var(--warning)';
                 }
             }
@@ -6457,7 +6457,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
                 if (modeText) {
                     modeText.classList.remove('hidden');
                     modeText.style.display = 'inline';
-                    modeText.innerHTML = '接続解除モード: ON <span style="font-size:0.75rem;">❌ 解除したい機器または接続線をクリックしてください</span>';
+                    modeText.innerHTML = '接続解除モード: ON <span style="font-size:0.8rem;">❌ 解除したい機器または接続線をクリックしてください</span>';
                     modeText.style.color = 'var(--error)';
                 }
                 
@@ -7194,7 +7194,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
                         }
                     }
                     
-                    const statusBadge = `<span style="display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:12px; font-size:0.75rem; font-weight:600; background:${badgeBg}; color:${badgeColor}; border:1px solid ${badgeBorder};"><span style="width:6px; height:6px; border-radius:50%; background:${dotBg};"></span>${operStr} / ${adminStr}</span>`;
+                    const statusBadge = `<span style="display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:12px; font-size:0.8rem; font-weight:600; background:${badgeBg}; color:${badgeColor}; border:1px solid ${badgeBorder};"><span style="width:6px; height:6px; border-radius:50%; background:${dotBg};"></span>${operStr} / ${adminStr}</span>`;
                     
                     // Errors and Discards (サーバーが data.interfaces の各要素に付与済み)
                     // ※ 以前ここで未定義の statusData を参照しており、インターフェースが1つでもあると
@@ -7210,10 +7210,10 @@ const activeDevices = devices.filter(d => d.enabled !== false);
 
                     const hasRecentErrors = Number(dInErr) > 0 || Number(dOutErr) > 0 || Number(dInDisc) > 0 || Number(dOutDisc) > 0;
                     const errorText = `
-                        <div style="font-size:0.75rem; line-height:1.2;">
+                        <div style="font-size:0.8rem; line-height:1.2;">
                             <div title="合計エラー数 (受信/送信)">Err: <span style="color:${(Number(inErr)+Number(outErr)>0)?'var(--text-red)':'inherit'}">${inErr} / ${outErr}</span></div>
                             <div title="合計破棄パケット数 (受信/送信)">Disc: <span style="color:${(Number(inDisc)+Number(outDisc)>0)?'var(--text-amber)':'inherit'}">${inDisc} / ${outDisc}</span></div>
-                            ${hasRecentErrors ? `<div style="margin-top:2px; color:var(--text-red); font-weight:bold; font-size:0.7rem;">⚠️ +${Number(dInErr)+Number(dOutErr)+Number(dInDisc)+Number(dOutDisc)} (1秒間)</div>` : ''}
+                            ${hasRecentErrors ? `<div style="margin-top:2px; color:var(--text-red); font-weight:bold; font-size:0.78rem;">⚠️ +${Number(dInErr)+Number(dOutErr)+Number(dInDisc)+Number(dOutDisc)} (1秒間)</div>` : ''}
                         </div>
                     `;
                     
@@ -7277,7 +7277,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
                         <td style="padding: 8px 12px; font-weight:600; color:var(--text-main);">${escapeHTML(getSnmpValue(entry.destination, 'N/A'))}</td>
                         <td style="padding: 8px 12px; color:var(--success);">${escapeHTML(nextHopJP)}</td>
                         <td style="padding: 8px 12px; color:var(--text-muted);">${escapeHTML(getSnmpValue(entry.mask, 'N/A'))}</td>
-                        <td style="padding: 8px 12px; font-size:0.75rem;"><span style="color:var(--primary);">${escapeHTML(protoJP)}</span> <span style="color:var(--text-muted);">(${escapeHTML(typeJP)})</span></td>
+                        <td style="padding: 8px 12px; font-size:0.8rem;"><span style="color:var(--primary);">${escapeHTML(protoJP)}</span> <span style="color:var(--text-muted);">(${escapeHTML(typeJP)})</span></td>
                     `;
                     routeBody.appendChild(tr);
                 });
@@ -7309,7 +7309,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
                         'UNKNOWN': '不明'
                     };
                     const stateJP = stateMap[conn.state] || getSnmpValue(conn.state, '不明');
-                    const stateBadge = `<span style="padding:2px 6px; border-radius:6px; font-size:0.7rem; font-weight:600; background:${isEst ? 'rgba(16,185,129,0.1)' : 'rgba(100,116,139,0.1)'}; color:${isEst ? 'var(--success)' : 'var(--text-muted)'}; border:1px solid ${isEst ? 'rgba(16,185,129,0.2)' : 'var(--glass-border)'};">${escapeHTML(stateJP)}</span>`;
+                    const stateBadge = `<span style="padding:2px 6px; border-radius:6px; font-size:0.78rem; font-weight:600; background:${isEst ? 'rgba(16,185,129,0.1)' : 'rgba(100,116,139,0.1)'}; color:${isEst ? 'var(--success)' : 'var(--text-muted)'}; border:1px solid ${isEst ? 'rgba(16,185,129,0.2)' : 'var(--glass-border)'};">${escapeHTML(stateJP)}</span>`;
                     
                     tr.innerHTML = `
                         <td style="padding: 8px 15px; font-family:monospace; color:var(--text-main);">${escapeHTML(getSnmpValue(conn.localAddress, 'N/A'))}</td>
@@ -8269,8 +8269,8 @@ return toCsvCell(d[c.key]);
                             position: 'right',
                             beginAtZero: true,
                             grid: { drawOnChartArea: false },
-                            ticks: { font: { size: 10 } },
-                            title: { display: true, text: 'ジッター (ms)', font: { size: 10, weight: 'bold' } }
+                            ticks: { font: { size: 12 } },
+                            title: { display: true, text: 'ジッター (ms)', font: { size: 12, weight: 'bold' } }
                         };
                     }
                 }
@@ -8399,7 +8399,7 @@ return toCsvCell(d[c.key]);
                                 const [_, ts, ip, action, target, details] = match;
                                 return `
                                     <div class="audit-entry">
-                                        <span style="color:var(--text-muted); font-size:0.75rem; white-space:nowrap;">${escapeHTML(ts)}</span>
+                                        <span style="color:var(--text-muted); font-size:0.8rem; white-space:nowrap;">${escapeHTML(ts)}</span>
                                         <span class="audit-action-tag">${escapeHTML(action)}</span>
                                         <span style="font-weight:600; color:var(--primary); font-size:0.8rem; min-width:90px;">${escapeHTML(target)}</span>
                                         <span style="color:var(--text-main); font-size:0.8rem; flex:1;">${escapeHTML(details)}</span>
@@ -8514,7 +8514,7 @@ return toCsvCell(d[c.key]);
                 const a = d.a || {};
                 const b = d.b || {};
                 return `<tr style="border-top:1px solid var(--glass-border);">
-                    <td style="padding:6px 8px;"><strong>${escapeHTML(d.name)}</strong><br><span style="font-size:0.75rem; color:var(--text-muted);">${escapeHTML(d.ip)}</span></td>
+                    <td style="padding:6px 8px;"><strong>${escapeHTML(d.name)}</strong><br><span style="font-size:0.8rem; color:var(--text-muted);">${escapeHTML(d.ip)}</span></td>
                     ${compareCell(a.reachRate, b.reachRate, ' %', true)}
                     ${compareCell(a.avgLat, b.avgLat, ' ms', false)}
                     ${compareCell(a.avgJitter, b.avgJitter, ' ms', false)}
@@ -8710,12 +8710,12 @@ return toCsvCell(d[c.key]);
                 const info = describeObrEvent(ev);
                 return `
                     <div class="audit-entry">
-                        <span style="color:var(--text-muted); font-size:0.75rem; white-space:nowrap;">${escapeHTML(ev.time)}</span>
+                        <span style="color:var(--text-muted); font-size:0.8rem; white-space:nowrap;">${escapeHTML(ev.time)}</span>
                         <span style="font-weight:700; color:${themeTextColor(info.color)}; font-size:0.8rem; white-space:nowrap;">${escapeHTML(info.label)}</span>
                         <span style="color:var(--text-main); font-size:0.8rem; flex:1; min-width:0; overflow-wrap:anywhere;">${escapeHTML(info.detail)}</span>
                     </div>
                 `;
-            }).join('') + (omitted > 0 ? `<div style="color:var(--text-muted); text-align:center; padding:8px; font-size:0.75rem;">古い出来事 ${omitted.toLocaleString()} 件は省略しています</div>` : '');
+            }).join('') + (omitted > 0 ? `<div style="color:var(--text-muted); text-align:center; padding:8px; font-size:0.8rem;">古い出来事 ${omitted.toLocaleString()} 件は省略しています</div>` : '');
         }
     }
 
@@ -8811,7 +8811,7 @@ return toCsvCell(d[c.key]);
             const sevClass = (log.Severity || 'info').toLowerCase();
             return `
                 <div class="syslog-line">
-                    <span style="color:var(--text-muted); font-size:0.75rem; white-space:nowrap;">${escapeHTML(log.Timestamp)}</span>
+                    <span style="color:var(--text-muted); font-size:0.8rem; white-space:nowrap;">${escapeHTML(log.Timestamp)}</span>
                     <span class="syslog-tag ${sevClass}">${escapeHTML(log.Severity || 'INFO')}</span>
                     ${log.Kind === 'Trap' ? '<span class="syslog-tag" style="background:rgba(139,92,246,0.2); color:var(--text-violet);">Trap</span>' : ''}
                     <span style="color:var(--primary); font-weight:600; font-size:0.8rem; min-width:95px;">${escapeHTML(log.SourceIP)}</span>
@@ -8897,7 +8897,7 @@ return toCsvCell(d[c.key]);
                             <input type="checkbox" class="backup-checkbox" value="${escapeHTML(b.filename)}">
                             <div style="flex:1; overflow:hidden;" class="backup-item-click" data-file="${escapeHTML(b.filename)}">
                                 <div style="font-weight:600; font-size:0.8rem; text-overflow:ellipsis; overflow:hidden; white-space:nowrap;">${escapeHTML(b.filename)}</div>
-                                <div style="font-size:0.7rem; color:var(--text-muted);">${escapeHTML(b.timestamp)} (${escapeHTML(b.size)})</div>
+                                <div style="font-size:0.78rem; color:var(--text-muted);">${escapeHTML(b.timestamp)} (${escapeHTML(b.size)})</div>
                             </div>
                         </label>
                     `).join('');
@@ -8974,7 +8974,7 @@ return toCsvCell(d[c.key]);
                         const data = await res.json();
                         if (data.diff) {
                             configPreviewBox.innerHTML = `
-                                <div style="display:grid; grid-template-columns:35px 1fr 1fr; gap:8px; font-weight:700; border-bottom:2px solid var(--glass-border); padding-bottom:4px; margin-bottom:4px; font-size:0.78rem;">
+                                <div style="display:grid; grid-template-columns:35px 1fr 1fr; gap:8px; font-weight:700; border-bottom:2px solid var(--glass-border); padding-bottom:4px; margin-bottom:4px; font-size:0.82rem;">
                                     <span>行</span>
                                     <span>${escapeHTML(checked[0])}</span>
                                     <span>${escapeHTML(checked[1])}</span>
