@@ -17,8 +17,8 @@
 # - テストは tests/AlertManager.Tests.ps1 です。送信内容を変えたら確認してください。
 # ==============================================================================
 
-# Common モジュールの Unprotect-SecretString を利用可能にする
-Import-Module (Join-Path $PSScriptRoot "Common.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+# メールのパスワードの復号 (Unprotect-SecretString) に使う。必要な Secrets.psm1 だけを読み込む
+Import-Module (Join-Path $PSScriptRoot "Secrets.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
 
 function Send-WebhookNotification {
     <#

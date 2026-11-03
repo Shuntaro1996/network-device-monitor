@@ -15,8 +15,9 @@
 # - Trap のテストは tests/Monitor.Tests.ps1 の 8b です。問い合わせは実機がないと確かめられません。
 # ==============================================================================
 
-# Common モジュール（秘密情報復号など）をインポート
-Import-Module (Join-Path $PSScriptRoot "Common.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+# SNMPv3 のパスワードの復号 (Secrets.psm1) と、警告の記録 (AppLog.psm1) に使う。必要なものだけを読み込む
+Import-Module (Join-Path $PSScriptRoot "Secrets.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+Import-Module (Join-Path $PSScriptRoot "AppLog.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
 
 # ── 1. SharpSnmpLib の初期化 ────────────────────────────────────────────────
 

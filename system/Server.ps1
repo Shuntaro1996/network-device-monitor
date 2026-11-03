@@ -400,7 +400,8 @@ foreach ($envKey in @("NETWORK_MONITOR_AUTOSHUTDOWN", "AUTOSHUTDOWN_ON_DISCONNEC
 # (以前はここに古い同名の関数があり、そちらが優先されていた。メールのテスト送信は必ず失敗し、
 #  Webhook のテスト送信は失敗しても「送信しました」と表示されていた)
 
-# Helper: Log Audit record (Delegates to Common.psm1's mutex-locked Log-Audit)
+# Helper: Log Audit record (Delegates to AppLog.psm1's mutex-locked Log-Audit)
+# 同じ名前の関数を呼ぶので、モジュール名を付けて AppLog.psm1 のほうを呼ぶ (付けないと自分自身を呼び続ける)
 function Log-Audit {
     param(
         [string]$action,
@@ -412,7 +413,7 @@ function Log-Audit {
     if (-not $reportsDirectory) {
         $reportsDirectory = if ($ReportsDir) { $ReportsDir } else { Join-Path (Split-Path -Parent $PSScriptRoot) "Reports" }
     }
-    Common\Log-Audit -action $action -target $target -details $details -clientIp $clientIp -reportsDirectory $reportsDirectory
+    AppLog\Log-Audit -action $action -target $target -details $details -clientIp $clientIp -reportsDirectory $reportsDirectory
 }
 
 # Helper: Auto-purge old Reports/ directories exceeding retention days
@@ -765,7 +766,7 @@ elseif (Test-Path $devicesFileTxt) {
 }
 $syncHash.Devices = $cleanLines.ToArray()
 
-# 機器一覧の保存の入口。保存の処理そのものは Common.psm1 の Save-DevicesJson の 1 か所にまとめている
+# 機器一覧の保存の入口。保存の処理そのものは ConfigStore.psm1 の Save-DevicesJson の 1 か所にまとめている
 # (以前は同じ処理が 2 か所にあり、テストしていたのは監視中に使わないほうだった)
 # 目的: 呼ぶ側が $syncHash を渡さなくても書けるようにする。入力は -Routine (頻繁な保存) だけ。
 # 別スレッド (MAC 取得、SNMP 詳細) でも使うので、スクリプトとして持ち、各スレッドの先頭に連結している。
@@ -775,10 +776,11 @@ $syncHash.Devices = $cleanLines.ToArray()
 # - 画面の操作の保存に失敗したときは例外にして、API の共通の catch からエラーを画面へ返す
 #   (保存できていないのに「成功」と表示しないため)。頻繁な保存は、次の機会に保存し直すので止めない。
 $saveDevicesJsonScript = {
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\Common.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    # 保存に必要な ConfigStore.psm1 だけを読み込む (パスワードの暗号化に使う Secrets.psm1 は ConfigStore.psm1 が読み込む)
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\ConfigStore.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
     function Save-DevicesJson {
         param([switch]$Routine)
-        $saved = Common\Save-DevicesJson -syncHash $syncHash -Routine:$Routine
+        $saved = ConfigStore\Save-DevicesJson -syncHash $syncHash -Routine:$Routine
         # 起動時に読めなかったときは、機器を守るために保存しない決まりなので、エラーにはしない
         if (-not $saved -and -not $Routine -and -not $syncHash.DevicesLoadFailed) {
             throw "機器一覧を保存できませんでした。詳しくは system\debug.log を確認してください。"
@@ -3241,7 +3243,7 @@ $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStat
 $iss.ImportPSModule(@((Join-Path $PSScriptRoot "modules\AlertManager.psm1")))
 $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry("Log-Audit", ${function:Log-Audit}.ToString())))
 $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry("Check-WebAndSslEndpoint", ${function:Check-WebAndSslEndpoint}.ToString())))
-# Log-Audit は内部で Common\Log-Audit を呼ぶため、別スレッド側にも Common.psm1 を読み込む
+# Log-Audit は内部で AppLog\Log-Audit を呼ぶため、別スレッド側にも Common.psm1 (AppLog.psm1 などをまとめて読み込む入口) を読み込む
 # (読み込まないと「モジュール 'Common' を読み込めません」で失敗し、リモート操作などで操作履歴が残らず、
 #  エラー処理でも同じ失敗が起きて画面へ結果が返らずタイムアウトしていた)
 $iss.ImportPSModule(@((Join-Path $PSScriptRoot "modules\Common.psm1")))
@@ -3408,7 +3410,7 @@ try {
         try {
             $clientAllowed = Test-ClientAddressAllowed -Address $request.RemoteEndPoint.Address
         } catch {
-            # Common.psm1 が読み込めないときも、このPCからの接続だけは受け付ける (Watchdog の確認を止めないため)
+            # AccessGuard.psm1 が読み込めないときも、このPCからの接続だけは受け付ける (Watchdog の確認を止めないため)
             Write-Host "Client address check unavailable: $($_.Exception.Message)" -ForegroundColor Red
             try { $clientAllowed = [System.Net.IPAddress]::IsLoopback($request.RemoteEndPoint.Address) } catch {}
         }
@@ -3426,7 +3428,7 @@ try {
             try {
                 $apiAllowed = Test-ApiRequestAllowed -Origin $reqOrigin -SecFetchSite $reqFetchSite -Port $port
             } catch {
-                # Common.psm1 failed to load: fail closed for browser requests, keep header-less clients (Watchdog) working
+                # AccessGuard.psm1 failed to load: fail closed for browser requests, keep header-less clients (Watchdog) working
                 Write-Host "CSRF check unavailable: $($_.Exception.Message)" -ForegroundColor Red
                 $apiAllowed = [string]::IsNullOrEmpty($reqOrigin) -and [string]::IsNullOrEmpty($reqFetchSite)
             }

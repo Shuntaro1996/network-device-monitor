@@ -2,7 +2,7 @@
 # DeviceSave.Tests.ps1 - 機器一覧の保存とパスワードの暗号化のテスト
 # ==============================================================================
 # 【初心者向けの簡単な解説】
-# 機器一覧を保存する処理は Common.psm1 の Save-DevicesJson の 1 か所にまとまっています。
+# 機器一覧を保存する処理は ConfigStore.psm1 の Save-DevicesJson の 1 か所にまとまっています。
 # ここでは次のことを確かめます。
 #   - 監視中に使う項目 (OBR の設定など) がすべて保存されること
 #   - パスワードを暗号化できないときは、平文で保存せず、元のファイルも変えないこと
@@ -88,7 +88,7 @@ Describe "1. 監視中に使う項目の保存" {
 
 Describe "2. パスワードを暗号化できないとき" {
     # 暗号化の失敗は普通には起こせないので、DPAPI を呼ぶ部分だけを「必ず失敗する」ものに差し替える
-    Mock -ModuleName Common Invoke-DpapiProtect { throw "DPAPI is unavailable" }
+    Mock -ModuleName Secrets Invoke-DpapiProtect { throw "DPAPI is unavailable" }
 
     It "Protect-SecretString は平文を返さず、例外にすること" {
         { Protect-SecretString -plainText "PlainSecret" } | Should Throw
@@ -130,7 +130,7 @@ Describe "3. Server.ps1 の保存の入口" {
     $scriptBody = $scriptText.Substring(1, $scriptText.Length - 2)
 
     function Invoke-SaveInNewRunspace([object]$sync, [string]$call) {
-        # 新しい Runspace には Common.psm1 が読み込まれていない (実際の MAC 取得スレッドと同じ状態)
+        # 新しい Runspace にはモジュールが読み込まれていない (実際の MAC 取得スレッドと同じ状態)
         $runspace = [runspacefactory]::CreateRunspace()
         $runspace.Open()
         $runspace.SessionStateProxy.SetVariable("syncHash", $sync)
@@ -147,11 +147,14 @@ Describe "3. Server.ps1 の保存の入口" {
         $dir = New-SaveTestFolder
         $modules = Join-Path $dir "modules"
         New-Item -ItemType Directory -Path $modules -Force | Out-Null
-        Copy-Item -LiteralPath (Join-Path $systemDir "modules\Common.psm1") -Destination $modules
+        # 保存に使う ConfigStore.psm1 と、それが読み込む Secrets.psm1 だけを置く (別スレッドが余計なモジュールに頼っていないことも確かめる)
+        foreach ($moduleFile in @("ConfigStore.psm1", "Secrets.psm1")) {
+            Copy-Item -LiteralPath (Join-Path $systemDir "modules\$moduleFile") -Destination $modules
+        }
         return $dir
     }
 
-    It "Common.psm1 が読み込まれていない別スレッドからでも、Save-DevicesJson -Routine で保存できること" {
+    It "モジュールが読み込まれていない別スレッドからでも、Save-DevicesJson -Routine で保存できること" {
         $dir = New-RunspaceSaveFolder
         try {
             $path = Join-Path $dir "devices.json"

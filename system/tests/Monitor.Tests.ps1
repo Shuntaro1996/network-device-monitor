@@ -121,7 +121,7 @@ Describe "4. Iperf エラーログ除外 (ReportGenerator.psm1 / Clean-IperfLogL
         $server = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\Server.ps1"), [System.Text.Encoding]::UTF8)
         $html = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\public\index.html"), [System.Text.Encoding]::UTF8)
         $app = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\public\app.js"), [System.Text.Encoding]::UTF8)
-        $common = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\modules\Common.psm1"), [System.Text.Encoding]::UTF8)
+        $common = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\modules\ConfigStore.psm1"), [System.Text.Encoding]::UTF8)
         $report = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\modules\ReportGenerator.psm1"), [System.Text.Encoding]::UTF8)
         $server | Should Not Match 'syncHash\.(Location|TroubleMemo)'
         $common | Should Not Match 'syncHash\.(Location|TroubleMemo)'
