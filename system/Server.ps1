@@ -72,6 +72,69 @@ if (Test-Path $modulesDir) {
     Import-Module (Join-Path $modulesDir "ObrStatus.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
 }
 
+# ─────────────────────────────────────────
+# API の処理の登録 (system\api\*.ps1)
+# ─────────────────────────────────────────
+# 【初心者向けの簡単な解説】
+# 以前は 56 個の API の処理が、下の受付のループの中に if / elseif で 4,000 行ほど並んでいました。
+# 今は機能ごとのファイル (機器・リモート操作・設定・iperf3・履歴 など) に分け、起動時にここで読み込みます。
+# 各ファイルは Register-ApiRoute で「HTTP の種類と URL」と処理を結び付け、受付のループは Find-ApiRoute で処理を探します。
+#
+# 【なぜ関数ではなくスクリプトブロック ({ ... }) で登録するのか】
+# 処理を受付のループと同じ場所 (スコープ) で動かすためです。こうすると、元のループの中にあったときと同じように
+# $request や $syncHash などを使え、continue で次の要求へ進めます。関数にすると、変数の見え方と continue の
+# 動きが変わり、4,000 行の処理を 1 つずつ書き換えて確かめ直す必要が出ます。
+#
+# 【変更するときの注意】
+# - API を追加するときは、合う機能のファイルに Register-ApiRoute を追加してください。新しいファイルを作っても読み込まれます。
+# - api のファイルの中では $PSScriptRoot が system\api になるので、system フォルダは $ServerRoot を使ってください。
+# - 読み込みに失敗したら、API が欠けたまま動かないよう、起動を止めます。
+#   監視のスレッドや待ち受けを始める前のここで読み込むので、失敗しても後片付けが要らず、記録も壊れません
+#   (以前は受付のループの直前で読み込んでいて、失敗するとスレッドが動いたまま終了処理を通らずに止まっていた)。
+
+# system フォルダ。api のファイルの中で使う ($PSScriptRoot はファイルごとに変わるため)
+$ServerRoot = $PSScriptRoot
+
+# 「HTTP の種類 URL」(例: "GET /api/devices") をキーにした、API の処理の一覧
+$script:ApiRoutes = @{}
+
+# API の処理を 1 つ登録する
+# 入力: Method (GET / POST。どちらでもよいときは *)、Path (/api/ から始まる URL)、Handler (処理)
+# 同じものを 2 回登録したときは例外にする (後から登録したほうで、先の処理が黙って消えるのを防ぐため)
+function Register-ApiRoute {
+    param(
+        [Parameter(Mandatory = $true, Position = 0)][string]$Method,
+        [Parameter(Mandatory = $true, Position = 1)][string]$Path,
+        [Parameter(Mandatory = $true, Position = 2)][scriptblock]$Handler
+    )
+    $routeKey = "$($Method.ToUpperInvariant()) $Path"
+    if ($script:ApiRoutes.ContainsKey($routeKey)) { throw "API '$routeKey' is registered twice." }
+    $script:ApiRoutes[$routeKey] = $Handler
+}
+
+# 要求に合う API の処理を返す。見つからなければ $null (呼び出し側で 404 を返す)
+# HTTP の種類が一致するものを先に探し、なければ種類を問わないもの (*) を探す
+function Find-ApiRoute {
+    param([string]$Method, [string]$Path)
+    $exactKey = "$($Method.ToUpperInvariant()) $Path"
+    if ($script:ApiRoutes.ContainsKey($exactKey)) { return $script:ApiRoutes[$exactKey] }
+    $anyKey = "* $Path"
+    if ($script:ApiRoutes.ContainsKey($anyKey)) { return $script:ApiRoutes[$anyKey] }
+    return $null
+}
+
+$apiDir = Join-Path $PSScriptRoot "api"
+foreach ($apiFile in @(Get-ChildItem -LiteralPath $apiDir -Filter "*.ps1" -File -ErrorAction Stop | Sort-Object Name)) {
+    try {
+        . $apiFile.FullName
+    }
+    catch {
+        Write-Host "Failed to load API file $($apiFile.Name): $($_.Exception.Message)" -ForegroundColor Red
+        throw
+    }
+}
+Write-Host "Loaded $($script:ApiRoutes.Count) API routes from $apiDir" -ForegroundColor Gray
+
 # TCPポート監視用: 接続が終わった瞬間の所要時間を測る小さな補助クラス (メモリ内でコンパイルし、exe は作らない)
 # (以前は全機器の確認が終わるまで待ってから時間を読んでいたため、応答しない機器が1台あるだけで
 #  TCP 監視の機器の遅延が実際の 1ms ではなく 500ms 以上と表示され、「高遅延」と誤判定されていた)
@@ -557,7 +620,7 @@ function Clean-IperfLogLines([string[]]$lines) {
 # 変更するときの注意: 報告書に新しい値が必要になったら、ReportGenerator.psm1 の引数と、ここの両方に追加する
 # History は記録の書き出しで中身を空にするので、写しではなく $syncHash の表そのものを渡している
 function Get-SessionReportArguments {
-    return @{
+    $reportArguments = @{
         SessionDir        = $syncHash.SessionDir
         Devices           = $syncHash.Devices
         HistoryByIp       = $syncHash.History
@@ -567,9 +630,12 @@ function Get-SessionReportArguments {
         GroupByIp         = $syncHash.Group
         PollInterval      = [int]$syncHash.PollInterval
         HighFreqTargetIps = [string]$syncHash.HighFreqTargetIps
-        OutageThresh1Ms   = [int]$syncHash.OutageThresh1Ms
         BaseDir           = $PSScriptRoot
     }
+    # 瞬断の長さは、設定にあるときだけ渡す。ないときに [int] で 0 にして渡すと、報告書の標準値 (600ms) が使われず
+    # 「0ms 以上」と表示されてしまうため
+    if ($null -ne $syncHash.OutageThresh1Ms) { $reportArguments.OutageThresh1Ms = [int]$syncHash.OutageThresh1Ms }
+    return $reportArguments
 }
 
 # Helper: Check HTTP/HTTPS response & SSL Certificate Expiry
@@ -1197,7 +1263,6 @@ $runspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 $pingScript = {
     # 依存モジュールの明示的インポート（独立 Runspace スコープ保護）
     Import-Module (Join-Path $syncHash.PSScriptRoot "modules\PingEngine.psm1") -DisableNameChecking -Force -ErrorAction SilentlyContinue
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\Common.psm1") -DisableNameChecking -Force -ErrorAction SilentlyContinue
     Import-Module (Join-Path $syncHash.PSScriptRoot "modules\AlertManager.psm1") -DisableNameChecking -Force -ErrorAction SilentlyContinue
     $alertModPath = Join-Path $syncHash.PSScriptRoot "modules\AlertManager.psm1"
 
@@ -2803,7 +2868,8 @@ $syslogRunspace.Open()
 $syslogRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 
 $syslogScriptBlock = {
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\Common.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    # 送信元の確認 (Test-LogSourceAllowed) にだけ使うので、AccessGuard.psm1 だけを読み込む
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\AccessGuard.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
     # 受信ポートを開く。指定ポートが他のソフトに使われていれば 1514 で代わりに受信する
     # 実際に受信しているポートと失敗理由は画面に表示する (以前は 1514 に切り替わっても画面からは分からず、
     #  機器が 514 番へ送っても届かない原因がつかめなかった)
@@ -2931,7 +2997,8 @@ $trapRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 
 $trapScriptBlock = {
     Import-Module (Join-Path $syncHash.PSScriptRoot "modules\SnmpService.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\Common.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    # 送信元の確認 (Test-LogSourceAllowed) にだけ使うので、AccessGuard.psm1 だけを読み込む
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\AccessGuard.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
 
     $openTrapPort = {
         param($wantPort)
@@ -3054,7 +3121,8 @@ $obrRunspace.Open()
 $obrRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 
 $obrScriptBlock = {
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\Common.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    # パスワードの復号 (Unprotect-SecretString) にだけ使うので、Secrets.psm1 だけを読み込む
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\Secrets.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
     Import-Module (Join-Path $syncHash.PSScriptRoot "modules\ObrStatus.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
 
     $nextCheck = @{}      # 機器ごとの次の確認時刻
@@ -3409,66 +3477,6 @@ $keyScript = {
 # 定期メンテナンスの前回実行時刻 (起動時に同じ処理を済ませているので、次回は6時間後)
 $script:LastMaintenanceUtc = [DateTime]::UtcNow
 
-# ─────────────────────────────────────────
-# API の処理の登録 (system\api\*.ps1)
-# ─────────────────────────────────────────
-# 【初心者向けの簡単な解説】
-# 以前は 56 個の API の処理が、下の受付のループの中に if / elseif で 4,000 行ほど並んでいました。
-# 今は機能ごとのファイル (機器・リモート操作・設定・iperf3・履歴 など) に分け、起動時にここで読み込みます。
-# 各ファイルは Register-ApiRoute で「HTTP の種類と URL」と処理を結び付け、受付のループは Find-ApiRoute で処理を探します。
-#
-# 【なぜ関数ではなくスクリプトブロック ({ ... }) で登録するのか】
-# 処理を受付のループと同じ場所 (スコープ) で動かすためです。こうすると、元のループの中にあったときと同じように
-# $request や $syncHash などを使え、continue で次の要求へ進めます。関数にすると、変数の見え方と continue の
-# 動きが変わり、4,000 行の処理を 1 つずつ書き換えて確かめ直す必要が出ます。
-#
-# 【変更するときの注意】
-# - API を追加するときは、合う機能のファイルに Register-ApiRoute を追加してください。新しいファイルを作っても読み込まれます。
-# - api のファイルの中では $PSScriptRoot が system\api になるので、system フォルダは $ServerRoot を使ってください。
-# - 読み込みに失敗したら、API が欠けたまま動かないよう、起動を止めます。
-
-# system フォルダ。api のファイルの中で使う ($PSScriptRoot はファイルごとに変わるため)
-$ServerRoot = $PSScriptRoot
-
-# 「HTTP の種類 URL」(例: "GET /api/devices") をキーにした、API の処理の一覧
-$script:ApiRoutes = @{}
-
-# API の処理を 1 つ登録する
-# 入力: Method (GET / POST。どちらでもよいときは *)、Path (/api/ から始まる URL)、Handler (処理)
-# 同じものを 2 回登録したときは例外にする (後から登録したほうで、先の処理が黙って消えるのを防ぐため)
-function Register-ApiRoute {
-    param(
-        [Parameter(Mandatory = $true, Position = 0)][string]$Method,
-        [Parameter(Mandatory = $true, Position = 1)][string]$Path,
-        [Parameter(Mandatory = $true, Position = 2)][scriptblock]$Handler
-    )
-    $routeKey = "$($Method.ToUpperInvariant()) $Path"
-    if ($script:ApiRoutes.ContainsKey($routeKey)) { throw "API '$routeKey' is registered twice." }
-    $script:ApiRoutes[$routeKey] = $Handler
-}
-
-# 要求に合う API の処理を返す。見つからなければ $null (呼び出し側で 404 を返す)
-# HTTP の種類が一致するものを先に探し、なければ種類を問わないもの (*) を探す
-function Find-ApiRoute {
-    param([string]$Method, [string]$Path)
-    $exactKey = "$($Method.ToUpperInvariant()) $Path"
-    if ($script:ApiRoutes.ContainsKey($exactKey)) { return $script:ApiRoutes[$exactKey] }
-    $anyKey = "* $Path"
-    if ($script:ApiRoutes.ContainsKey($anyKey)) { return $script:ApiRoutes[$anyKey] }
-    return $null
-}
-
-$apiDir = Join-Path $PSScriptRoot "api"
-foreach ($apiFile in @(Get-ChildItem -LiteralPath $apiDir -Filter "*.ps1" -File -ErrorAction Stop | Sort-Object Name)) {
-    try {
-        . $apiFile.FullName
-    }
-    catch {
-        Write-Host "Failed to load API file $($apiFile.Name): $($_.Exception.Message)" -ForegroundColor Red
-        throw
-    }
-}
-Write-Host "Loaded $($script:ApiRoutes.Count) API routes from $apiDir" -ForegroundColor Gray
 
 $keyPipeline = $keyRunspace.CreatePipeline()
 $null = $keyPipeline.Commands.AddScript($keyScript)

@@ -278,18 +278,17 @@ function Generate-SessionReportHtml {
         以前は監視の共有データ ($syncHash) を丸ごと受け取り、中の項目を直接読んでいました。それだと、どの項目に
         頼っているかが外から分からず、Server.ps1 側で項目の名前や形を変えると報告書だけが黙って壊れます。
         必要な値だけを引数にして、頼っているものをここに書き出しています。
-        引数の別名 (Alias) は $syncHash の項目名と同じなので、Server.ps1 は項目を選んでそのまま渡せます。
         【変更するときの注意】新しい値が必要になったら、$syncHash を渡すのではなく引数を追加してください。
         Server.ps1 の Get-SessionReportArguments にも追加が必要です。
     #>
     param(
         [string]$SessionDir,
         [object[]]$Devices,
-        [Alias("History")][hashtable]$HistoryByIp,
-        [Alias("Status")][hashtable]$StatusByIp,
-        [Alias("Stats")][hashtable]$StatsByIp,
-        [Alias("DeviceName")][hashtable]$NameByIp,
-        [Alias("Group")][hashtable]$GroupByIp,
+        [hashtable]$HistoryByIp,
+        [hashtable]$StatusByIp,
+        [hashtable]$StatsByIp,
+        [hashtable]$NameByIp,
+        [hashtable]$GroupByIp,
         [int]$PollInterval = 0,
         [string]$HighFreqTargetIps = "",
         [int]$OutageThresh1Ms = 600,
@@ -304,7 +303,6 @@ function Generate-SessionReportHtml {
     if ($null -eq $StatsByIp) { $StatsByIp = @{} }
     if ($null -eq $NameByIp) { $NameByIp = @{} }
     if ($null -eq $GroupByIp) { $GroupByIp = @{} }
-    $devices = $Devices
 
     # メモリ内キューのディスクフラッシュ
     if ($HistoryByIp) {

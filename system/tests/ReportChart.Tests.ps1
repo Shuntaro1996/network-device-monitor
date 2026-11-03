@@ -73,10 +73,10 @@ Describe "Generate-SessionReportHtml (報告書に渡すグラフのデータ)" 
                 SessionDir = $tempDir
                 BaseDir = $systemDir
                 Devices = @("127.0.0.2")
-                Status = @{ "127.0.0.2" = @{ status = "Success" } }
-                Stats = @{ "127.0.0.2" = @{ Total = 3; Success = 3; Failed = 0; MinLat = 7; MaxLat = 11; SumLat = 27; LatCount = 3; MaxOutageSec = 0; Outage600msCount = 0; Outage5sCount = 0; JitterSum = 4; JitterCount = 1 } }
-                DeviceName = @{ "127.0.0.2" = "Sample" }
-                Group = @{ "127.0.0.2" = "T" }
+                StatusByIp = @{ "127.0.0.2" = @{ status = "Success" } }
+                StatsByIp = @{ "127.0.0.2" = @{ Total = 3; Success = 3; Failed = 0; MinLat = 7; MaxLat = 11; SumLat = 27; LatCount = 3; MaxOutageSec = 0; Outage600msCount = 0; Outage5sCount = 0; JitterSum = 4; JitterCount = 1 } }
+                NameByIp = @{ "127.0.0.2" = "Sample" }
+                GroupByIp = @{ "127.0.0.2" = "T" }
                 PollInterval = 100
                 HighFreqTargetIps = "127.0.0.2"
             }

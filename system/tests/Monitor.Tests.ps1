@@ -712,10 +712,10 @@ Describe "12. 長時間・高頻度稼働時のログ記録・ローテーショ
                 SessionDir = $tempDir
                 BaseDir = (Join-Path $projectRoot "system")
                 Devices = @("192.168.1.10")
-                Status = @{ "192.168.1.10" = @{ status = "Success" } }
-                Stats = @{ "192.168.1.10" = @{ Total = 72000; Success = 72000; Failed = 0; MinLat = 3; MaxLat = 9; SumLat = 360000; LatCount = 72000; MaxOutageSec = 0; Outage600msCount = 0; Outage5sCount = 0; JitterSum = 57600; JitterCount = 72000 } }
-                DeviceName = @{ "192.168.1.10" = "CoreRouter" }
-                Group = @{ "192.168.1.10" = "Core" }
+                StatusByIp = @{ "192.168.1.10" = @{ status = "Success" } }
+                StatsByIp = @{ "192.168.1.10" = @{ Total = 72000; Success = 72000; Failed = 0; MinLat = 3; MaxLat = 9; SumLat = 360000; LatCount = 72000; MaxOutageSec = 0; Outage600msCount = 0; Outage5sCount = 0; JitterSum = 57600; JitterCount = 72000 } }
+                NameByIp = @{ "192.168.1.10" = "CoreRouter" }
+                GroupByIp = @{ "192.168.1.10" = "Core" }
                 PollInterval = 100
                 HighFreqTargetIps = "192.168.1.10"
             }
@@ -747,10 +747,10 @@ Describe "12. 長時間・高頻度稼働時のログ記録・ローテーショ
                 SessionDir = $tempDir
                 BaseDir = (Join-Path $projectRoot "system")
                 Devices = @("192.168.1.50")
-                Status = @{ "192.168.1.50" = @{ status = "Success" } }
-                Stats = @{ "192.168.1.50" = @{ Total = 3; Success = 3; Failed = 0; MinLat = 2; MaxLat = 6; SumLat = 12; LatCount = 3; MaxOutageSec = 0; Outage600msCount = 0; Outage5sCount = 0; JitterSum = 1.2; JitterCount = 3 } }
-                DeviceName = @{ "192.168.1.50" = "Switch50" }
-                Group = @{ "192.168.1.50" = "Floor" }
+                StatusByIp = @{ "192.168.1.50" = @{ status = "Success" } }
+                StatsByIp = @{ "192.168.1.50" = @{ Total = 3; Success = 3; Failed = 0; MinLat = 2; MaxLat = 6; SumLat = 12; LatCount = 3; MaxOutageSec = 0; Outage600msCount = 0; Outage5sCount = 0; JitterSum = 1.2; JitterCount = 3 } }
+                NameByIp = @{ "192.168.1.50" = "Switch50" }
+                GroupByIp = @{ "192.168.1.50" = "Floor" }
                 PollInterval = 100
                 HighFreqTargetIps = "192.168.1.50"
             }
@@ -774,11 +774,11 @@ Describe "12. 長時間・高頻度稼働時のログ記録・ローテーショ
                 SessionDir = $tempDir
                 BaseDir = (Join-Path $projectRoot "system")
                 Devices = @($badIp)
-                Status = @{ $badIp = @{ status = "Success" } }
-                Stats = @{ $badIp = @{ Total = 1; Success = 1; Failed = 0; MinLat = 1; MaxLat = 1; SumLat = 1; LatCount = 1; MaxOutageSec = 0; Outage600msCount = 0; Outage5sCount = 0; JitterSum = 0; JitterCount = 1
+                StatusByIp = @{ $badIp = @{ status = "Success" } }
+                StatsByIp = @{ $badIp = @{ Total = 1; Success = 1; Failed = 0; MinLat = 1; MaxLat = 1; SumLat = 1; LatCount = 1; MaxOutageSec = 0; Outage600msCount = 0; Outage5sCount = 0; JitterSum = 0; JitterCount = 1
                         OutageEvents = @(@{ StartTime = "2026-10-27 10:00:00"; EndTime = "2026-10-27 10:00:01"; DurationMs = 1000; Category = "A" }) } }
-                DeviceName = @{ $badIp = "D" }
-                Group = @{ $badIp = "G" }
+                NameByIp = @{ $badIp = "D" }
+                GroupByIp = @{ $badIp = "G" }
                 PollInterval = 1000
                 HighFreqTargetIps = ""
             }

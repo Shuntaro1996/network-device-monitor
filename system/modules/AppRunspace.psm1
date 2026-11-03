@@ -63,7 +63,8 @@ function New-AppRunspace {
         }
     } else {
         if (Test-Path $modulesDir) {
-            Get-ChildItem -Path $modulesDir -Filter "*.psm1" -ErrorAction SilentlyContinue | ForEach-Object {
+            # Common.psm1 は他のモジュールを読み直すだけの入口なので除く (含めると全部を 2 回読み込むことになる)
+            Get-ChildItem -Path $modulesDir -Filter "*.psm1" -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "Common.psm1" } | ForEach-Object {
                 $iss.ImportPSModule($_.FullName)
             }
         }
