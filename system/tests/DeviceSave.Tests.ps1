@@ -56,6 +56,27 @@ Describe "1. 監視中に使う項目の保存" {
         finally { Remove-SaveTestFolder $dir }
     }
 
+    It "手動で選んだ親のポート (uplinkPort) が保存され、未設定の機器は空で保存されること" {
+        $dir = New-SaveTestFolder
+        try {
+            $sync = @{
+                PSScriptRoot = $dir
+                BackupDir    = (Join-Path $dir "backups")
+                Devices      = @("192.0.2.1", "192.0.2.2")
+                ConnectedTo  = @{ "192.0.2.1" = "192.0.2.254"; "192.0.2.2" = "192.0.2.254" }
+                UplinkPort   = @{ "192.0.2.1" = "10003" }
+            }
+            $path = Join-Path $dir "devices.json"
+            Save-DevicesJson $sync $path | Should Be $true
+
+            # PS 5.1 の ConvertFrom-Json は配列を 1 つの塊で返すので、ForEach-Object で 1 台ずつに分けてから探す
+            $saved = @([System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json | ForEach-Object { $_ })
+            ($saved | Where-Object { $_.ip -eq "192.0.2.1" }).uplinkPort | Should Be "10003"
+            ($saved | Where-Object { $_.ip -eq "192.0.2.2" }).uplinkPort | Should Be ""
+        }
+        finally { Remove-SaveTestFolder $dir }
+    }
+
     It "-Routine の保存は、スナップショットを 1 分に 1 回に間引くこと" {
         $dir = New-SaveTestFolder
         try {

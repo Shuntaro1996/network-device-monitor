@@ -672,4 +672,195 @@ function Get-SnmpTrapDisplay {
     return @{ Severity = $info.Severity; Message = $message }
 }
 
-Export-ModuleMember -Function Initialize-SnmpLibrary, New-SnmpV3PrivacyProvider, Check-WebAndSslEndpoint, Invoke-SnmpGetUnified, Invoke-SnmpWalkUnified, Get-SnmpSystemInfoBulk, ConvertFrom-SnmpTrapPacket, Get-SnmpTrapDisplay
+# ── 構成図の線の通信量 (親の機器のポートごとの値) ─────────────────────────────
+# 【初心者向けの簡単な解説】
+# 構成図の線 (子の機器 → 親の機器) の真ん中には通信量を出しています。
+# 親の機器 (スイッチなど) が SNMP に対応していれば、「子がつながっているポート」の値がいちばん正確です。
+# 機器全体の値は全ポートの合計なので、線 1 本の量にはなりません。
+# ここには、そのための計算の部品を置いています。SNMP の問い合わせはせず、受け取った値だけで計算するので、実機なしでテストできます。
+#   - Get-PortRateMap   : カウンタ値から、ポートごとと機器全体の通信量 (Mbps) を計算する
+#   - ConvertTo-MacKey  : MAC アドレスの書き方 (区切り・大文字小文字) をそろえる
+#   - Get-FdbPortMap    : 親の機器の MAC アドレス表から「この MAC はどのポートの先にいるか」の表を作る
+#   - Get-UplinkTraffic : 子の機器 1 台について、線に出す「親のポートの値」を決める
+# テストは tests/Monitor.Tests.ps1 の「構成図の線の通信量」です。
+
+function Get-PortRateMap {
+    <#
+    .SYNOPSIS
+        前回と今回のポートごとのカウンタ値から、ポートごとと機器全体の通信量 (Mbps) を計算します。
+    .PARAMETER CurIn
+        今回の受信カウンタ。ポート番号 (ifIndex の文字列) → 受信したバイト数の累計。CurOut は送信。
+    .PARAMETER PrevIn
+        前回の受信カウンタ。PrevIn か PrevOut が $null なら初回なので、計算できず $null を返します。
+    .PARAMETER Seconds
+        前回から今回までの秒数。0 以下のときも $null を返します。
+    .OUTPUTS
+        @{ tx = 機器全体の送信 Mbps; rx = 受信 Mbps; ports = @{ "ifIndex" = @{ tx; rx } } }
+        ports には、前回と今回の両方で送信・受信の値があるポートだけが入ります。
+    .NOTES
+        なぜポートごとに差を取るのか: 合計してから差を取ると、1 ポートのカウンタが一周・リセットしただけで、
+        機器全体の値が負の値や数百 Gbps に狂うためです。機器全体の値は、ポートごとの差を足して作ります。
+        カウンタは 32bit (ifInOctets / ifOutOctets) なので、一周したときは 2^32 を足します。
+        それでも負や 2^32 を超えるときは、機器の再起動などでカウンタが 0 に戻ったとみなし、0 として扱います。
+        変更時の注意: 64bit のカウンタ (ifHCInOctets) に変えるときは、一周の値 ($wrap) も変えてください。
+    #>
+    param([hashtable]$CurIn, [hashtable]$CurOut, [hashtable]$PrevIn, [hashtable]$PrevOut, [double]$Seconds)
+    if ($Seconds -le 0 -or $null -eq $PrevIn -or $null -eq $PrevOut -or $null -eq $CurIn -or $null -eq $CurOut) { return $null }
+
+    $wrap = 4294967296.0
+    # 1 ポート分の「今回 - 前回」。前回の値がないポート (途中で増えたポートなど) は $null を返し、計算に入れない
+    $deltaOf = {
+        param($cur, $prev, $key)
+        if (-not $prev.ContainsKey($key)) { return $null }
+        $d = [double]$cur[$key] - [double]$prev[$key]
+        if ($d -lt 0) { $d += $wrap }
+        if ($d -lt 0 -or $d -gt $wrap) { $d = 0 }
+        return $d
+    }
+    $toMbps = { param($bytes) [math]::Round(($bytes * 8) / $Seconds / 1000000, 2) }
+
+    $dIn = @{}; $sumIn = 0.0
+    foreach ($k in $CurIn.Keys) {
+        $d = & $deltaOf $CurIn $PrevIn $k
+        if ($null -ne $d) { $dIn[[string]$k] = $d; $sumIn += $d }
+    }
+    $dOut = @{}; $sumOut = 0.0
+    foreach ($k in $CurOut.Keys) {
+        $d = & $deltaOf $CurOut $PrevOut $k
+        if ($null -ne $d) { $dOut[[string]$k] = $d; $sumOut += $d }
+    }
+
+    # 「受信 (In)」は機器がそのポートで受け取った量、「送信 (Out)」はそのポートから出した量
+    $ports = @{}
+    foreach ($k in $dIn.Keys) {
+        if ($dOut.ContainsKey($k)) { $ports[$k] = @{ tx = (& $toMbps $dOut[$k]); rx = (& $toMbps $dIn[$k]) } }
+    }
+    return @{ tx = (& $toMbps $sumOut); rx = (& $toMbps $sumIn); ports = $ports }
+}
+
+function ConvertTo-MacKey {
+    <#
+    .SYNOPSIS
+        MAC アドレスを「AA:BB:CC:DD:EE:FF」(大文字・コロン区切り) の形にそろえます。
+    .OUTPUTS
+        そろえた文字列。MAC アドレスとして読めない値 ("-" や空など) は空文字を返します。
+    .NOTES
+        機器や Windows の ARP 表によって「aa-bb-cc-dd-ee-ff」「AABBCCDDEEFF」「Hex-STRING: AA BB ...」と
+        書き方が違うため、比べる前に必ずこの形にそろえます。
+    #>
+    param([string]$Mac)
+    if ([string]::IsNullOrWhiteSpace($Mac)) { return '' }
+    $hex = ($Mac -replace '^\s*Hex-STRING:\s*', '') -replace '[\s:\-\.]', ''
+    if ($hex -notmatch '^[0-9A-Fa-f]{12}$') { return '' }
+    return (($hex.ToUpper() -split '(?<=\G.{2})(?=.)') -join ':')
+}
+
+function Get-FdbPortMap {
+    <#
+    .SYNOPSIS
+        親の機器 (スイッチなど) の MAC アドレス表から、「MAC アドレス → その MAC がいるポートの番号 (ifIndex)」の表を作ります。
+    .PARAMETER FdbPortRows
+        MAC アドレス表のポートの列を Walk した結果 (OID と Data の配列)。次のどちらの形でも読めます。
+          dot1dTpFdbPort  1.3.6.1.2.1.17.4.3.1.2.<MAC の 6 つの数字>             値 = ブリッジのポート番号
+          dot1qTpFdbPort  1.3.6.1.2.1.17.7.1.2.2.1.2.<VLAN 番号>.<MAC の 6 つの数字>  値 = ブリッジのポート番号
+        どちらも OID の末尾 6 つの数字が MAC アドレス (10 進数) なので、末尾だけを読みます。
+    .PARAMETER BasePortRows
+        dot1dBasePortIfIndex (1.3.6.1.2.1.17.1.4.1.2.<ブリッジのポート番号>、値 = ifIndex) を Walk した結果。
+    .OUTPUTS
+        @{ "AA:BB:CC:DD:EE:FF" = "ifIndex" }
+    .NOTES
+        MAC アドレス表のポート番号は「ブリッジのポート番号」で、通信量の表の番号 (ifIndex) とは別の番号です。
+        そのため BasePortRows で ifIndex に読み替えます。読み替え表が 1 件も取れない機器に限り、
+        2 つの番号が同じとみなします (小型のスイッチの多くは同じ番号を使うため)。
+        読み替え表があるのに載っていないポートは、間違ったポートを出さないよう使いません。
+        ポート番号 0 は「機器自身」などポートが決まらない行なので使いません。
+        同じ MAC が複数の VLAN で別のポートに見えたときは、最初に見つかったポートを使います。
+    #>
+    param($FdbPortRows, $BasePortRows)
+    $bridgeToIf = @{}
+    foreach ($r in @($BasePortRows)) {
+        if ($null -eq $r) { continue }
+        $bridgePort = ([string]$r.OID) -replace '^.*\.', ''
+        $ifIndex = ([string]$r.Data).Trim()
+        if ($ifIndex -match '^\d+$' -and $ifIndex -ne '0') { $bridgeToIf[$bridgePort] = $ifIndex }
+    }
+
+    $map = @{}
+    foreach ($r in @($FdbPortRows)) {
+        if ($null -eq $r) { continue }
+        $parts = @(([string]$r.OID).Trim('.') -split '\.')
+        if ($parts.Count -lt 6) { continue }
+        $hex = ''
+        $ok = $true
+        foreach ($o in $parts[($parts.Count - 6)..($parts.Count - 1)]) {
+            $n = 0
+            if (-not [int]::TryParse($o, [ref]$n) -or $n -lt 0 -or $n -gt 255) { $ok = $false; break }
+            $hex += $n.ToString('X2')
+        }
+        if (-not $ok) { continue }
+
+        $bridgePort = ([string]$r.Data).Trim()
+        if ($bridgePort -notmatch '^\d+$' -or $bridgePort -eq '0') { continue }
+        $ifIndex = if ($bridgeToIf.ContainsKey($bridgePort)) { $bridgeToIf[$bridgePort] } elseif ($bridgeToIf.Count -eq 0) { $bridgePort } else { $null }
+        if (-not $ifIndex) { continue }
+
+        $mac = ConvertTo-MacKey $hex
+        if ($mac -and -not $map.ContainsKey($mac)) { $map[$mac] = $ifIndex }
+    }
+    return $map
+}
+
+function Get-UplinkTraffic {
+    <#
+    .SYNOPSIS
+        子の機器 1 台について、構成図の線に出す「親の機器のポートの通信量」を決めます。
+    .PARAMETER ConnectedTo
+        子の機器の接続先 (親の IP。カンマ区切りで 2 台まで)。最初の親だけを対象にします。
+    .PARAMETER ManualPort
+        画面で手動で選んだ親のポート (ifIndex)。空なら自動で見つけたポートを使います。
+    .PARAMETER AutoPort
+        親の MAC アドレス表から自動で見つけたポート (ifIndex)。
+    .PARAMETER ParentPorts
+        親の機器のポートごとの通信量 (Get-PortRateMap の ports)。
+    .PARAMETER ParentPortNames
+        親の機器のポート名の表 (ifIndex → "GigabitEthernet0/3" など)。
+    .OUTPUTS
+        ポートが決まらないときは $null。決まったときは次の表:
+          parent   : 親の IP
+          ifIndex  : 親のポート番号
+          portName : ポート名 (わからないときは "ポート <番号>")
+          source   : "manual" (手動) か "auto" (自動)
+          tx       : 子 → 親の向きの量 (Mbps)。親のポートの「受信」の値。まだ値がないときは "-"
+          rx       : 親 → 子の向きの量 (Mbps)。親のポートの「送信」の値。まだ値がないときは "-"
+    .NOTES
+        向きに注意: 線の「↑」は子の送信 (子 → 親) です。親のポートから見ると、子が送ったものは「受信」になります。
+        そのため tx に親のポートの rx を、rx に親のポートの tx を入れます。
+        手動の指定を自動より優先するのは、自動の判定 (MAC アドレス表) が、間にハブがある構成などで
+        間違うことがあり、そのときに利用者が直せるようにするためです。
+        2 台目の親への線は、ポートを指定する欄がないため対象にしません (子の機器の値で表示します)。
+    #>
+    param([string]$ConnectedTo, [string]$ManualPort, [string]$AutoPort, [hashtable]$ParentPorts, [hashtable]$ParentPortNames)
+    # /api/status から機器の台数分、頻繁に呼ばれるので、パイプライン (ForEach-Object) を使わず軽い書き方にしている
+    $parent = $null
+    foreach ($p in ([string]$ConnectedTo).Split(',')) { $t = $p.Trim(); if ($t) { $parent = $t; break } }
+    if (-not $parent) { return $null }
+
+    $manual = ([string]$ManualPort).Trim()
+    $auto = ([string]$AutoPort).Trim()
+    if ($manual) { $port = $manual; $source = 'manual' }
+    elseif ($auto) { $port = $auto; $source = 'auto' }
+    else { return $null }
+
+    $name = if ($ParentPortNames -and $ParentPortNames.ContainsKey($port) -and $ParentPortNames[$port]) { [string]$ParentPortNames[$port] } else { "ポート $port" }
+    $rate = if ($ParentPorts -and $ParentPorts.ContainsKey($port)) { $ParentPorts[$port] } else { $null }
+    return @{
+        parent   = $parent
+        ifIndex  = $port
+        portName = $name
+        source   = $source
+        tx       = if ($rate) { $rate.rx } else { '-' }
+        rx       = if ($rate) { $rate.tx } else { '-' }
+    }
+}
+
+Export-ModuleMember -Function Initialize-SnmpLibrary, New-SnmpV3PrivacyProvider, Check-WebAndSslEndpoint, Invoke-SnmpGetUnified, Invoke-SnmpWalkUnified, Get-SnmpSystemInfoBulk, ConvertFrom-SnmpTrapPacket, Get-SnmpTrapDisplay, Get-PortRateMap, ConvertTo-MacKey, Get-FdbPortMap, Get-UplinkTraffic

@@ -565,6 +565,60 @@ return 'http://' + u;
         return fields;
 }
 
+    // 「親機器のポート」の選択肢を作り直す。
+    // 目的: 構成図の線に出す通信量を、親機器 (スイッチなど) の「この機器がつながっているポート」の値にするため、
+    //       自動で見つからないときや違うときに、利用者がポートを選べるようにする。
+    // 入力: parentIp = 親機器の IP (空なら選択肢は「自動」だけ)、childIp = 編集中の機器の IP (新規なら空)、
+    //       selected = 保存済みの手動のポート番号 (ifIndex。空なら「自動」)
+    // 結果: #dev-uplink-port の選択肢を「自動」+ 親のポートの一覧にし、selected を選んだ状態にする。
+    //       ポートの一覧は /api/device/ports から読む (サーバーが監視の中で集めた値で、機器へは問い合わせない)。
+    // 注意: 親が SNMP に対応していない、または起動直後でまだ値がないときは一覧が空になる。
+    //       その場合も保存済みのポートは消えないよう、「ポート <番号>」として選択肢に残す。
+    //       画面を開くたびに古い問い合わせの結果が後から届いて上書きしないよう、最後の問い合わせだけを反映する。
+    let uplinkPortRequestSeq = 0;
+    async function loadUplinkPortOptions(parentIp, childIp, selected) {
+        const sel = document.getElementById('dev-uplink-port');
+        const hint = document.getElementById('dev-uplink-port-hint');
+        if (!sel) return;
+        const seq = ++uplinkPortRequestSeq;
+        const autoOption = new Option('自動 (親機器の MAC アドレス表から探す)', '');
+        sel.innerHTML = '';
+        sel.add(autoOption);
+        sel.disabled = !parentIp;
+        if (selected) sel.add(new Option(`ポート ${selected}`, selected));
+        sel.value = selected || '';
+        if (!parentIp) {
+            if (hint) hint.textContent = '※ 親機器を選ぶと、親機器のポートを選べます';
+            return;
+        }
+        try {
+            const url = `/api/device/ports?ip=${encodeURIComponent(parentIp)}${childIp ? `&child=${encodeURIComponent(childIp)}` : ''}`;
+            const res = await fetch(url);
+            if (!res.ok || seq !== uplinkPortRequestSeq) return;
+            const json = await res.json();
+            if (seq !== uplinkPortRequestSeq) return;
+            const ports = Array.isArray(json.ports) ? json.ports : [];
+            const nameOf = (idx) => { const p = ports.find(x => String(x.index) === String(idx)); return p ? p.name : `ポート ${idx}`; };
+            // 「自動」の選択肢に、いま自動で見つかっているポートを添える (どのポートが使われているか利用者が確かめられるように)
+            autoOption.text = json.autoPort
+                ? `自動 (いまは ${nameOf(json.autoPort)})`
+                : '自動 (親機器の MAC アドレス表から探す・まだ見つかっていません)';
+            sel.innerHTML = '';
+            sel.add(autoOption);
+            ports.forEach(p => {
+                const rate = formatTrafficRate(p.tx) !== null ? ` — ↑${formatTrafficRate(p.tx)} / ↓${formatTrafficRate(p.rx)}` : '';
+                sel.add(new Option(`${p.name}${rate}`, String(p.index)));
+            });
+            if (selected && !ports.some(p => String(p.index) === String(selected))) sel.add(new Option(`ポート ${selected}`, selected));
+            sel.value = selected || '';
+            if (hint) hint.textContent = ports.length > 0
+                ? '※ この機器がつながっている親のポートの通信量を、構成図の線に表示します。自動で見つからないときや違うときは、ポートを選んでください'
+                : '※ 親機器のポートの一覧がまだありません。親機器が SNMP に対応しているか確認してください (起動直後は 30 秒ほどかかります)';
+        } catch (e) {
+            console.error('Failed to load parent ports:', e);
+        }
+    }
+
     // 機器の登録・編集の画面を開く。device を渡すと編集で、渡さないと新規登録になる。
     function openDeviceModal(device = null) {
         if (!device) fillSnmpFields(null);
@@ -605,6 +659,7 @@ return 'http://' + u;
             const devConn2 = typeof devConnectedTo2 !== 'undefined' ? devConnectedTo2 : null;
             if (devConn1) devConn1.value = parents[0] || '';
             if (devConn2) devConn2.value = parents[1] || '';
+            loadUplinkPortOptions(parents[0] || '', device.ip, device.uplinkPort || '');
 
             const imgTypeEl = typeof devImageType !== 'undefined' ? devImageType : document.getElementById('dev-image-type');
             const imgUploadCont = typeof devImageUploadContainer !== 'undefined' ? devImageUploadContainer : document.getElementById('dev-image-upload-container');
@@ -678,6 +733,7 @@ return 'http://' + u;
             if (devCheckTypeEl) devCheckTypeEl.value = 'icmp';
             if (devPortGroup) devPortGroup.classList.add('hidden');
             if (devPortEl) devPortEl.value = 80;
+            loadUplinkPortOptions('', '', '');
 
             const imgTypeEl = typeof devImageType !== 'undefined' ? devImageType : document.getElementById('dev-image-type');
             const imgUploadCont = typeof devImageUploadContainer !== 'undefined' ? devImageUploadContainer : document.getElementById('dev-image-upload-container');
@@ -3078,6 +3134,9 @@ return 'http://' + u;
             .map(ip => ip.trim())
             .filter((ip, idx, arr) => ip && arr.indexOf(ip) === idx);
         const connectedToVal = uniqueParents.join(',');
+        // 親機器のポート (手動の指定)。空は「自動」。親がいないときは意味がないので空で送る
+        const uplinkPortEl = document.getElementById('dev-uplink-port');
+        const uplinkPortVal = (uniqueParents.length > 0 && uplinkPortEl) ? (uplinkPortEl.value || '') : '';
 
         // IP Conflict Detection
         const targetIp = (editOldIpInput && editOldIpInput.value) ? devIpInput.value.trim().split(',')[0].trim() : null;
@@ -3130,10 +3189,11 @@ return 'http://' + u;
                 enabled: devEnabledInput.checked,
                 image: imageVal,
                 connectedTo: connectedToVal,
+                uplinkPort: uplinkPortVal,
                 remote: remoteConfig,
                 ...readSnmpFields()
             };
-            
+
             try {
                 const res = await fetch('/api/device/edit', {
                     method: 'POST',
@@ -3174,6 +3234,7 @@ return 'http://' + u;
             enabled: devEnabledInput.checked,
             image: imageVal,
             connectedTo: connectedToVal,
+            uplinkPort: uplinkPortVal,
             remote: remoteConfig,
             ...readSnmpFields()
         }];
@@ -5147,20 +5208,27 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
         const toLat = toStatus?.latency || 0;
         const isHighLatency = (fromLat >= warnLat) || (toLat >= warnLat);
 
-        // Throughput calculation for dynamic traffic heatmap
+        // 線の数字 (↑ = 子 → 親、↓ = 親 → 子) をどこから取るか:
+        //   1. 親の機器 (スイッチなど) の「子がつながっているポート」の SNMP の値 (fromStatus.uplink)。
+        //      サーバーが、手動で選んだポート → 親の MAC アドレス表から自動で見つけたポート の順に決める。
+        //      線 1 本の量そのものなので、いちばん正確。子の機器が SNMP に対応していなくても出せる。
+        //   2. 1 がないとき (親が SNMP 非対応・ポートが見つからない) は、子の機器自身の値。
+        //      子の機器の全ポートの合計なので、子に複数の線があると線 1 本の量より多くなることがある。
+        // 親の機器自身の値 (全ポートの合計) では補わない。線 1 本の量ではなく、数字が合わない原因になるため。
+        // 線が 2 本目の親へのものなら uplink は使わない (uplink は最初の親へのポートの値のため)。
+        const uplink = (fromStatus && fromStatus.uplink && fromStatus.uplink.parent === toIp) ? fromStatus.uplink : null;
+        const uplinkHasRate = !!uplink && !isNaN(parseFloat(uplink.tx)) && !isNaN(parseFloat(uplink.rx));
+        const src = uplinkHasRate ? uplink : fromStatus;
         let tx = 0, rx = 0;
-        if (fromStatus) {
-            if (fromStatus.tx && !isNaN(parseFloat(fromStatus.tx))) tx = parseFloat(fromStatus.tx);
-            if (fromStatus.rx && !isNaN(parseFloat(fromStatus.rx))) rx = parseFloat(fromStatus.rx);
+        if (src) {
+            if (src.tx && !isNaN(parseFloat(src.tx))) tx = parseFloat(src.tx);
+            if (src.rx && !isNaN(parseFloat(src.rx))) rx = parseFloat(src.rx);
         }
-        // 線の数字は「子の機器 (from) の数字」だけを使う。
-        // 以前は子の受信が 0 のとき、親の機器 (to) の送信量で穴埋めしていた。
-        // しかし親の数字は「全ポートの合計」なので、この線 1 本の量ではない。
-        // そのため、線の数字が機器の下の数字と合わない原因になっていた。
-        // 子の数字が取れない線は「↑- / ↓-」と表示し、推測の値は出さない。
         const totalMbps = tx + rx;
         // 通信量を実際に読み取れたか (読み取れて 0 Mbps の場合と、読み取れない場合を画面で区別するため)
-        const hasTraffic = [fromStatus?.tx, fromStatus?.rx].some(v => !isNaN(parseFloat(v)));
+        const hasTraffic = [src?.tx, src?.rx].some(v => !isNaN(parseFloat(v)));
+        // 線の札に添えるポート名 (どのポートの値か利用者が確かめられるように)。親のポートの値を使っていないときは空
+        const portLabel = uplinkHasRate ? (uplink.portName || '') : '';
 
         if (isOffline) {
             return {
@@ -5174,7 +5242,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                 color: { color: '#f59e0b', highlight: '#fbbf24', hover: '#fde047' },
                 width: 3.0,
                 dashes: isWireless ? [4, 4] : false,
-                tx, rx, totalMbps, hasTraffic, isOffline: false
+                tx, rx, totalMbps, hasTraffic, portLabel, isOffline: false
             };
         } else {
             // Dynamic traffic heatmap coloring on edges (cyan/blue -> green -> orange -> magenta)
@@ -5210,7 +5278,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                 color: { color: edgeColor, highlight: hlColor, hover: hvColor },
                 width: edgeWidth,
                 dashes: isWireless ? [6, 4] : false,
-                tx, rx, totalMbps, hasTraffic, isOffline: false
+                tx, rx, totalMbps, hasTraffic, portLabel, isOffline: false
             };
         }
     }
@@ -5917,6 +5985,11 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                 } else {
                     // SNMP がない機器など、通信量を読み取れない線
                     badgeText = '↑- / ↓-';
+                }
+                // 親のポートの値を出しているときは、先頭にポート名を添える (例: 「Gi0/3  ↑1.2M / ↓3.4M」)。
+                // 長いポート名 (GigabitEthernet1/0/24 など) で札が長くなりすぎないよう、半角 14 文字分で切る
+                if (!isOffline && estyle.portLabel) {
+                    badgeText = `${truncateByWidth(estyle.portLabel, 14)}  ${badgeText}`;
                 }
 
                 // 線の真ん中の札。以前は 10px で小さく、縮小表示では読めなかったため 13px にした。
@@ -7886,6 +7959,16 @@ return toCsvCell(d[c.key]);
         devObrEnabled.addEventListener('change', () => {
             const obrGroupEl = document.getElementById('dev-obr-group');
             if (obrGroupEl) obrGroupEl.classList.toggle('hidden', !devObrEnabled.checked);
+        });
+    }
+
+    // 親機器を選び直したら、「親機器のポート」の選択肢をその親のポートに作り直す。
+    // 前の親のポート番号は新しい親では別のポートを指すので、選択は「自動」に戻す。
+    const devParentIpSel = document.getElementById('dev-parent-ip');
+    if (devParentIpSel) {
+        devParentIpSel.addEventListener('change', () => {
+            const childIp = editOldIpInput ? editOldIpInput.value : '';
+            loadUplinkPortOptions(devParentIpSel.value || '', childIp, '');
         });
     }
 

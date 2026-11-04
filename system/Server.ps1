@@ -221,6 +221,15 @@ $syncHash.SslExpiryDays = [hashtable]::Synchronized(@{})
 $syncHash.HttpStatus = [hashtable]::Synchronized(@{})
 
 $syncHash.InterfaceErrors = [hashtable]::Synchronized(@{}) # Stores current error counts and deltas
+# 構成図の線に「親の機器の、子がつながっているポートの通信量」を出すための表
+#   PortTraffic    : 機器 → { ifIndex → @{ tx; rx } (Mbps) }。SNMP の取得ループ (5 秒ごと) が書く
+#   PortNames      : 機器 → { ifIndex → ポート名 }。SNMP 詳細のループ (30 秒以上ごと) が書く
+#   AutoUplinkPort : 子の機器 → 親のポート番号 (ifIndex)。親の MAC アドレス表から自動で見つけた値。SNMP 詳細のループが書く
+#   UplinkPort     : 子の機器 → 親のポート番号 (ifIndex)。画面で手動で選んだ値。devices.json に保存する (空 = 自動)
+$syncHash.PortTraffic = [hashtable]::Synchronized(@{})
+$syncHash.PortNames = [hashtable]::Synchronized(@{})
+$syncHash.AutoUplinkPort = [hashtable]::Synchronized(@{})
+$syncHash.UplinkPort = [hashtable]::Synchronized(@{})
 $syncHash.CheckType = [hashtable]::Synchronized(@{}) # icmp or tcp
 $syncHash.Port = [hashtable]::Synchronized(@{}) # TCP port for port monitoring
 $syncHash.IpConflicts = [hashtable]::Synchronized(@{}) # Stores detected IP/MAC address conflicts
@@ -777,6 +786,7 @@ Write-Host "[ERROR] devices.json and all snapshots are unreadable. Device saving
                     $syncHash.Group[$ip] = if ($null -ne $d.group) { [string]$d.group } else { "" }
                     $syncHash.Image[$ip] = if ($null -ne $d.image) { [string]$d.image } else { "" }
                     $syncHash.ConnectedTo[$ip] = if ($null -ne $d.connectedTo) { [string]$d.connectedTo } else { "" }
+                    $syncHash.UplinkPort[$ip] = if ($null -ne $d.uplinkPort) { ([string]$d.uplinkPort).Trim() } else { "" }
                     $syncHash.X[$ip] = if ($null -ne $d.x) { $d.x } else { $null }
                     $syncHash.Y[$ip] = if ($null -ne $d.y) { $d.y } else { $null }
                     $syncHash.Mac[$ip] = if ($null -ne $d.mac) { [string]$d.mac } else { "" }
@@ -2212,29 +2222,16 @@ $snmpScriptBlock = {
                             $inMap = @{}; $outMap = @{}
                             foreach ($x in $inData) { $ul = [uint64]0; if ([uint64]::TryParse([string]$x.Data, [ref]$ul)) { $inMap[([string]$x.OID -replace '^.*\.', '')] = [double]$ul } }
                             foreach ($x in $outData) { $ul = [uint64]0; if ([uint64]::TryParse([string]$x.Data, [ref]$ul)) { $outMap[([string]$x.OID -replace '^.*\.', '')] = [double]$ul } }
-                            $counterDelta = {
-                                param($curMap, $prevMap)
-                                $sum = 0.0
-                                foreach ($k in $curMap.Keys) {
-                                    if ($null -eq $prevMap -or -not $prevMap.ContainsKey($k)) { continue }
-                                    $d = $curMap[$k] - $prevMap[$k]
-                                    if ($d -lt 0) { $d += 4294967296.0 }   # 32bitカウンタの一周
-                                    if ($d -lt 0 -or $d -gt 4294967296.0) { $d = 0 }   # 機器再起動などによるカウンタリセットは0扱い
-                                    $sum += $d
-                                }
-                                return $sum
-                            }
 
+                            # 前回との差から、機器全体とポートごとの通信量を計算する (計算の中身は SnmpService.psm1 の Get-PortRateMap)
+                            # ポートごとの値 (PortTraffic) は、構成図の線に「親のスイッチの、子がつながっているポートの値」を出すために使う
                             if ($lastOctets.ContainsKey($ip) -and $lastOctets[$ip].inMap) {
                                 $prev = $lastOctets[$ip]
                                 $sec = ($now - $prev.time).TotalSeconds
-                                if ($sec -gt 0) {
-                                    $deltaIn = & $counterDelta $inMap $prev.inMap
-                                    $deltaOut = & $counterDelta $outMap $prev.outMap
-                                    
-                                    $rxMbps = [math]::Round(($deltaIn * 8) / $sec / 1000000, 2)
-                                    $txMbps = [math]::Round(($deltaOut * 8) / $sec / 1000000, 2)
-                                    $syncHash.Traffic[$ip] = @{ tx = $txMbps; rx = $rxMbps }
+                                $rates = Get-PortRateMap -CurIn $inMap -CurOut $outMap -PrevIn $prev.inMap -PrevOut $prev.outMap -Seconds $sec
+                                if ($rates) {
+                                    $syncHash.Traffic[$ip] = @{ tx = $rates.tx; rx = $rates.rx }
+                                    $syncHash.PortTraffic[$ip] = $rates.ports
                                 }
                             }
                             else {
@@ -2705,6 +2702,77 @@ $snmpDetailScriptBlock = {
         return $list
     }
 
+    # 機器 1 台に、その機器の SNMP の設定 (v2c / v3 の認証) で Walk する。読めなければ空の配列
+    # Get-FdbAddresses などと同じ設定の読み方を、下の 2 つの関数で使い回すためにまとめている
+    function Invoke-DeviceWalk {
+        param([string]$ip, [string]$oid, [int]$timeout = 2000)
+        $comm = if ($syncHash.Community.ContainsKey($ip)) { $syncHash.Community[$ip] } else { 'public' }
+        $version = if ($syncHash.SnmpVersion.ContainsKey($ip)) { $syncHash.SnmpVersion[$ip] } else { "v2c" }
+        $user = if ($syncHash.SnmpUser.ContainsKey($ip)) { $syncHash.SnmpUser[$ip] } else { "" }
+        $authProto = if ($syncHash.SnmpAuthProto.ContainsKey($ip)) { $syncHash.SnmpAuthProto[$ip] } else { "none" }
+        $authPass = if ($syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
+        $privProto = if ($syncHash.SnmpPrivProto.ContainsKey($ip)) { $syncHash.SnmpPrivProto[$ip] } else { "none" }
+        $privPass = if ($syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
+        return @(Invoke-SnmpWalkUnified -IP $ip -Community $comm -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart $oid -TimeOut $timeout -ErrorAction SilentlyContinue)
+    }
+
+    # 機器のポート名の表 (ifIndex → "GigabitEthernet0/3" など) を作る
+    # 目的: 構成図の線と、機器の編集画面の「親のポート」の選択肢に、番号ではなく名前を出すため
+    # 短い名前 (ifName) を優先し、対応していない機器は説明 (ifDescr) を使う。どちらも読めなければ空の表
+    function Get-PortNameMap {
+        param([string]$ip)
+        $names = @{}
+        foreach ($oid in @('1.3.6.1.2.1.31.1.1.1.1', '1.3.6.1.2.1.2.2.1.2')) {
+            foreach ($r in (Invoke-DeviceWalk -ip $ip -oid $oid)) {
+                $idx = ([string]$r.OID) -replace '^.*\.', ''
+                $name = ([string]$r.Data).Trim()
+                if ($idx -and $name -and $name -ne 'Null' -and -not $names.ContainsKey($idx)) { $names[$idx] = $name }
+            }
+            if ($names.Count -gt 0) { break }
+        }
+        return $names
+    }
+
+    # 子の機器ごとに、親の機器の MAC アドレス表から「子がつながっている親のポート」を探し、AutoUplinkPort に入れる
+    # 入力: なし (機器の一覧・接続先・MAC アドレスは $syncHash から読む)
+    # 結果: $syncHash.AutoUplinkPort[子の IP] = 親のポート番号 (ifIndex)。見つからない子は表から消す
+    # なぜこの方法か: スイッチは「どの MAC アドレスがどのポートの先にいるか」を覚えている (MAC アドレス表)。
+    #   子の MAC アドレスをその表で引けば、子がどのポートにつながっているかがわかる。
+    # 変更時の注意:
+    #   - 親 1 台につき Walk は数回だけにする (同じ親の子が何台あっても 1 回読んで使い回す)。
+    #   - MAC アドレス表は、機器によって dot1d (VLAN なし) と dot1q (VLAN あり) のどちらか片方しか答えないので、両方を試す。
+    #   - 間にハブや無線の中継機があると、別の機器の先にいる MAC も同じポートに見える。そのときは画面の手動指定で直してもらう。
+    function Update-AutoUplinkPorts {
+        $fdbCache = @{}
+        foreach ($childIp in @($syncHash.Devices)) {
+            $parent = @(([string]$syncHash.ConnectedTo[$childIp]) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })[0]
+            $childMac = if ($syncHash.Mac.ContainsKey($childIp)) { ConvertTo-MacKey ([string]$syncHash.Mac[$childIp]) } else { '' }
+            if (-not $parent -or -not $childMac) {
+                if ($syncHash.AutoUplinkPort.ContainsKey($childIp)) { $syncHash.AutoUplinkPort.Remove($childIp) }
+                continue
+            }
+            # 手動で指定している子は、親の MAC アドレス表を読まずに済ませる (問い合わせを減らすため)
+            if ($syncHash.UplinkPort.ContainsKey($childIp) -and $syncHash.UplinkPort[$childIp]) { continue }
+            # 親が応答していないときや SNMP の値が取れていない親は、問い合わせても待つだけなので飛ばす
+            $parentStatus = if ($syncHash.Status.ContainsKey($parent)) { $syncHash.Status[$parent].status } else { '' }
+            if ($parentStatus -notin @('Success', 'Warning') -or -not $syncHash.PortTraffic.ContainsKey($parent)) { continue }
+
+            if (-not $fdbCache.ContainsKey($parent)) {
+                $basePorts = Invoke-DeviceWalk -ip $parent -oid '1.3.6.1.2.1.17.1.4.1.2'
+                $fdbRows = Invoke-DeviceWalk -ip $parent -oid '1.3.6.1.2.1.17.4.3.1.2'
+                if ($fdbRows.Count -eq 0) { $fdbRows = Invoke-DeviceWalk -ip $parent -oid '1.3.6.1.2.1.17.7.1.2.2.1.2' }
+                $fdbCache[$parent] = Get-FdbPortMap -FdbPortRows $fdbRows -BasePortRows $basePorts
+            }
+            $map = $fdbCache[$parent]
+            if ($map.ContainsKey($childMac)) {
+                $syncHash.AutoUplinkPort[$childIp] = $map[$childMac]
+            }
+            elseif ($syncHash.AutoUplinkPort.ContainsKey($childIp)) {
+                $syncHash.AutoUplinkPort.Remove($childIp)
+            }
+        }
+    }
+
     # Automatically correct System Topology links based on CDP/LLDP neighbors & FDB MAC tables
     function Update-AutoTopology {
         $devices = @($syncHash.Devices)
@@ -2843,12 +2911,22 @@ $snmpDetailScriptBlock = {
                     neighbors = if ($neighbors) { $neighbors } else { '' }
                     wifiBand  = if ($wifiBand) { $wifiBand }  else { '' }
                 }
+                # ポート名は SNMP で通信量が取れている機器だけ読む (SNMP のない機器に問い合わせて待たないように)
+                if ($syncHash.PortTraffic.ContainsKey($ip)) {
+                    $portNames = Get-PortNameMap -ip $ip
+                    if ($portNames.Count -gt 0) { $syncHash.PortNames[$ip] = $portNames }
+                }
             }
             catch {
                 try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] SNMPDetailRunspace inner query error for ${ip}: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {}
             }
         }
         Update-AutoTopology
+        # 自動の構成図づけで接続先が変わったあとに、子のつながっている親のポートを探し直す
+        try { Update-AutoUplinkPorts }
+        catch {
+            try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Update-AutoUplinkPorts error: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {}
+        }
         $sleepSec = if ($null -ne $syncHash.PollInterval) { [math]::Max(30, [int]($syncHash.PollInterval * 6 / 1000)) } else { 30 }
         Start-Sleep -Seconds $sleepSec
     }
@@ -3255,6 +3333,7 @@ function Set-DeviceRecordInSyncHash($d) {
     $syncHash.Group[$ip] = if ($null -ne $d.group) { ([string]$d.group).Trim() } else { "" }
     $syncHash.Image[$ip] = if ($null -ne $d.image) { [string]$d.image } else { "" }
     $syncHash.ConnectedTo[$ip] = if ($null -ne $d.connectedTo) { ([string]$d.connectedTo).Trim() } else { "" }
+    $syncHash.UplinkPort[$ip] = if ($null -ne $d.uplinkPort) { ([string]$d.uplinkPort).Trim() } else { "" }
     $syncHash.X[$ip] = if ($null -ne $d.x) { $d.x } else { $null }
     $syncHash.Y[$ip] = if ($null -ne $d.y) { $d.y } else { $null }
     $syncHash.Mac[$ip] = if ($null -ne $d.mac) { [string]$d.mac } else { "" }

@@ -352,6 +352,86 @@ Describe "8b. SNMP Trap の解析 (SnmpService.psm1)" {
     }
 }
 
+Describe "8d. 構成図の線の通信量 (SnmpService.psm1)" {
+    # 構成図の線に「親の機器の、子がつながっているポートの値」を出すための計算を確かめる。
+    # SNMP の問い合わせはせず、Walk の結果と同じ形 (OID と Data) のデータを渡す
+    function New-Row([string]$oid, [string]$data) { return New-Object PSObject -Property @{ OID = $oid; Data = $data } }
+
+    It "ポートごとの通信量と、その合計を Mbps で計算できること" {
+        # 10 秒で ポート1 は 12,500,000 バイト受信 (= 10 Mbps)、ポート2 は 1,250,000 バイト送信 (= 1 Mbps)
+        $rates = Get-PortRateMap -PrevIn @{ '1' = 0; '2' = 0 } -PrevOut @{ '1' = 0; '2' = 0 } `
+            -CurIn @{ '1' = 12500000; '2' = 0 } -CurOut @{ '1' = 0; '2' = 1250000 } -Seconds 10
+        $rates.ports['1'].rx | Should Be 10
+        $rates.ports['1'].tx | Should Be 0
+        $rates.ports['2'].tx | Should Be 1
+        $rates.rx | Should Be 10
+        $rates.tx | Should Be 1
+    }
+
+    It "カウンタの一周は足し戻し、再起動などで 0 に戻ったポートは 0 として扱うこと" {
+        # ポート1: 2^32 - 1,250,000 → 0 は一周 (1,250,000 バイト = 1 Mbps)
+        $rates = Get-PortRateMap -PrevIn @{ '1' = 4293717296; '2' = 5 } -PrevOut @{ '1' = 0; '2' = 0 } `
+            -CurIn @{ '1' = 0; '2' = 5 } -CurOut @{ '1' = 0; '2' = 0 } -Seconds 10
+        $rates.ports['1'].rx | Should Be 1
+        # 前回の値がない (初回) ときは計算しない
+        Get-PortRateMap -PrevIn $null -PrevOut $null -CurIn @{ '1' = 1 } -CurOut @{ '1' = 1 } -Seconds 10 | Should BeNullOrEmpty
+        Get-PortRateMap -PrevIn @{} -PrevOut @{} -CurIn @{ '1' = 1 } -CurOut @{ '1' = 1 } -Seconds 0 | Should BeNullOrEmpty
+    }
+
+    It "MAC アドレスの書き方をそろえられること" {
+        ConvertTo-MacKey 'aa-bb-cc-dd-ee-0f' | Should Be 'AA:BB:CC:DD:EE:0F'
+        ConvertTo-MacKey 'AABBCCDDEE0F' | Should Be 'AA:BB:CC:DD:EE:0F'
+        ConvertTo-MacKey 'Hex-STRING: AA BB CC DD EE 0F' | Should Be 'AA:BB:CC:DD:EE:0F'
+        ConvertTo-MacKey '-' | Should Be ''
+    }
+
+    It "MAC アドレス表のブリッジのポート番号を ifIndex に読み替えること (VLAN なし・あり の両方)" {
+        # ブリッジのポート 3 は ifIndex 10003 (多くのスイッチでは番号が違う)
+        $base = @((New-Row '1.3.6.1.2.1.17.1.4.1.2.3' '10003'))
+        # MAC 2E:BC:EC:1F:76:8D = 46.188.236.31.118.141
+        $dot1d = @((New-Row '1.3.6.1.2.1.17.4.3.1.2.46.188.236.31.118.141' '3'), (New-Row '1.3.6.1.2.1.17.4.3.1.2.0.1.2.3.4.5' '0'))
+        $map = Get-FdbPortMap -FdbPortRows $dot1d -BasePortRows $base
+        $map['2E:BC:EC:1F:76:8D'] | Should Be '10003'
+        # ポート番号 0 (機器自身など) は使わない
+        $map.ContainsKey('00:01:02:03:04:05') | Should Be $false
+
+        $dot1q = @((New-Row '1.3.6.1.2.1.17.7.1.2.2.1.2.10.46.188.236.31.118.141' '3'))
+        (Get-FdbPortMap -FdbPortRows $dot1q -BasePortRows $base)['2E:BC:EC:1F:76:8D'] | Should Be '10003'
+    }
+
+    It "読み替え表がない機器は同じ番号とみなし、表にないポートは使わないこと" {
+        $rows = @((New-Row '1.3.6.1.2.1.17.4.3.1.2.46.188.236.31.118.141' '7'))
+        (Get-FdbPortMap -FdbPortRows $rows -BasePortRows @())['2E:BC:EC:1F:76:8D'] | Should Be '7'
+        $base = @((New-Row '1.3.6.1.2.1.17.1.4.1.2.3' '10003'))
+        (Get-FdbPortMap -FdbPortRows $rows -BasePortRows $base).Count | Should Be 0
+    }
+
+    It "線の値は手動のポートを優先し、親のポートの受信を子の送信 (↑) として返すこと" {
+        $ports = @{ '3' = @{ tx = 4.5; rx = 1.2 }; '5' = @{ tx = 9; rx = 8 } }
+        $names = @{ '3' = 'Gi0/3' }
+
+        $auto = Get-UplinkTraffic -ConnectedTo '192.168.10.1, 192.168.10.2' -ManualPort '' -AutoPort '3' -ParentPorts $ports -ParentPortNames $names
+        $auto.parent | Should Be '192.168.10.1'
+        $auto.source | Should Be 'auto'
+        $auto.portName | Should Be 'Gi0/3'
+        $auto.tx | Should Be 1.2
+        $auto.rx | Should Be 4.5
+
+        $manual = Get-UplinkTraffic -ConnectedTo '192.168.10.1' -ManualPort '5' -AutoPort '3' -ParentPorts $ports -ParentPortNames $names
+        $manual.source | Should Be 'manual'
+        $manual.ifIndex | Should Be '5'
+        $manual.portName | Should Be 'ポート 5'
+    }
+
+    It "親がいない・ポートが決まらないときは値を返さず、親の値がまだないときは「-」を返すこと" {
+        Get-UplinkTraffic -ConnectedTo '' -ManualPort '3' -AutoPort '' -ParentPorts @{} -ParentPortNames @{} | Should BeNullOrEmpty
+        Get-UplinkTraffic -ConnectedTo '192.168.10.1' -ManualPort '' -AutoPort '' -ParentPorts @{} -ParentPortNames @{} | Should BeNullOrEmpty
+        $noRate = Get-UplinkTraffic -ConnectedTo '192.168.10.1' -ManualPort '3' -AutoPort '' -ParentPorts $null -ParentPortNames $null
+        $noRate.tx | Should Be '-'
+        $noRate.rx | Should Be '-'
+    }
+}
+
 Describe "8c. OBR の接続状況の読み取り (ObrStatus.psm1)" {
     Import-Module (Join-Path $projectRoot "system\modules\ObrStatus.psm1") -Force -DisableNameChecking
 

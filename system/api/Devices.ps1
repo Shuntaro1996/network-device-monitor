@@ -35,6 +35,7 @@ Register-ApiRoute "GET" "/api/devices" {
                 group         = if ($syncHash.Group.ContainsKey($ip)) { $syncHash.Group[$ip] } else { "" }
                 image         = if ($syncHash.Image.ContainsKey($ip)) { $syncHash.Image[$ip] } else { "" }
                 connectedTo   = if ($syncHash.ConnectedTo.ContainsKey($ip)) { $syncHash.ConnectedTo[$ip] } else { "" }
+                uplinkPort    = if ($syncHash.UplinkPort.ContainsKey($ip)) { [string]$syncHash.UplinkPort[$ip] } else { "" }   # 手動で選んだ親のポート (空 = 自動)
                 x             = if ($syncHash.X.ContainsKey($ip)) { $syncHash.X[$ip] } else { $null }
                 y             = if ($syncHash.Y.ContainsKey($ip)) { $syncHash.Y[$ip] } else { $null }
                 mac           = if ($syncHash.Mac.ContainsKey($ip)) { $syncHash.Mac[$ip] } else { "" }
@@ -144,7 +145,26 @@ Register-ApiRoute "GET" "/api/status" {
         }
         $st.isSuppressed = if ($syncHash.Status.ContainsKey($key) -and $syncHash.Status[$key].ContainsKey('isSuppressed')) { $syncHash.Status[$key].isSuppressed } else { $false }
         $st.connectedTo = if ($syncHash.ConnectedTo.ContainsKey($key)) { $syncHash.ConnectedTo[$key] } else { '' }
-        $st.obr = if ($syncHash.ObrStatus.ContainsKey($key)) { $syncHash.ObrStatus[$key] } else { $null }
+        # 構成図の線 (この機器 → 最初の親) に出す、親のポートの通信量 (中身は SnmpService.psm1 の Get-UplinkTraffic)。
+        # ポートが決まらないときは $null で、画面は子の機器自身の値を出す。
+        # 親の SNMP の値が今取れていない (Traffic が数字でない) ときは、古いポートの値を出さないよう、値なし ("-") で渡す。
+        # 注意: この API は頻繁に呼ばれるので、親のいない機器は計算を飛ばし、パイプラインも使わない
+        $st.uplink = $null
+        $parentIp = $null
+        foreach ($p in ([string]$st.connectedTo).Split(',')) { $t = $p.Trim(); if ($t) { $parentIp = $t; break } }
+        if ($parentIp) {
+            $parentPorts = $null
+            if ($syncHash.PortTraffic.ContainsKey($parentIp) -and $syncHash.Traffic.ContainsKey($parentIp) -and
+                $syncHash.Traffic[$parentIp].tx -is [ValueType]) {
+                $parentPorts = $syncHash.PortTraffic[$parentIp]
+            }
+            $st.uplink = Get-UplinkTraffic -ConnectedTo $parentIp `
+                -ManualPort $(if ($syncHash.UplinkPort.ContainsKey($key)) { [string]$syncHash.UplinkPort[$key] } else { '' }) `
+                -AutoPort $(if ($syncHash.AutoUplinkPort.ContainsKey($key)) { [string]$syncHash.AutoUplinkPort[$key] } else { '' }) `
+                -ParentPorts $parentPorts `
+                -ParentPortNames $(if ($syncHash.PortNames.ContainsKey($parentIp)) { $syncHash.PortNames[$parentIp] } else { $null })
+        }
+        $st.obr =if ($syncHash.ObrStatus.ContainsKey($key)) { $syncHash.ObrStatus[$key] } else { $null }
         $st.ipConflict = if ($syncHash.IpConflicts -and $syncHash.IpConflicts.ContainsKey($key)) { $syncHash.IpConflicts[$key] } else { $null }
         $statusCopy[$key] = $st
     }
@@ -162,6 +182,38 @@ Register-ApiRoute "GET" "/api/status" {
     # 注意: 上の _ipConflicts と違って「,」を付けない。if の出力を通さず直接入れるので、付けると二重の配列になる
     $statusCopy["_recording"] = @($syncHash.RecordingIssues)
     Write-JsonResponse $response $statusCopy
+}
+
+Register-ApiRoute "GET" "/api/device/ports" {
+    # 【機器のポートの一覧】機器の編集画面の「親のポート」の選択肢を作るための窓口
+    # 入力: ?ip=親の機器の IP  &child=編集中の子の機器の IP (任意)
+    # 結果: { ports: [ { index, name, tx, rx }, ... ], autoPort: 自動で見つけた子のポート (child を渡したときだけ。なければ "") }
+    #   tx / rx はそのポートの今の送信・受信 (Mbps)。まだ値がないポートは "-"
+    # なぜこの方法か: SNMP の問い合わせはせず、監視のループがすでに集めた値 (PortTraffic / PortNames) を返すだけにしている。
+    #   画面を開くたびに機器へ問い合わせると、ポートの多いスイッチでは数秒待たされ、その間ほかの API も止まるため。
+    # 変更時の注意: 親が SNMP に対応していないときや、起動直後でまだ値が集まっていないときは、ports が空になる。
+    $ip = [string]$request.QueryString["ip"]
+    $child = [string]$request.QueryString["child"]
+    if (-not $ip -or $ip -notmatch '^[a-zA-Z0-9\.\-]+$') {
+        Write-JsonResponse $response @{ error = "Invalid IP address" } 400
+        continue
+    }
+    $rates = if ($syncHash.PortTraffic.ContainsKey($ip)) { $syncHash.PortTraffic[$ip] } else { @{} }
+    $names = if ($syncHash.PortNames.ContainsKey($ip)) { $syncHash.PortNames[$ip] } else { @{} }
+    # 通信量の表と名前の表の、どちらかにあるポートをすべて出す (名前は 30 秒ごと、通信量は 5 秒ごとに集めるため、片方だけのことがある)
+    $indexes = @(@($rates.Keys) + @($names.Keys) | Where-Object { [string]$_ -match '^\d+$' } | ForEach-Object { [int]$_ } | Sort-Object -Unique)
+    $ports = @(foreach ($idx in $indexes) {
+        $k = [string]$idx
+        @{
+            index = $k
+            name  = if ($names.ContainsKey($k)) { [string]$names[$k] } else { "ポート $k" }
+            tx    = if ($rates.ContainsKey($k)) { $rates[$k].tx } else { '-' }
+            rx    = if ($rates.ContainsKey($k)) { $rates[$k].rx } else { '-' }
+        }
+    })
+    $autoPort = if ($child -and $syncHash.AutoUplinkPort.ContainsKey($child)) { [string]$syncHash.AutoUplinkPort[$child] } else { '' }
+    # 先頭の「,」は配列を配列のまま渡すための書き方 (0 件・1 件でも画面が配列として受け取れるように)
+    Write-JsonResponse $response @{ ports = , $ports; autoPort = $autoPort }
 }
 
 Register-ApiRoute "GET" "/api/ip-conflicts" {
@@ -319,7 +371,8 @@ Register-ApiRoute "POST" "/api/device" {
             $syncHash.IsMonitored[$ip] = $enabled
             $syncHash.Image[$ip] = $image
             $syncHash.ConnectedTo[$ip] = $connectedTo
-            
+            $syncHash.UplinkPort[$ip] = if ($payload.uplinkPort) { ([string]$payload.uplinkPort).Trim() } else { "" }
+
             $syncHash.SnmpVersion[$ip] = $snmpVersion
             $syncHash.SnmpUser[$ip] = $snmpUser
             $syncHash.SnmpAuthProto[$ip] = $snmpAuthProto
@@ -429,8 +482,13 @@ $isNew = $true
                     $syncHash.Group[$ip] = $group
                     $syncHash.IsMonitored[$ip] = $enabled
                     $syncHash.Image[$ip] = $image
+                    # 親が変わったら、前の親のポート番号は意味がなくなるので消す (送られてきたときはその値を使う)
+                    $prevParent = if ($syncHash.ConnectedTo.ContainsKey($ip)) { @(([string]$syncHash.ConnectedTo[$ip]) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })[0] } else { $null }
+                    $newParent = @(([string]$connectedTo) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })[0]
+                    if ($null -ne $item.PSObject.Properties['uplinkPort']) { $syncHash.UplinkPort[$ip] = ([string]$item.uplinkPort).Trim() }
+                    elseif ($prevParent -ne $newParent) { $syncHash.UplinkPort[$ip] = "" }
                     $syncHash.ConnectedTo[$ip] = $connectedTo
-                    
+
                     $syncHash.SnmpVersion[$ip] = $snmpVersion
                     $syncHash.SnmpUser[$ip] = $snmpUser
                     $syncHash.SnmpAuthProto[$ip] = $snmpAuthProto
@@ -536,6 +594,13 @@ Register-ApiRoute "POST" "/api/device/edit" {
         # 監視方式 (ICMP / TCP) とポート: 以前は編集APIで反映されず、画面で変更しても保存されなかった
         $checkTypeVal = if (& $hasField 'checkType') { if ($payload.checkType) { [string]$payload.checkType } else { "icmp" } } else { & $prevValue $syncHash.CheckType "icmp" }
         $portVal = if (& $hasField 'port') { [int]$payload.port } else { [int](& $prevValue $syncHash.Port 0) }
+        # 親のポート (手動の指定): 送られてきたらその値。送られていないときは今の値を保つが、
+        # 構成図のリンクの付け替えなどで最初の親が変わったときは、前の親のポート番号なので消す (自動に戻す)
+        $prevFirstParent = @(([string](& $prevValue $syncHash.ConnectedTo "")) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })[0]
+        $newFirstParent = @(([string]$connectedTo) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })[0]
+        $uplinkPortVal = if (& $hasField 'uplinkPort') { ([string]$payload.uplinkPort).Trim() }
+                         elseif ($prevFirstParent -ne $newFirstParent) { "" }
+                         else { [string](& $prevValue $syncHash.UplinkPort "") }
 
         [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
         try {
@@ -641,6 +706,7 @@ Register-ApiRoute "POST" "/api/device/edit" {
             $syncHash.IsMonitored[$newIp] = $enabled
             $syncHash.Image[$newIp] = $image
             $syncHash.ConnectedTo[$newIp] = $connectedTo
+            $syncHash.UplinkPort[$newIp] = $uplinkPortVal
 
             $syncHash.SnmpVersion[$newIp] = $snmpVersion
             $syncHash.SnmpUser[$newIp] = $snmpUser
@@ -868,6 +934,7 @@ Register-ApiRoute "POST" "/api/devices/import" {
                 $syncHash.SnmpPrivProto.Clear()
                 $syncHash.SnmpPrivPass.Clear()
                 $syncHash.ObrEnabled.Clear(); $syncHash.ObrPassword.Clear(); $syncHash.ObrStatus.Clear()
+                $syncHash.UplinkPort.Clear(); $syncHash.AutoUplinkPort.Clear()
                 if ($syncHash.Remote) { $syncHash.Remote.Clear() }
                 $syncHash.Status.Clear()
                 $syncHash.Traffic.Clear()

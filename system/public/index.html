@@ -763,6 +763,13 @@
                                     </select>
                                     <span class="hint-text" style="display:block; margin-top:4px; font-size:0.8rem; color:var(--text-muted);">※ 親機器が障害中の場合、この機器のアラート通知（メール・Webhook・音）を自動抑制します</span>
                                 </div>
+                                <div class="form-group" id="dev-uplink-port-group">
+                                    <label for="dev-uplink-port">🔌 親機器のポート (構成図の線の通信量)</label>
+                                    <select id="dev-uplink-port" class="form-select-lg">
+                                        <option value="">自動 (親機器の MAC アドレス表から探す)</option>
+                                    </select>
+                                    <span id="dev-uplink-port-hint" class="hint-text" style="display:block; margin-top:4px; font-size:0.8rem; color:var(--text-muted);">※ 親機器が SNMP に対応していると、この機器がつながっている親のポートの通信量を構成図の線に表示します。自動で見つからないときや違うときは、ポートを選んでください</span>
+                                </div>
                                 <div class="form-group">
                                     <label for="dev-web-url">🌐 Web URL / SSL監視対象 (任意)</label>
                                     <input type="text" id="dev-web-url" class="form-input" placeholder="例: https://portal.example.com">

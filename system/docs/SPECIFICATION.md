@@ -279,6 +279,7 @@ flowchart LR
 | `enabled` | `boolean` | `true` | No | 監視有効フラグ（`false` の場合は監視一時停止） |
 | `image` | `string` | `""` | No | アイコン種別（`router`, `switch`, `server`, `pc`, `printer`, `ap`, `camera`, `power`, `bridge`, またはアップロード画像URL） |
 | `connectedTo` | `string` | `""` | No | 親ノードのIPアドレス（カンマ区切りで複数指定可能）。トポロジー図でエッジを結ぶ |
+| `uplinkPort` | `string` | `""` | No | 最初の親ノードの、この機器がつながっているポートの番号（ifIndex）。画面で手動で選んだときだけ入る。空は自動（親の MAC アドレス表から探す）。最初の親が変わると空に戻す（§3.7.1） |
 | `x`, `y` | `number` | `null` | No | トポロジー図上の固定座標（ドラッグ配置保存時） |
 | `mac` | `string` | `""` | No | 機器のMACアドレス |
 | `vendorContact` | `string` | `""` | No | ベンダー連絡先・保守契約番号 |
@@ -589,6 +590,15 @@ SNMP 詳細収集 Runspace（`$snmpDetailScriptBlock`）が、以下のプロト
 
 隣接機器のIPが監視対象一覧（`$syncHash.Devices`）に含まれている場合、自動的に `connectedTo` フィールドを更新してトポロジー図に結線を描画します。
 
+#### 3.7.1 線の通信量（親のポートの値）
+構成図の線（子 → 最初の親）には、親の機器の「子がつながっているポート」の SNMP の値を出す。計算の部品は `SnmpService.psm1`（`Get-PortRateMap` / `ConvertTo-MacKey` / `Get-FdbPortMap` / `Get-UplinkTraffic`）にあり、テストは `tests/Monitor.Tests.ps1` の 8d。
+* **ポートごとの通信量**: SNMP の取得ループ（5 秒）が ifInOctets / ifOutOctets のポートごとの差から計算し、`$syncHash.PortTraffic[機器] = { ifIndex: { tx, rx } }` に入れる。機器全体の `tx` / `rx` は、このポートごとの差の合計。
+* **ポート名**: SNMP 詳細のループ（30 秒以上ごと）が、通信量の取れている機器だけ ifName（なければ ifDescr）を読み、`$syncHash.PortNames` に入れる。
+* **自動のポート**: 同じループの最後に `Update-AutoUplinkPorts` が、子の MAC アドレス（`$syncHash.Mac`）を親の MAC アドレス表で引き、`$syncHash.AutoUplinkPort[子] = ifIndex` に入れる。表は dot1dTpFdbPort（`1.3.6.1.2.1.17.4.3.1.2`）を読み、答えがなければ dot1qTpFdbPort（`1.3.6.1.2.1.17.7.1.2.2.1.2`）を読む。ブリッジのポート番号は dot1dBasePortIfIndex（`1.3.6.1.2.1.17.1.4.1.2`）で ifIndex に読み替える（読み替え表がない機器だけ同じ番号とみなす）。親 1 台につき 1 回だけ読み、手動で指定した子・親が応答していない子は読まない。
+* **手動のポート**: 機器の `uplinkPort`。自動より優先する（間にハブなどがあると自動の判定が間違うため）。
+* **`/api/status`**: 各機器の `uplink` に `{ parent, ifIndex, portName, source (manual / auto), tx, rx }` を返す。`tx` は子 → 親（親のポートの受信）、`rx` は親 → 子（親のポートの送信）。ポートが決まらないときは `null`。親の SNMP の値が今取れていないときは `tx` / `rx` を `"-"` にする。
+* **画面**: 線の数字は `uplink` の値を優先し、札の先頭にポート名を添える。`uplink` がない・値がないときは子の機器自身の値、それもなければ「↑- / ↓-」。2 本目の親への線は `uplink` を使わない。
+
 ---
 
 ### 3.8 ARPスキャン・IPアドレス競合自動検知エンジン
@@ -758,6 +768,7 @@ Ping監視Runspace（`$pingScript`）内で、約10秒周期でOSの近隣キャ
 | `GET` | `/api/audit-logs` | 操作監査ログ（`audit.log`）の取得 |
 | `GET` | `/api/history` | 指定機器の過去ログ取得（日本語・英語ヘッダー自動正規化返却） |
 | `GET` | `/api/obr/history` | 指定した OBR の無線履歴（グラフの点と出来事の一覧）を取得 |
+| `GET` | `/api/device/ports` | `?ip=親&child=子` 親の機器のポートの一覧（`index` / `name` / `tx` / `rx`）と、子の自動のポート（`autoPort`）。監視が集めた値を返すだけで、機器へは問い合わせない |
 | `GET` | `/api/device/logs` | 取得済みの機器ログの一覧 |
 | `GET` | `/api/device/log-download` | `?file=...` で指定した機器ログのダウンロード |
 | `GET` | `/api/device/log-presets` | 機器ログ取得のコマンドの候補 |
@@ -813,7 +824,7 @@ flowchart TD
 
 1. **動的 SVG ノード生成 (`createNodeSvg`)**:
    各ノードは HTML5 インライン SVG として動的にレンダリングされます。機器種別アイコン、生存状態カラーリング（緑：正常 / 黄：高遅延・注意 / 赤：オフライン / 灰：停止中）、通信量バッジ（Tx/Rx Mbps）、遅延バッジが単一のSVG画像としてVis-networkに提供されます。
-   通信量の文字は 10.5、線の真ん中の数字は 13px。線の数字は子の機器（`from`）の Tx / Rx だけを使い、親の機器の値では補わない（親の値は全ポートの合計で、線 1 本の量ではないため）。カード・ノード・線の数字は `formatTrafficRate` / `formatMbps` で同じ桁に丸める。
+   通信量の文字は 10.5、線の真ん中の数字は 13px。線の数字は親のポートの値（`uplink`、§3.7.1）を優先し、なければ子の機器（`from`）の Tx / Rx を使う。親の機器全体の値では補わない（全ポートの合計で、線 1 本の量ではないため）。カード・ノード・線の数字は `formatTrafficRate` / `formatMbps` で同じ桁に丸める。
 2. **Cisco Packet Tracer 風 グループ背景円**:
    Vis-network の `beforeDrawing` イベントフックを使用し、同一 `group` に属するノード群の重心座標 $(c_x, c_y)$ と最大半径 $R$ をリアルタイム計算して、半透明のカラーサークルとグループラベルを描画します。
 3. **差分レンダリングキャッシュ**:

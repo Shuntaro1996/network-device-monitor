@@ -337,6 +337,8 @@ Register-ApiRoute "POST" "/api/config/import" {
                     $syncHash.SnmpVersion.Clear(); $syncHash.SnmpUser.Clear(); $syncHash.SnmpAuthProto.Clear()
                     $syncHash.SnmpAuthPass.Clear(); $syncHash.SnmpPrivProto.Clear(); $syncHash.SnmpPrivPass.Clear()
                     $syncHash.ObrEnabled.Clear(); $syncHash.ObrPassword.Clear(); $syncHash.ObrStatus.Clear()
+                    if ($syncHash.UplinkPort) { $syncHash.UplinkPort.Clear() }
+                    if ($syncHash.AutoUplinkPort) { $syncHash.AutoUplinkPort.Clear() }
                     $syncHash.Status.Clear(); $syncHash.Stats.Clear()
                     $syncHash.Traffic.Clear(); $syncHash.SnmpDetail.Clear(); $syncHash.History.Clear()
 

@@ -131,6 +131,8 @@ function Save-DevicesJson {
                 group         = if ($syncHash.Group -and $syncHash.Group.ContainsKey($ip)) { $syncHash.Group[$ip] } else { "" }
                 image         = $img
                 connectedTo   = if ($syncHash.ConnectedTo -and $syncHash.ConnectedTo.ContainsKey($ip)) { $syncHash.ConnectedTo[$ip] } else { "" }
+                # 構成図の線に出す、最初の親の機器のポート番号 (ifIndex)。画面で手動で選んだときだけ値が入り、空なら自動
+                uplinkPort    = if ($syncHash.UplinkPort -and $syncHash.UplinkPort.ContainsKey($ip)) { [string]$syncHash.UplinkPort[$ip] } else { "" }
                 x             = $posX
                 y             = $posY
                 mac           = if ($syncHash.Mac -and $syncHash.Mac.ContainsKey($ip)) { $syncHash.Mac[$ip] } else { "" }

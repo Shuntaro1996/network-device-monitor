@@ -204,6 +204,19 @@ Describe "F14: 自動 E2E サーバーライフサイクル統合テスト (Full
             $hasIpConflicts | Should Be $true
         }
 
+        It "/api/device/ports が配列でポートの一覧を返し、不正な IP は 400 で断ること" {
+            # テスト用の機器は SNMP がないので一覧は空になるが、空でも配列で返ること (画面が配列として扱うため)
+            $portsUrl = "http://localhost:$($global:e2eTestPort)/api/device/ports?ip=127.0.0.1&child=127.0.0.1"
+            $raw = (Invoke-WebRequest -Uri $portsUrl -Method Get -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop).Content
+            $raw | Should Match '"ports"\s*:\s*\['
+            ($raw | ConvertFrom-Json).autoPort | Should Be ""
+
+            $badStatus = 0
+            try { Invoke-WebRequest -Uri "http://localhost:$($global:e2eTestPort)/api/device/ports?ip=../x" -Method Get -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop | Out-Null }
+            catch { $badStatus = [int]$_.Exception.Response.StatusCode }
+            $badStatus | Should Be 400
+        }
+
         It "各監視対象デバイスのメトリクス (status, loss, jitter, avgRtt) が有効な数値形式であること" {
             $statusUrl = "http://localhost:$($global:e2eTestPort)/api/status"
             $statusData = $null
