@@ -1881,7 +1881,13 @@ body.simple-mode .device-title-area .device-ip {
     padding: 0;
     font-family: inherit;
     text-align: left;
-    white-space: nowrap;
+    /* 「SSID」と「電波の強さ / 接続速度」を 2 行に分けて表示する (app.js が改行を入れる)。
+       以前は nowrap の 1 行で、長い SSID が隣の欄 (応答時間など) に重なっていた。
+       長い SSID は欄の幅で折り返し、はみ出さないようにする。 */
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+    line-height: 1.35;
     cursor: pointer;
 }
 .obr-history-btn:hover { text-decoration: underline; }

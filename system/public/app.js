@@ -2547,6 +2547,29 @@ return 'http://' + u;
         return '0M';
     }
 
+    // 通信量 (Mbps の数値か文字列) を「12.3 Mbps」「350 Kbps」の形にする。
+    // 目的: 機器カード・構成図の機器の下・構成図の線の真ん中の 3 か所で、同じ値が同じ桁数で見えるようにする。
+    //       以前はカードと機器の下が生の値 (12.35)、線が丸めた値 (12.3M) で、数字が合わないように見えていた。
+    // 入力: 数値または "12.35" のような文字列。"-" や "Error" など数字でないものは null を返す (呼び出し側で「-」表示にする)。
+    // 変更時の注意: 丸め方は formatMbps に任せている。桁数を変えるときは formatMbps を直せば、3 か所すべてに反映される。
+    function formatTrafficRate(value) {
+        const n = parseFloat(value);
+        if (Number.isNaN(n)) return null;
+        return formatMbps(n).replace(/([MK])$/, ' $1bps');
+    }
+
+    // SVG の中の文字を、だいたいの幅で切り詰める (SVG の文字は自動で折り返したり省略したりできないため)。
+    // 全角の文字 (日本語の SSID など) は半角 2 文字分として数える。maxUnits は「半角で何文字分まで入れるか」。
+    function truncateByWidth(text, maxUnits) {
+        let units = 0, out = '';
+        for (const ch of String(text || '')) {
+            units += (ch.charCodeAt(0) > 0xff) ? 2 : 1;
+            if (units > maxUnits) return out + '…';
+            out += ch;
+        }
+        return out;
+    }
+
     // 機器の種類と接続先から階層を判断して、構成図を木の形に並べ直す。
     async function applyHierarchicalTreeLayout() {
         const activeDevices = devices.filter(d => d.enabled !== false);
@@ -3956,10 +3979,17 @@ return 'http://' + u;
                 // 電波の強さの目安: -67 dBm より弱いと通信が不安定になりやすい
                 const color = (obr.signalDbm !== null && obr.signalDbm !== undefined && obr.signalDbm < -75) ? '#f87171'
                     : (obr.signalDbm !== null && obr.signalDbm !== undefined && obr.signalDbm < -67) ? '#f59e0b' : '#10b981';
+                // lines: カードと構成図で「1 行目 = SSID、2 行目 = 電波の強さ」に分けて表示するための値。
+                //   1 行にまとめると、長い SSID のときに隣の欄 (応答時間など) へはみ出して重なっていた。
+                // 「接続速度」は OBR と親機の間の電波で出せる上限の速さ (リンク速度) で、
+                //   実際に流れている通信量 (↑TX / ↓RX) とは別の値。混同しないよう「接続」と書いている。
                 return {
-                    text: `📶 ${obr.ssid} / ${signal} / ${obr.txBitrate}`,
+                    text: `📶 ${obr.ssid} / ${signal} / 接続 ${obr.txBitrate}`,
                     short: `${obr.ssid} ${signal}`,
-                    detail: `SSID: ${obr.ssid}\nアクセスポイント: ${obr.bssid || '-'}\nチャンネル: ${obr.channel}\n電波の強さ: ${signal}\n通信速度: ${obr.txBitrate}\n確認日時: ${obr.checkedAt}`,
+                    lines: [`📶 ${obr.ssid}`, [signal, obr.txBitrate ? `接続 ${obr.txBitrate}` : ''].filter(Boolean).join(' / ')],
+                    ssid: obr.ssid,
+                    signal,
+                    detail: `SSID: ${obr.ssid}\nアクセスポイント: ${obr.bssid || '-'}\nチャンネル: ${obr.channel}\n電波の強さ: ${signal}\n接続速度 (電波で出せる上限。実際の通信量ではありません): ${obr.txBitrate}\n確認日時: ${obr.checkedAt}`,
                     color
                 };
             }
@@ -4063,7 +4093,8 @@ const ip = d.ip;
                 const obrEl = document.getElementById(`obr-${safeIpId}`);
                 if (obrEl) {
                     const obrView = describeObrStatus(data.obr);
-                    obrEl.textContent = obrView.text;
+                    // 接続中は「SSID」と「電波の強さ / 接続速度」を 2 行に分ける (改行は CSS の white-space: pre-line で表示される)
+                    obrEl.textContent = obrView.lines ? obrView.lines.join('\n') : obrView.text;
                     obrEl.style.color = themeTextColor(obrView.color);
                     obrEl.title = (obrView.detail ? obrView.detail + '\n' : '') + '押すと無線履歴を表示します';
                 }
@@ -4139,17 +4170,11 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                 const txEl = document.getElementById(`traffic-tx-${safeIpId}`);
                 const rxEl = document.getElementById(`traffic-rx-${safeIpId}`);
                 if (txEl && rxEl) {
-                    if (data.tx && data.tx !== '-') {
-                        txEl.textContent = `↑ TX: ${data.tx} Mbps`;
-                        txEl.style.color = 'var(--text-blue)';
-                    } else {
-                        txEl.textContent = '↑ TX: -';
-                        txEl.style.color = 'var(--text-blue)';
-                    }
+                    // 構成図と同じ formatTrafficRate で丸め、カードと構成図の数字の桁をそろえる
+                    txEl.textContent = `↑ TX: ${formatTrafficRate(data.tx) || '-'}`;
+                    txEl.style.color = 'var(--text-blue)';
                     txEl.style.display = '';
-                    rxEl.textContent = (data.rx && data.rx !== '-')
-                        ? `↓ RX: ${data.rx} Mbps`
-                        : '↓ RX: -';
+                    rxEl.textContent = `↓ RX: ${formatTrafficRate(data.rx) || '-'}`;
                     rxEl.style.color  = 'var(--text-green)';
                     rxEl.style.display = '';
                 }
@@ -4992,30 +5017,35 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
         const rxColor  = isDay ? '#047857' : '#34d399';  // green
         const latColor = themeTextColor(statusColor);
 
-        // Determine Y positions depending on what data is available
-        // Layout (SVG height 175):
-        //   Icon circle center: y=80
-        //   Name: y=122, IP: y=133
-        //   Latency: y=145 (if present)
-        //   TX: y=156 (if present), RX: y=166 (if present)
+        // 文字の縦の位置 (SVG の高さは 175。外枠のカードは y=42〜173)
+        //   アイコンの円の中心: y=80
+        //   名前: y=122、IP: y=133
+        //   応答時間: y=146 (あるとき)
+        //   TX: y=158、RX: y=170 (あるとき)
+        // 通信量の文字は以前 8.5 で小さく読みにくかったため 10.5 に大きくした。
+        // 変更時の注意: 文字を大きくするときは、下の行 (y=170) がカードの枠 (y=173) からはみ出さないか確認する。
         let latTextHtml = '';
         let txTextHtml  = '';
         let rxTextHtml  = '';
 
         if (safeLat) {
-            latTextHtml = `<text x="60" y="145" font-family="'Inter', sans-serif" font-size="11" font-weight="bold" fill="${latColor}" text-anchor="middle">${safeLat}</text>`;
+            latTextHtml = `<text x="60" y="146" font-family="'Inter', sans-serif" font-size="11" font-weight="bold" fill="${latColor}" text-anchor="middle">${safeLat}</text>`;
         }
         if (safeTx) {
-            txTextHtml = `<text x="60" y="157" font-family="'Inter', sans-serif" font-size="8.5" font-weight="bold" fill="${txColor}" text-anchor="middle">↑TX ${safeTx}</text>`;
+            txTextHtml = `<text x="60" y="158" font-family="'Inter', sans-serif" font-size="10.5" font-weight="bold" fill="${txColor}" text-anchor="middle">↑TX ${safeTx}</text>`;
         }
         if (safeRx) {
-            rxTextHtml = `<text x="60" y="168" font-family="'Inter', sans-serif" font-size="8.5" font-weight="bold" fill="${rxColor}" text-anchor="middle">↓RX ${safeRx}</text>`;
+            rxTextHtml = `<text x="60" y="170" font-family="'Inter', sans-serif" font-size="10.5" font-weight="bold" fill="${rxColor}" text-anchor="middle">↓RX ${safeRx}</text>`;
         }
-        // OBR は通信量の代わりに無線の接続状況を表示する (通信量はマウスを乗せると出る説明に残る)
+        // OBR は通信量の代わりに無線の接続状況を表示する (通信量はマウスを乗せると出る説明と、線の真ん中の数字に残る)
+        // 接続中は「SSID」と「電波の強さ」を 2 行に分ける。1 行にまとめると長い SSID でカードの幅からはみ出していた。
+        // 幅はカード (横 104) に収まるよう、半角 17 文字分で切り詰める (全角は 2 文字分)。
         if (obrView) {
-            const obrShort = obrView.short.length > 22 ? obrView.short.slice(0, 21) + '…' : obrView.short;
-            txTextHtml = `<text x="60" y="159" font-family="'Inter', sans-serif" font-size="8.5" font-weight="bold" fill="${themeTextColor(obrView.color)}" text-anchor="middle">${escapeXml(obrShort)}</text>`;
-            rxTextHtml = '';
+            const obrColor = themeTextColor(obrView.color);
+            const line1 = obrView.ssid !== undefined ? obrView.ssid : obrView.short;
+            const line2 = obrView.ssid !== undefined ? obrView.signal : '';
+            txTextHtml = `<text x="60" y="158" font-family="'Inter', sans-serif" font-size="10" font-weight="bold" fill="${obrColor}" text-anchor="middle">${escapeXml(truncateByWidth(line1, 17))}</text>`;
+            rxTextHtml = line2 ? `<text x="60" y="170" font-family="'Inter', sans-serif" font-size="10" font-weight="bold" fill="${obrColor}" text-anchor="middle">${escapeXml(line2)}</text>` : '';
         }
 
         let cardBg = isDay ? 'rgba(255, 255, 255, 0.85)' : 'rgba(30, 41, 59, 0.6)';
@@ -5123,12 +5153,14 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
             if (fromStatus.tx && !isNaN(parseFloat(fromStatus.tx))) tx = parseFloat(fromStatus.tx);
             if (fromStatus.rx && !isNaN(parseFloat(fromStatus.rx))) rx = parseFloat(fromStatus.rx);
         }
-        if (toStatus) {
-            if (rx === 0 && toStatus.tx && !isNaN(parseFloat(toStatus.tx))) rx = parseFloat(toStatus.tx);
-        }
+        // 線の数字は「子の機器 (from) の数字」だけを使う。
+        // 以前は子の受信が 0 のとき、親の機器 (to) の送信量で穴埋めしていた。
+        // しかし親の数字は「全ポートの合計」なので、この線 1 本の量ではない。
+        // そのため、線の数字が機器の下の数字と合わない原因になっていた。
+        // 子の数字が取れない線は「↑- / ↓-」と表示し、推測の値は出さない。
         const totalMbps = tx + rx;
         // 通信量を実際に読み取れたか (読み取れて 0 Mbps の場合と、読み取れない場合を画面で区別するため)
-        const hasTraffic = [fromStatus?.tx, fromStatus?.rx, toStatus?.tx].some(v => !isNaN(parseFloat(v)));
+        const hasTraffic = [fromStatus?.tx, fromStatus?.rx].some(v => !isNaN(parseFloat(v)));
 
         if (isOffline) {
             return {
@@ -5251,8 +5283,9 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
             let rxSvgText = '';
             let bandwidthText = '';
             if (statusData && statusData.tx && statusData.tx !== "-" && statusData.tx !== "Error" && statusData.tx !== "Calc...") {
-                txSvgText = `${statusData.tx} Mbps`;
-                rxSvgText = `${statusData.rx && statusData.rx !== '-' ? statusData.rx : '0'} Mbps`;
+                // 線の真ん中の数字と同じ丸め方 (formatTrafficRate) にして、機器の下と線の数字をそろえる
+                txSvgText = formatTrafficRate(statusData.tx) || '-';
+                rxSvgText = formatTrafficRate(statusData.rx) || '0 Mbps';
                 bandwidthText = `\n通信量: ↑TX ${statusData.tx} / ↓RX ${statusData.rx} Mbps`;
             }
 
@@ -5886,11 +5919,13 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                     badgeText = '↑- / ↓-';
                 }
 
+                // 線の真ん中の札。以前は 10px で小さく、縮小表示では読めなかったため 13px にした。
+                // 札の高さと角の丸みも文字に合わせて大きくしている (pillH / 角の半径 = pillH の半分)。
                 ctx.save();
-                ctx.font = "bold 10px 'Inter', monospace, sans-serif";
+                ctx.font = "bold 13px 'Inter', monospace, sans-serif";
                 const textMetrics = ctx.measureText(badgeText);
-                const pillW = textMetrics.width + 16;
-                const pillH = 19;
+                const pillW = textMetrics.width + 18;
+                const pillH = 24;
                 const pillX = mx - pillW / 2;
                 const pillY = my - pillH / 2;
 
@@ -5902,7 +5937,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
                 ctx.beginPath();
                 if (typeof ctx.roundRect === 'function') {
-                    ctx.roundRect(pillX, pillY, pillW, pillH, 9);
+                    ctx.roundRect(pillX, pillY, pillW, pillH, 12);
                 } else {
                     ctx.rect(pillX, pillY, pillW, pillH);
                 }
@@ -6301,8 +6336,9 @@ const activeDevices = devices.filter(d => d.enabled !== false);
             let rxSvgText = '';
             let bandwidthText = '';
             if (statusData && statusData.tx && statusData.tx !== "-" && statusData.tx !== "Error" && statusData.tx !== "Calc...") {
-                txSvgText = `${statusData.tx} Mbps`;
-                rxSvgText = `${statusData.rx && statusData.rx !== '-' ? statusData.rx : '0'} Mbps`;
+                // 線の真ん中の数字と同じ丸め方 (formatTrafficRate) にして、機器の下と線の数字をそろえる
+                txSvgText = formatTrafficRate(statusData.tx) || '-';
+                rxSvgText = formatTrafficRate(statusData.rx) || '0 Mbps';
                 bandwidthText = `\n通信量: ↑TX ${statusData.tx} / ↓RX ${statusData.rx} Mbps`;
             }
 
