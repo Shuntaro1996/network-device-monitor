@@ -18,6 +18,64 @@
 # - 同じ「HTTP の種類と URL」を 2 回登録すると、起動時にエラーになります。
 # ==============================================================================
 
+# 機器ごとの表 ($syncHash の中の、IP をキーにした表) の名前の一覧。
+# 削除 (Remove-DevicesFromSyncHash) と IP アドレスの変更 (/api/device/edit) が、古い IP の行を消すときに使う。
+# 変更するときの注意: 機器ごとの表を新しく増やしたら、ここに名前を足すこと (足さないと削除や IP の変更で古い値が残る)。
+#   監視の状態 (Status / Traffic) と統計 (Stats) は、監視の処理が作り直すものなので、ここには入れていない。
+$DeviceTableNames = @(
+    'Community', 'DeviceName', 'IsMonitored', 'Group', 'Image', 'ConnectedTo', 'History', 'X', 'Y', 'Mac',
+    'VendorContact', 'DeviceType', 'WebUrl', 'CheckType', 'Port',
+    'SnmpVersion', 'SnmpUser', 'SnmpAuthProto', 'SnmpAuthPass', 'SnmpPrivProto', 'SnmpPrivPass',
+    'ObrEnabled', 'ObrPassword', 'ObrStatus', 'Remote',
+    'UplinkPort', 'AutoUplinkPort', 'PortTraffic', 'PortNames'
+)
+
+# 機器ごとの表 ($DeviceTableNames) から、指定した IP の行を消す。$syncHash.Devices と接続先 (connectedTo) の参照は変えない
+function Remove-DeviceTableEntries {
+    param([string[]]$Ips)
+    foreach ($name in $DeviceTableNames) {
+        $table = $syncHash[$name]
+        if ($null -eq $table) { continue }   # 古い版の設定から起動したなど、表がまだ作られていないとき
+        foreach ($ip in $Ips) {
+            if ($table.ContainsKey($ip)) { $table.Remove($ip) }
+        }
+    }
+}
+
+# 機器を監視の一覧と、機器ごとの表から消す。1 台の削除 (/api/devices/delete) と一括削除 (/api/devices/bulk-action の delete) の共通の処理
+# 入力: $Ips = 消す機器の IP の配列
+# 結果: $syncHash.Devices から外し、下の $tableNames の表からその機器の行を消す。
+#       残った機器の接続先 (connectedTo) からも消した機器を外す
+#       (残ると構成図で存在しない親を指し続け、リンク追加時の「親は最大2台」の枠も1つ埋まったままになる)。
+# なぜ 1 か所にまとめたか: 以前は 2 つの削除の処理が、それぞれ別の表の一覧を持っていて食い違っていた
+#   (1 台の削除では SNMP の認証情報や OBR の設定が、一括削除では保守連絡先などが、消えずに残っていた)。
+#   残った値は、同じ IP の機器を登録し直したときに、項目を省いた取り込み (CSV など) で引き継がれてしまう。
+# 変更するときの注意:
+#   - 機器ごとの表を新しく増やしたら、上の $DeviceTableNames に名前を足すこと (足さないと削除しても値が残る)。
+#   - 呼び出す側で $syncHash.DevicesLock を取ってから呼ぶこと (この関数は鍵を取らない)。
+#   - devices.json への保存と CSV の削除は呼び出す側で行う。
+function Remove-DevicesFromSyncHash {
+    param([string[]]$Ips)
+    # 配列は途中の要素だけを消せないので、消す機器以外で作り直して入れ替える
+    $kept = [System.Collections.Generic.List[string]]::new()
+    foreach ($d in $syncHash.Devices) {
+        if ($Ips -notcontains $d) { $kept.Add($d) }
+    }
+    $syncHash.Devices = $kept.ToArray()
+
+    Remove-DeviceTableEntries -Ips $Ips
+
+    foreach ($ctKey in @($syncHash.ConnectedTo.Keys)) {
+        $ctVal = [string]$syncHash.ConnectedTo[$ctKey]
+        if ([string]::IsNullOrWhiteSpace($ctVal)) { continue }
+        $parts = @($ctVal -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+        $remaining = @($parts | Where-Object { $Ips -notcontains $_ })
+        if ($remaining.Count -ne $parts.Count) {
+            $syncHash.ConnectedTo[$ctKey] = ($remaining -join ',')
+        }
+    }
+}
+
 Register-ApiRoute "GET" "/api/devices" {
     # 【機器の一覧】画面が機器の一覧と設定を読み込むための窓口
     # 入力: なし  結果: { devices: [機器 1 台分の設定, ...] }
@@ -229,47 +287,14 @@ Register-ApiRoute "POST" "/api/devices/delete" {
     # 【機器の削除】1 台を監視から外し、その機器の CSV も消す
     # 入力: { ip }  結果: 成功 { status: "success" } / ip が無いとき 400
     # 手順: 一覧と各表から消す → 他の機器の接続先からも外す → devices.json に保存 → CSV を削除 → 操作履歴に記録
-    # 変更するときの注意: 機器ごとの表を新しく増やしたら、ここと /api/devices/bulk-action の delete にも消す処理を足すこと
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $jsonBody = $reader.ReadToEnd()
-    $payload = $jsonBody | ConvertFrom-Json
+    # 変更するときの注意: 機器ごとの表を新しく増やしたら、Remove-DevicesFromSyncHash の $tableNames に足すこと (一括削除も同じ関数を使う)
+    $payload = Read-JsonRequestBody $request
 
     if ($payload.ip) {
         $ipToRemove = $payload.ip.Trim()
         [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
         try {
-            # 配列は途中の要素だけを消せないので、消す機器以外で作り直して入れ替える
-            $newArr = [System.Collections.Generic.List[string]]::new()
-            foreach ($d in $syncHash.Devices) {
-                if ($d -ne $ipToRemove) { $newArr.Add($d) }
-            }
-            $syncHash.Devices = $newArr.ToArray()
-            
-            if ($syncHash.Community.ContainsKey($ipToRemove)) { $syncHash.Community.Remove($ipToRemove) }
-            if ($syncHash.DeviceName.ContainsKey($ipToRemove)) { $syncHash.DeviceName.Remove($ipToRemove) }
-            if ($syncHash.IsMonitored.ContainsKey($ipToRemove)) { $syncHash.IsMonitored.Remove($ipToRemove) }
-            if ($syncHash.Group.ContainsKey($ipToRemove)) { $syncHash.Group.Remove($ipToRemove) }
-            if ($syncHash.Image.ContainsKey($ipToRemove)) { $syncHash.Image.Remove($ipToRemove) }
-            if ($syncHash.ConnectedTo.ContainsKey($ipToRemove)) { $syncHash.ConnectedTo.Remove($ipToRemove) }
-            if ($syncHash.History.ContainsKey($ipToRemove)) { $syncHash.History.Remove($ipToRemove) }
-            
-            if ($syncHash.VendorContact.ContainsKey($ipToRemove)) { $syncHash.VendorContact.Remove($ipToRemove) }
-            if ($syncHash.DeviceType.ContainsKey($ipToRemove)) { $syncHash.DeviceType.Remove($ipToRemove) }
-            if ($syncHash.WebUrl.ContainsKey($ipToRemove)) { $syncHash.WebUrl.Remove($ipToRemove) }
-            if ($syncHash.CheckType.ContainsKey($ipToRemove)) { $syncHash.CheckType.Remove($ipToRemove) }
-            if ($syncHash.Port.ContainsKey($ipToRemove)) { $syncHash.Port.Remove($ipToRemove) }
-
-            # 他の機器の接続先から削除した機器を外す
-            # (残ると構成図で存在しない親を指し続け、リンク追加時の「親は最大2台」の枠も1つ埋まったままになる)
-            foreach ($ctKey in @($syncHash.ConnectedTo.Keys)) {
-                $ctVal = [string]$syncHash.ConnectedTo[$ctKey]
-                if ([string]::IsNullOrWhiteSpace($ctVal)) { continue }
-                $parts = @($ctVal -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
-                if ($parts -contains $ipToRemove) {
-                    $syncHash.ConnectedTo[$ctKey] = (@($parts | Where-Object { $_ -ne $ipToRemove }) -join ',')
-                }
-            }
-
+            Remove-DevicesFromSyncHash -Ips @($ipToRemove)
             Save-DevicesJson
         }
         finally {
@@ -313,9 +338,7 @@ Register-ApiRoute "POST" "/api/device" {
     # 入力: { ip, name, community, group, enabled, SNMP・OBR の設定, x, y など }  結果: 成功 { status: "success" } / IP が不正なとき 400
     # 変更するときの注意: 送らなかった項目は、登録済みの値を残さず標準値に戻す (ip と x・y を除く)。
     # 一部の項目だけを変えたいときは /api/device/edit を使う
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $jsonBody = $reader.ReadToEnd()
-    $payload = $jsonBody | ConvertFrom-Json
+    $payload = Read-JsonRequestBody $request
 
     if ($payload.ip) {
         $ip = $payload.ip.Trim()
@@ -411,9 +434,7 @@ Register-ApiRoute "POST" "/api/devices/bulk" {
     # 【機器の一括登録・更新】複数台をまとめて登録する。登録済みの機器は上書きする
     # 入力: 機器の配列 (形は /api/device と同じ)  結果: 成功 { status: "success" } / 本文が無いとき 400
     # /api/device と違い、送らなかった項目は今の値を残す。IP の形が不正な行は、エラーにせず飛ばす
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $jsonBody = $reader.ReadToEnd()
-    $payload = $jsonBody | ConvertFrom-Json
+    $payload = Read-JsonRequestBody $request
 
     if ($null -ne $payload) {
         $ipRegex = '^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$'
@@ -546,9 +567,7 @@ Register-ApiRoute "POST" "/api/device/edit" {
     # 送らなくても今の値が残る項目: SNMP・OBR・保守連絡先・種類・URL・監視方式・ポート・リモート設定
     # 送らないと標準値に戻る項目: community・name・group・enabled・image・connectedTo。画面からは必ず送ること
     # 変更するときの注意: 機器ごとの表を新しく増やしたら、下の「IP アドレスの変更」にも移し替えの処理を足すこと
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $jsonBody = $reader.ReadToEnd()
-    $payload = $jsonBody | ConvertFrom-Json
+    $payload = Read-JsonRequestBody $request
 
     if ($payload.oldIp -and $payload.newIp) {
         $oldIp = $payload.oldIp.Trim()
@@ -658,39 +677,17 @@ Register-ApiRoute "POST" "/api/device/edit" {
                             })
                     }
 
-                    # 古い IP の項目を消す。新しい IP の値は、このあとの共通の処理で入れる
+                    # 新しい IP へ引き継ぐもの (構成図の位置・リモート管理の設定) を、古い IP の行を消す前に写す。
+                    # ほかの項目は、このあとの共通の処理で、画面から届いた値を新しい IP に入れる
+                    foreach ($carryName in @('X', 'Y', 'Remote')) {
+                        $carryTable = $syncHash[$carryName]
+                        if ($carryTable -and $carryTable.ContainsKey($oldIp)) { $carryTable[$newIp] = $carryTable[$oldIp] }
+                    }
+
+                    # 古い IP の行を消す。監視の状態 (Status / Traffic) は、新しい IP で監視の処理が作り直す
                     if ($syncHash.Status.ContainsKey($oldIp)) { $syncHash.Status.Remove($oldIp) }
                     if ($syncHash.Traffic.ContainsKey($oldIp)) { $syncHash.Traffic.Remove($oldIp) }
-                    
-                    if ($syncHash.Community.ContainsKey($oldIp)) { $syncHash.Community.Remove($oldIp) }
-                    if ($syncHash.DeviceName.ContainsKey($oldIp)) { $syncHash.DeviceName.Remove($oldIp) }
-                    if ($syncHash.Group.ContainsKey($oldIp)) { $syncHash.Group.Remove($oldIp) }
-                    if ($syncHash.IsMonitored.ContainsKey($oldIp)) { $syncHash.IsMonitored.Remove($oldIp) }
-                    if ($syncHash.Image.ContainsKey($oldIp)) { $syncHash.Image.Remove($oldIp) }
-                    if ($syncHash.ConnectedTo.ContainsKey($oldIp)) { $syncHash.ConnectedTo.Remove($oldIp) }
-                    
-                    if ($syncHash.SnmpVersion.ContainsKey($oldIp)) { $syncHash.SnmpVersion.Remove($oldIp) }
-                    if ($syncHash.SnmpUser.ContainsKey($oldIp)) { $syncHash.SnmpUser.Remove($oldIp) }
-                    if ($syncHash.SnmpAuthProto.ContainsKey($oldIp)) { $syncHash.SnmpAuthProto.Remove($oldIp) }
-                    if ($syncHash.SnmpAuthPass.ContainsKey($oldIp)) { $syncHash.SnmpAuthPass.Remove($oldIp) }
-                    if ($syncHash.SnmpPrivProto.ContainsKey($oldIp)) { $syncHash.SnmpPrivProto.Remove($oldIp) }
-                    if ($syncHash.SnmpPrivPass.ContainsKey($oldIp)) { $syncHash.SnmpPrivPass.Remove($oldIp) }
-                    foreach ($obrTable in @($syncHash.ObrEnabled, $syncHash.ObrPassword, $syncHash.ObrStatus)) { if ($obrTable.ContainsKey($oldIp)) { $obrTable.Remove($oldIp) } }
-
-                    if ($syncHash.X.ContainsKey($oldIp)) {
-                        $syncHash.X[$newIp] = $syncHash.X[$oldIp]
-                        $syncHash.X.Remove($oldIp)
-                    }
-                    if ($syncHash.Y.ContainsKey($oldIp)) {
-                        $syncHash.Y[$newIp] = $syncHash.Y[$oldIp]
-                        $syncHash.Y.Remove($oldIp)
-                    }
-
-                    if ($syncHash.Remote -and $syncHash.Remote.ContainsKey($oldIp)) {
-                        $oldRemote = $syncHash.Remote[$oldIp]
-                        $syncHash.Remote.Remove($oldIp)
-                        $syncHash.Remote[$newIp] = $oldRemote
-                    }
+                    Remove-DeviceTableEntries -Ips @($oldIp)
                 }
             }
 
@@ -753,12 +750,7 @@ Register-ApiRoute "POST" "/api/device/edit" {
             }
 
             if ($oldIp -ne $newIp) {
-                if ($syncHash.VendorContact.ContainsKey($oldIp)) { $syncHash.VendorContact.Remove($oldIp) }
-                if ($syncHash.DeviceType.ContainsKey($oldIp)) { $syncHash.DeviceType.Remove($oldIp) }
-                if ($syncHash.WebUrl.ContainsKey($oldIp)) { $syncHash.WebUrl.Remove($oldIp) }
-                if ($syncHash.CheckType.ContainsKey($oldIp)) { $syncHash.CheckType.Remove($oldIp) }
-                if ($syncHash.Port.ContainsKey($oldIp)) { $syncHash.Port.Remove($oldIp) }
-
+                # (古い IP の行は、上の Remove-DeviceTableEntries で消してある)
                 # 他の機器の接続先 (connectedTo) に旧IPが残っていると構成図のリンクが消えるため新IPへ付け替える
                 foreach ($ctKey in @($syncHash.ConnectedTo.Keys)) {
                     $ctVal = [string]$syncHash.ConnectedTo[$ctKey]
@@ -790,9 +782,7 @@ Register-ApiRoute "POST" "/api/device/edit" {
 Register-ApiRoute "POST" "/api/devices/reorder" {
     # 【並び順とグループの保存】入力: 新しい順の配列 [{ ip, group }, ...]  結果: { status: "success" } / 本文が無いとき 400
     # 変更するときの注意: group を省くと「グループなし」になるので、画面からは今のグループも送ること
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $jsonBody = $reader.ReadToEnd()
-    $payload = $jsonBody | ConvertFrom-Json
+    $payload = Read-JsonRequestBody $request
 
     if ($null -ne $payload) {
         [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
@@ -839,9 +829,7 @@ Register-ApiRoute "POST" "/api/devices/reorder" {
 Register-ApiRoute "POST" "/api/devices/positions" {
     # 【構成図の位置の保存】入力: [{ ip, x, y }, ...]  結果: { status: "success" } / 本文が無いとき 400
     # -Routine を付けると、変更前の控え (スナップショット) を作る間隔が 60 秒以上あく
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $jsonBody = $reader.ReadToEnd()
-    $payload = $jsonBody | ConvertFrom-Json
+    $payload = Read-JsonRequestBody $request
 
     if ($null -ne $payload) {
         [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
@@ -867,9 +855,7 @@ Register-ApiRoute "POST" "/api/devices/positions" {
 
 Register-ApiRoute "POST" "/api/device/toggle" {
     # 【監視のオン・オフの切り替え】入力: { ip }  結果: { status, enabled: 切り替え後の値 } / 未登録は 404、ip が無いときは 400
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $jsonBody = $reader.ReadToEnd()
-    $payload = $jsonBody | ConvertFrom-Json
+    $payload = Read-JsonRequestBody $request
 
     if ($payload.ip) {
         $ipToToggle = $payload.ip.Trim()
@@ -897,9 +883,7 @@ Register-ApiRoute "POST" "/api/devices/import" {
     # 【機器一覧の取り込み】今の機器をすべて消して、届いた一覧に置き換える (追加ではなく入れ替え)
     # 入力: 機器の配列  結果: { status, count: 取り込んだ台数 } / 有効な機器が 1 台も無いとき 400
     # 有効な機器が 1 台も無ければ何も消さない。間違ったファイルで一覧が空にならないようにするため
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $jsonBody = $reader.ReadToEnd()
-    $payload = $jsonBody | ConvertFrom-Json
+    $payload = Read-JsonRequestBody $request
 
     if ($null -ne $payload) {
         $ipRegex = '^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$'
@@ -980,9 +964,7 @@ Register-ApiRoute "POST" "/api/devices/import" {
 }
 
 Register-ApiRoute "POST" "/api/devices/bulk-action" {
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $jsonBody = $reader.ReadToEnd()
-    $payload = $jsonBody | ConvertFrom-Json
+    $payload = Read-JsonRequestBody $request
 
     if ($payload.ips -and $payload.action) {
         # 【複数の機器への一括操作】入力: { ips: [...], action, group }  結果: { status: "success" } / ips か action が無いとき、知らない action のとき 400
@@ -1011,44 +993,8 @@ Register-ApiRoute "POST" "/api/devices/bulk-action" {
                 }
             }
             elseif ($action -eq "delete") {
-                $newArr = [System.Collections.Generic.List[string]]::new()
-                foreach ($d in $syncHash.Devices) {
-                    if (-not $ips.Contains($d)) {
-                        $newArr.Add($d)
-                    }
-                    else {
-                        if ($syncHash.Community.ContainsKey($d)) { $syncHash.Community.Remove($d) }
-                        if ($syncHash.DeviceName.ContainsKey($d)) { $syncHash.DeviceName.Remove($d) }
-                        if ($syncHash.IsMonitored.ContainsKey($d)) { $syncHash.IsMonitored.Remove($d) }
-                        if ($syncHash.Group.ContainsKey($d)) { $syncHash.Group.Remove($d) }
-                        if ($syncHash.Image.ContainsKey($d)) { $syncHash.Image.Remove($d) }
-                        if ($syncHash.ConnectedTo.ContainsKey($d)) { $syncHash.ConnectedTo.Remove($d) }
-                        if ($syncHash.History.ContainsKey($d)) { $syncHash.History.Remove($d) }
-                        if ($syncHash.X.ContainsKey($d)) { $syncHash.X.Remove($d) }
-                        if ($syncHash.Y.ContainsKey($d)) { $syncHash.Y.Remove($d) }
-                        if ($syncHash.Mac.ContainsKey($d)) { $syncHash.Mac.Remove($d) }
-                        if ($syncHash.SnmpVersion.ContainsKey($d)) { $syncHash.SnmpVersion.Remove($d) }
-                        if ($syncHash.SnmpUser.ContainsKey($d)) { $syncHash.SnmpUser.Remove($d) }
-                        if ($syncHash.SnmpAuthProto.ContainsKey($d)) { $syncHash.SnmpAuthProto.Remove($d) }
-                        if ($syncHash.SnmpAuthPass.ContainsKey($d)) { $syncHash.SnmpAuthPass.Remove($d) }
-                        if ($syncHash.SnmpPrivProto.ContainsKey($d)) { $syncHash.SnmpPrivProto.Remove($d) }
-                        if ($syncHash.SnmpPrivPass.ContainsKey($d)) { $syncHash.SnmpPrivPass.Remove($d) }
-                        foreach ($obrTable in @($syncHash.ObrEnabled, $syncHash.ObrPassword, $syncHash.ObrStatus)) { if ($obrTable.ContainsKey($d)) { $obrTable.Remove($d) } }
-                        if ($syncHash.Remote -and $syncHash.Remote.ContainsKey($d)) { $syncHash.Remote.Remove($d) }
-                    }
-                }
-                $syncHash.Devices = $newArr.ToArray()
-
-                # 残った機器の接続先から、一括削除した機器を外す (単体削除と同じ扱い)
-                foreach ($ctKey in @($syncHash.ConnectedTo.Keys)) {
-                    $ctVal = [string]$syncHash.ConnectedTo[$ctKey]
-                    if ([string]::IsNullOrWhiteSpace($ctVal)) { continue }
-                    $parts = @($ctVal -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
-                    $kept = @($parts | Where-Object { -not $ips.Contains($_) })
-                    if ($kept.Count -ne $parts.Count) {
-                        $syncHash.ConnectedTo[$ctKey] = ($kept -join ',')
-                    }
-                }
+                # 1 台の削除と同じ処理 (消す表の一覧は Remove-DevicesFromSyncHash の 1 か所にある)
+                Remove-DevicesFromSyncHash -Ips @($ips | ForEach-Object { [string]$_ })
             }
             elseif ($action -eq "change-group") {
                 $newGroup = if ($null -ne $payload.group) { $payload.group.Trim() } else { "" }

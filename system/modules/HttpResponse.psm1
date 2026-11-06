@@ -1,9 +1,37 @@
 ﻿# ==============================================================================
-# HttpResponse.psm1 - 逕ｻ髱｢ (繝悶Λ繧ｦ繧ｶ) 縺ｸ縺ｮ蠢懃ｭ斐・菴懊ｊ譁ｹ
+# HttpResponse.psm1 - 画面 (ブラウザ) との受け渡しの部品
 # ==============================================================================
-# 縲仙・蠢・・髄縺代・邁｡蜊倥↑隗｣隱ｬ縲・# 繧ｵ繝ｼ繝舌・縺檎判髱｢縺ｸ霑斐☆繝・・繧ｿ縺ｮ蠖｢繧偵◎繧阪∴繧九◆繧√・驛ｨ蜩√〒縺吶・#   - Write-JsonResponse: 繝・・繧ｿ繧・JSON 縺ｫ縺励※霑斐＠縲∵磁邯壹ｒ髢峨§繧・#   - Get-MimeType: 繝輔ぃ繧､繝ｫ縺ｮ諡｡蠑ｵ蟄舌°繧峨√ヶ繝ｩ繧ｦ繧ｶ縺ｸ莨昴∴繧九後ヵ繧｡繧､繝ｫ縺ｮ遞ｮ鬘槭阪ｒ豎ｺ繧√ｋ
+# 【初心者向けの簡単な解説】
+# サーバーが画面から受け取るデータと、画面へ返すデータの形をそろえるための部品です。
+#   - Read-JsonRequestBody: 画面から送られてきた本文 (JSON) を読み、PowerShell のデータにする
+#   - Write-JsonResponse: データを JSON にして返し、接続を閉じる
+#   - Get-MimeType: ファイルの拡張子から、ブラウザへ伝える「ファイルの種類」を決める
 #
-# 縲仙､画峩縺吶ｋ縺ｨ縺阪・豕ｨ諢上・# - Write-JsonResponse 縺ｯ譎る俣縺ｮ縺九°繧・API 縺ｮ蛻･繧ｹ繝ｬ繝・ラ () 縺ｧ繧ゆｽｿ縺・∪縺吶・#   Server.ps1 縺後％縺ｮ髢｢謨ｰ縺ｮ荳ｭ霄ｫ繧貞挨繧ｹ繝ｬ繝・ラ縺ｸ蜀吶＠縺ｦ縺・ｋ縺ｮ縺ｧ縲√⊇縺九・繝｢繧ｸ繝･繝ｼ繝ｫ縺ｮ髢｢謨ｰ繧貞他縺ｰ縺ｪ縺・〒縺上□縺輔＞縲・# ==============================================================================
+# 【変更するときの注意】
+# - Write-JsonResponse は、時間のかかる API の別スレッド (Start-BackgroundScript) でも使います。
+#   Server.ps1 がこの関数の中身を別スレッドへ写しているので、ほかのモジュールの関数を呼ばないでください。
+# - 以前は Server.ps1 にも同じ名前の関数があり、こちらを上書きしていました (JSON にする深さなどが違っていた)。
+#   今はここだけが使われます。Server.ps1 に同じ名前の関数を作り直さないでください。
+# ==============================================================================
+
+function Read-JsonRequestBody {
+    <#
+    .SYNOPSIS
+        画面から送られてきた要求の本文を UTF-8 で読み、JSON として PowerShell のデータに変換します。
+    .OUTPUTS
+        変換したデータ。本文が空のときは $null。本文が JSON でないときは例外になります
+        (受付のループが 500 として返すので、呼び出し側で特別な処理は要りません)。
+    .NOTES
+        なぜ 1 か所にまとめたか: 以前は API ごとに同じ 3 行 (読む → 文字列にする → 変換する) が 20 か所ほど並んでいました。
+        本文をそのまま使う API (ファイルに保存するもの・空の本文を許すもの) は、この関数を使わずに読んでいます。
+        配列で届いた本文 (例: 機器の一括登録) は、1 件でも配列のまま返します (「,」はそのための書き方)。
+        本文は 1 回しか読めないので、同じ要求で 2 回呼ばないでください。
+    #>
+    param([Parameter(Mandatory = $true)]$Request)
+    $reader = New-Object System.IO.StreamReader($Request.InputStream, [System.Text.Encoding]::UTF8)
+    $body = $reader.ReadToEnd()
+    return , ($body | ConvertFrom-Json)
+}
 
 function Write-JsonResponse {
     <#
@@ -12,6 +40,7 @@ function Write-JsonResponse {
     .NOTES
         相手が先に切断していても処理を止めないよう、失敗は例外にしません。
         この関数のあとは同じ応答に書き込めないので、呼び出し側はすぐに処理を終えてください。
+        深さ (-Depth 10) を浅くすると、入れ子の深いデータ (機器の状態のポートごとのエラー数など) が文字列に化けます。
     #>
     param(
         $response,
@@ -34,6 +63,8 @@ function Write-JsonResponse {
 function Get-MimeType {
     # 拡張子 (".html" など) から、ブラウザへ伝えるファイルの種類を返す。知らない拡張子はダウンロード扱いにする
     # 応答に nosniff を付けているので、.js や .css の種類が違うとブラウザが読み込みを拒否する
+    # 文字コードも HTTP ヘッダーで明示する (index.html は冒頭の長い解説コメントにより <meta charset> が
+    # 先頭 1024 バイトより後ろにあり、ブラウザによっては文字コードの推定や再読み込みが起きていたため)
     param([string]$ext)
     switch ($ext.ToLower()) {
         ".html" { "text/html; charset=utf-8" }
@@ -51,4 +82,4 @@ function Get-MimeType {
     }
 }
 
-Export-ModuleMember -Function Write-JsonResponse, Get-MimeType
+Export-ModuleMember -Function Read-JsonRequestBody, Write-JsonResponse, Get-MimeType

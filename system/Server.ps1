@@ -762,7 +762,66 @@ $syncHash.HeartbeatTimeoutSec = 600  # ブラウザのバックグラウンド�
 $syncHash.DevicesLock = [object]::new()  # Issue 5: デバイス設定保存専用ロックオブジェクト（$syncHash全体ロックを回避）
 $syncHash.Listener = $null   # will be set after listener creation
 $syncHash.PSScriptRoot = $PSScriptRoot
- 
+
+# ─────────────────────────────────────────
+# devices.json の 1 機器分を $syncHash の全項目へ読み込む
+# 入力: $d = devices.json の 1 機器分 (ConvertFrom-Json の結果、またはハッシュテーブル)
+# 結果: 読み込んだ機器の IP。IP が空なら何もせず $null
+# 使う場所: 起動時の読み込み (この下)、設定の復元 (api\Settings.ps1)、機器の取り込み (api\Devices.ps1)
+# なぜ 1 か所にまとめたか:
+#   - 以前の復元・取り込みは名前・グループ等の一部しか読み込まず、次の保存でトラブルメモ・TCP 監視・リモート設定等が消えていた。
+#   - 以前は起動時の読み込みにも同じ 35 行の写しがあり、空文字の扱い (空の SNMP の版を "v2c" に戻すか) などが食い違っていた。
+# 変更するときの注意:
+#   - 機器の項目を増やしたら、ここと ConfigStore.psm1 の Save-DevicesJson (保存) の両方に足すこと。
+#   - 起動時の読み込みより前に定義する必要がある (PowerShell は実行がたどり着くまで関数を作らないため)。
+#     中で使う Unprotect-SecretOrKeep / Protect-SecretOrKeep は、さらに上で定義している。
+# ─────────────────────────────────────────
+function Set-DeviceRecordInSyncHash($d) {
+    $ip = ([string]$d.ip).Trim()
+    if ([string]::IsNullOrWhiteSpace($ip)) { return $null }
+    $syncHash.Community[$ip] = if ($d.community) { ([string]$d.community).Trim() } else { "public" }
+    $syncHash.DeviceName[$ip] = if ($d.name) { ([string]$d.name).Trim() } else { $ip }
+    $syncHash.IsMonitored[$ip] = if ($null -ne $d.enabled) { [bool]$d.enabled } else { $true }
+    $syncHash.Group[$ip] = if ($null -ne $d.group) { ([string]$d.group).Trim() } else { "" }
+    $syncHash.Image[$ip] = if ($null -ne $d.image) { [string]$d.image } else { "" }
+    $syncHash.ConnectedTo[$ip] = if ($null -ne $d.connectedTo) { ([string]$d.connectedTo).Trim() } else { "" }
+    $syncHash.UplinkPort[$ip] = if ($null -ne $d.uplinkPort) { ([string]$d.uplinkPort).Trim() } else { "" }
+    $syncHash.X[$ip] = if ($null -ne $d.x) { $d.x } else { $null }
+    $syncHash.Y[$ip] = if ($null -ne $d.y) { $d.y } else { $null }
+    $syncHash.Mac[$ip] = if ($null -ne $d.mac) { [string]$d.mac } else { "" }
+    $syncHash.VendorContact[$ip] = if ($null -ne $d.vendorContact) { [string]$d.vendorContact } else { "" }
+    $syncHash.DeviceType[$ip] = if ($null -ne $d.deviceType) { [string]$d.deviceType } else { "network" }
+    $syncHash.WebUrl[$ip] = if ($null -ne $d.webUrl) { [string]$d.webUrl } else { "" }
+    $syncHash.CheckType[$ip] = if ($d.checkType) { [string]$d.checkType } else { "icmp" }
+    $syncHash.Port[$ip] = if ($null -ne $d.port) { [int]$d.port } else { 0 }
+    # SNMP の設定。パスワードは暗号化した形 (enc:...) で保存されているので、使える形に戻して持つ
+    $syncHash.SnmpVersion[$ip] = if ($d.snmpVersion) { [string]$d.snmpVersion } else { "v2c" }
+    $syncHash.SnmpUser[$ip] = if ($null -ne $d.snmpUser) { [string]$d.snmpUser } else { "" }
+    $syncHash.SnmpAuthProto[$ip] = if ($d.snmpAuthProto) { [string]$d.snmpAuthProto } else { "none" }
+    $syncHash.SnmpAuthPass[$ip] = if ($null -ne $d.snmpAuthPass) { Unprotect-SecretOrKeep ([string]$d.snmpAuthPass) } else { "" }
+    $syncHash.SnmpPrivProto[$ip] = if ($d.snmpPrivProto) { [string]$d.snmpPrivProto } else { "none" }
+    $syncHash.SnmpPrivPass[$ip] = if ($null -ne $d.snmpPrivPass) { Unprotect-SecretOrKeep ([string]$d.snmpPrivPass) } else { "" }
+    # OBR のパスワードは、メモリ上でも暗号化した形で持つ (平文で書かれた古いファイルも、ここで暗号化する)
+    $syncHash.ObrEnabled[$ip] = if ($null -ne $d.obrEnabled) { [bool]$d.obrEnabled } else { $false }
+    $syncHash.ObrPassword[$ip] = if ($d.obrPassword) { Protect-SecretOrKeep ([string]$d.obrPassword) } else { "" }
+    # リモート管理の設定は、項目を選ばずそのまま持つ (新しい項目を増やしても読み落とさないように)
+    if (-not $syncHash.Remote) { $syncHash.Remote = [hashtable]::Synchronized(@{}) }
+    if ($null -ne $d.remote) {
+        $rHash = @{}
+        if ($d.remote -is [System.Collections.IDictionary]) {
+            foreach ($k in $d.remote.Keys) { $rHash[$k] = $d.remote[$k] }
+        }
+        elseif ($null -ne $d.remote.PSObject) {
+            foreach ($p in $d.remote.PSObject.Properties) { $rHash[$p.Name] = $p.Value }
+        }
+        $syncHash.Remote[$ip] = $rHash
+    }
+    elseif ($syncHash.Remote.ContainsKey($ip)) {
+        $syncHash.Remote.Remove($ip)
+    }
+    return $ip
+}
+
 $cleanLines = [System.Collections.Generic.List[string]]::new()
 if (Test-Path $devicesFileJson) {
     try {
@@ -780,43 +839,7 @@ Write-Host "[ERROR] devices.json and all snapshots are unreadable. Device saving
                 # 同じIPが複数行あると二重に監視・表示されるため最初の1件だけ使う
                 if (-not [string]::IsNullOrWhiteSpace($ip) -and -not $cleanLines.Contains($ip)) {
                     $cleanLines.Add($ip)
-                    $syncHash.Community[$ip] = if ($null -ne $d.community) { [string]$d.community } else { "public" }
-                    $syncHash.DeviceName[$ip] = if ($null -ne $d.name) { [string]$d.name } else { $ip }
-                    $syncHash.IsMonitored[$ip] = if ($null -ne $d.enabled) { [bool]$d.enabled } else { $true }
-                    $syncHash.Group[$ip] = if ($null -ne $d.group) { [string]$d.group } else { "" }
-                    $syncHash.Image[$ip] = if ($null -ne $d.image) { [string]$d.image } else { "" }
-                    $syncHash.ConnectedTo[$ip] = if ($null -ne $d.connectedTo) { [string]$d.connectedTo } else { "" }
-                    $syncHash.UplinkPort[$ip] = if ($null -ne $d.uplinkPort) { ([string]$d.uplinkPort).Trim() } else { "" }
-                    $syncHash.X[$ip] = if ($null -ne $d.x) { $d.x } else { $null }
-                    $syncHash.Y[$ip] = if ($null -ne $d.y) { $d.y } else { $null }
-                    $syncHash.Mac[$ip] = if ($null -ne $d.mac) { [string]$d.mac } else { "" }
-                    $syncHash.VendorContact[$ip] = if ($null -ne $d.vendorContact) { [string]$d.vendorContact } else { "" }
-                    $syncHash.DeviceType[$ip] = if ($null -ne $d.deviceType) { [string]$d.deviceType } else { "network" }
-                    $syncHash.WebUrl[$ip] = if ($null -ne $d.webUrl) { [string]$d.webUrl } else { "" }
-                    $syncHash.CheckType[$ip] = if ($null -ne $d.checkType) { [string]$d.checkType } else { "icmp" }
-                    $syncHash.Port[$ip] = if ($null -ne $d.port) { [int]$d.port } else { 0 }
-                        
-                    # Load SNMPv3 parameters (DPAPI自動復号)
-                    $syncHash.SnmpVersion[$ip] = if ($null -ne $d.snmpVersion) { [string]$d.snmpVersion } else { "v2c" }
-                    $syncHash.SnmpUser[$ip] = if ($null -ne $d.snmpUser) { [string]$d.snmpUser } else { "" }
-                    $syncHash.SnmpAuthProto[$ip] = if ($null -ne $d.snmpAuthProto) { [string]$d.snmpAuthProto } else { "none" }
-                    $syncHash.SnmpAuthPass[$ip] = if ($null -ne $d.snmpAuthPass) { Unprotect-SecretOrKeep ([string]$d.snmpAuthPass) } else { "" }
-$syncHash.SnmpPrivProto[$ip] = if ($null -ne $d.snmpPrivProto) { [string]$d.snmpPrivProto } else { "none" }
-                    $syncHash.SnmpPrivPass[$ip] = if ($null -ne $d.snmpPrivPass) { Unprotect-SecretOrKeep ([string]$d.snmpPrivPass) } else { "" }
-                    $syncHash.ObrEnabled[$ip] = if ($null -ne $d.obrEnabled) { [bool]$d.obrEnabled } else { $false }
-                    $syncHash.ObrPassword[$ip] = if ($d.obrPassword) { Protect-SecretOrKeep ([string]$d.obrPassword) } else { "" }
-
-                    # Load Remote execution configuration
-                    if ($null -ne $d.remote) {
-                        $rHash = @{}
-                        if ($d.remote -is [System.Collections.IDictionary]) {
-                            foreach ($k in $d.remote.Keys) { $rHash[$k] = $d.remote[$k] }
-                        }
-                        elseif ($null -ne $d.remote.PSObject) {
-                            foreach ($p in $d.remote.PSObject.Properties) { $rHash[$p.Name] = $p.Value }
-                        }
-                        $syncHash.Remote[$ip] = $rHash
-                    }
+                    $null = Set-DeviceRecordInSyncHash $d
                 }
             }
         }
@@ -1138,6 +1161,24 @@ $snmpHelpersScript = {
                 Write-Verbose "SNMPv2 Walk Error for ${IP}: $($_.ToString())"
             }
         }
+    }
+
+    # 機器 1 台に、その機器の SNMP の設定 (コミュニティ名・v2c / v3 の認証) で Walk する。読めなければ空の配列
+    # 目的: SNMP の取得ループ (通信量・エラー数) と SNMP 詳細のループ (速度・隣接機器・無線・MAC アドレス表・ポート名) が、
+    #   同じ設定の読み方を使い回すため。以前は問い合わせごとに 6〜7 行の同じ読み方と、認証情報を並べた長い呼び出しが
+    #   書かれていて、v3 の項目を増やすときに直し漏れが起きやすかった。
+    # 入力: ip = 機器の IP、oid = 読み始める項目の番号、timeout = 1 回の問い合わせを待つ時間 (ミリ秒)
+    # 変更時の注意: SNMP の設定の項目を増やすときは、ここだけ直せばよい ($syncHash の表から読むので、呼び出し側は変えなくてよい)。
+    function Invoke-DeviceWalk {
+        param([string]$ip, [string]$oid, [int]$timeout = 2000)
+        $comm = if ($syncHash.Community.ContainsKey($ip)) { $syncHash.Community[$ip] } else { 'public' }
+        $version = if ($syncHash.SnmpVersion.ContainsKey($ip)) { $syncHash.SnmpVersion[$ip] } else { "v2c" }
+        $user = if ($syncHash.SnmpUser.ContainsKey($ip)) { $syncHash.SnmpUser[$ip] } else { "" }
+        $authProto = if ($syncHash.SnmpAuthProto.ContainsKey($ip)) { $syncHash.SnmpAuthProto[$ip] } else { "none" }
+        $authPass = if ($syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
+        $privProto = if ($syncHash.SnmpPrivProto.ContainsKey($ip)) { $syncHash.SnmpPrivProto[$ip] } else { "none" }
+        $privPass = if ($syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
+        return @(Invoke-SnmpWalkUnified -IP $ip -Community $comm -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart $oid -TimeOut $timeout -ErrorAction SilentlyContinue)
     }
 }
 
@@ -2195,34 +2236,27 @@ $snmpScriptBlock = {
                     }
                 }
                 
-                $comm = if ($syncHash.Community.ContainsKey($ip)) { $syncHash.Community[$ip] } else { "public" }
-                # 応答がある機器 (正常・警告) は通信量を取得する
+                # 応答がある機器 (正常・警告) は通信量を取得する (コミュニティ名などの SNMP の設定は Invoke-DeviceWalk が読む)
                 # (以前は「正常」のみで、揺らぎ等で「警告」になった機器は通信量が表示されなかった)
                 if ($syncHash.Status.ContainsKey($ip) -and $syncHash.Status[$ip].status -in @("Success", "Warning")) {
                     $lastSnmpQueryTime[$ip] = $now
                     try {
-                        $version = if ($syncHash.SnmpVersion.ContainsKey($ip)) { $syncHash.SnmpVersion[$ip] } else { "v2c" }
-                        $user = if ($syncHash.SnmpUser.ContainsKey($ip)) { $syncHash.SnmpUser[$ip] } else { "" }
-                        $authProto = if ($syncHash.SnmpAuthProto.ContainsKey($ip)) { $syncHash.SnmpAuthProto[$ip] } else { "none" }
-                        $authPass = if ($syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
-                        $privProto = if ($syncHash.SnmpPrivProto.ContainsKey($ip)) { $syncHash.SnmpPrivProto[$ip] } else { "none" }
-                        $privPass = if ($syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
-
                         # Initial probe (InOctets): if this times out, skip all subsequent 5 OID queries immediately (Issue 3)
-                        $inData = Invoke-SnmpWalkUnified -IP $ip -Community $comm -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart "1.3.6.1.2.1.2.2.1.10" -TimeOut 800 -ErrorAction SilentlyContinue
+                        # 待つ時間は 800 ミリ秒 (5 秒ごとに全機器を回るため、詳細のループの 2 秒より短くしている)
+                        $inData = Invoke-DeviceWalk -ip $ip -oid "1.3.6.1.2.1.2.2.1.10" -timeout 800
                         if (-not $inData) {
                             $snmpFailedDevices[$ip] = [int]($snmpFailedDevices[$ip]) + 1
                             Set-TrafficUnavailable $ip "-"
                             continue
                         }
 
-                        $outData = Invoke-SnmpWalkUnified -IP $ip -Community $comm -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart "1.3.6.1.2.1.2.2.1.16" -TimeOut 800 -ErrorAction SilentlyContinue
-                        
+                        $outData = Invoke-DeviceWalk -ip $ip -oid "1.3.6.1.2.1.2.2.1.16" -timeout 800
+
                         # Fetch Error and Discard counters
-                        $inErrData = Invoke-SnmpWalkUnified -IP $ip -Community $comm -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart "1.3.6.1.2.1.2.2.1.14" -TimeOut 800 -ErrorAction SilentlyContinue
-                        $outErrData = Invoke-SnmpWalkUnified -IP $ip -Community $comm -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart "1.3.6.1.2.1.2.2.1.20" -TimeOut 800 -ErrorAction SilentlyContinue
-                        $inDiscData = Invoke-SnmpWalkUnified -IP $ip -Community $comm -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart "1.3.6.1.2.1.2.2.1.13" -TimeOut 800 -ErrorAction SilentlyContinue
-                        $outDiscData = Invoke-SnmpWalkUnified -IP $ip -Community $comm -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart "1.3.6.1.2.1.2.2.1.19" -TimeOut 800 -ErrorAction SilentlyContinue
+                        $inErrData = Invoke-DeviceWalk -ip $ip -oid "1.3.6.1.2.1.2.2.1.14" -timeout 800
+                        $outErrData = Invoke-DeviceWalk -ip $ip -oid "1.3.6.1.2.1.2.2.1.20" -timeout 800
+                        $inDiscData = Invoke-DeviceWalk -ip $ip -oid "1.3.6.1.2.1.2.2.1.13" -timeout 800
+                        $outDiscData = Invoke-DeviceWalk -ip $ip -oid "1.3.6.1.2.1.2.2.1.19" -timeout 800
 
                         if ($inData -and $outData) {
                             $snmpFailedDevices[$ip] = 0
@@ -2532,21 +2566,7 @@ $snmpDetailRunspace.Open()
 $snmpDetailRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 
 $snmpDetailScriptBlock = {
-    # 機器 1 台に、その機器の SNMP の設定 (コミュニティ名・v2c / v3 の認証) で Walk する。読めなければ空の配列
-    # 目的: このループの問い合わせ (速度・隣接機器・無線・MAC アドレス表・ポート名) が、同じ設定の読み方を使い回すため。
-    #   以前は関数ごとに 6〜7 行の同じ読み方が書かれていて、v3 の項目を増やすときに直し漏れが起きやすかった。
-    # 変更時の注意: SNMP の設定の項目を増やすときは、ここと SNMP の取得ループ ($snmpScriptBlock) の 2 か所を直す。
-    function Invoke-DeviceWalk {
-        param([string]$ip, [string]$oid, [int]$timeout = 2000)
-        $comm = if ($syncHash.Community.ContainsKey($ip)) { $syncHash.Community[$ip] } else { 'public' }
-        $version = if ($syncHash.SnmpVersion.ContainsKey($ip)) { $syncHash.SnmpVersion[$ip] } else { "v2c" }
-        $user = if ($syncHash.SnmpUser.ContainsKey($ip)) { $syncHash.SnmpUser[$ip] } else { "" }
-        $authProto = if ($syncHash.SnmpAuthProto.ContainsKey($ip)) { $syncHash.SnmpAuthProto[$ip] } else { "none" }
-        $authPass = if ($syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
-        $privProto = if ($syncHash.SnmpPrivProto.ContainsKey($ip)) { $syncHash.SnmpPrivProto[$ip] } else { "none" }
-        $privPass = if ($syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
-        return @(Invoke-SnmpWalkUnified -IP $ip -Community $comm -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart $oid -TimeOut $timeout -ErrorAction SilentlyContinue)
-    }
+    # (機器の SNMP の設定で Walk する Invoke-DeviceWalk は、共通の $snmpHelpersScript にある)
 
     # Returns the highest interface speed detected on the device
     function Get-InterfaceSpeed {
@@ -3292,86 +3312,10 @@ $obrPipeline = $obrRunspace.CreatePipeline()
 $null = $obrPipeline.Commands.AddScript($obrScriptBlock)
 $obrAsyncResult = $obrPipeline.InvokeAsync()
 
-# ─────────────────────────────────────────
-# Helper: devices.json の1機器分を $syncHash の全項目へ読み込む
-# (起動時と同じ項目を復元・インポートでも読み込むための共通処理。以前の復元・インポートは
-#  名前・グループ等の一部しか読み込まず、次の保存でトラブルメモ・TCP監視・リモート設定等が消えていた)
-# ─────────────────────────────────────────
-function Set-DeviceRecordInSyncHash($d) {
-    $ip = ([string]$d.ip).Trim()
-    if ([string]::IsNullOrWhiteSpace($ip)) { return $null }
-    $syncHash.Community[$ip] = if ($d.community) { ([string]$d.community).Trim() } else { "public" }
-    $syncHash.DeviceName[$ip] = if ($d.name) { ([string]$d.name).Trim() } else { $ip }
-    $syncHash.IsMonitored[$ip] = if ($null -ne $d.enabled) { [bool]$d.enabled } else { $true }
-    $syncHash.Group[$ip] = if ($null -ne $d.group) { ([string]$d.group).Trim() } else { "" }
-    $syncHash.Image[$ip] = if ($null -ne $d.image) { [string]$d.image } else { "" }
-    $syncHash.ConnectedTo[$ip] = if ($null -ne $d.connectedTo) { ([string]$d.connectedTo).Trim() } else { "" }
-    $syncHash.UplinkPort[$ip] = if ($null -ne $d.uplinkPort) { ([string]$d.uplinkPort).Trim() } else { "" }
-    $syncHash.X[$ip] = if ($null -ne $d.x) { $d.x } else { $null }
-    $syncHash.Y[$ip] = if ($null -ne $d.y) { $d.y } else { $null }
-    $syncHash.Mac[$ip] = if ($null -ne $d.mac) { [string]$d.mac } else { "" }
-    $syncHash.VendorContact[$ip] = if ($null -ne $d.vendorContact) { [string]$d.vendorContact } else { "" }
-    $syncHash.DeviceType[$ip] = if ($null -ne $d.deviceType) { [string]$d.deviceType } else { "network" }
-    $syncHash.WebUrl[$ip] = if ($null -ne $d.webUrl) { [string]$d.webUrl } else { "" }
-    $syncHash.CheckType[$ip] = if ($d.checkType) { [string]$d.checkType } else { "icmp" }
-    $syncHash.Port[$ip] = if ($null -ne $d.port) { [int]$d.port } else { 0 }
-    $syncHash.SnmpVersion[$ip] = if ($d.snmpVersion) { [string]$d.snmpVersion } else { "v2c" }
-    $syncHash.SnmpUser[$ip] = if ($null -ne $d.snmpUser) { [string]$d.snmpUser } else { "" }
-    $syncHash.SnmpAuthProto[$ip] = if ($d.snmpAuthProto) { [string]$d.snmpAuthProto } else { "none" }
-    $syncHash.SnmpAuthPass[$ip] = if ($null -ne $d.snmpAuthPass) { Unprotect-SecretOrKeep ([string]$d.snmpAuthPass) } else { "" }
-$syncHash.SnmpPrivProto[$ip] = if ($d.snmpPrivProto) { [string]$d.snmpPrivProto } else { "none" }
-    $syncHash.SnmpPrivPass[$ip] = if ($null -ne $d.snmpPrivPass) { Unprotect-SecretOrKeep ([string]$d.snmpPrivPass) } else { "" }
-    $syncHash.ObrEnabled[$ip] = if ($null -ne $d.obrEnabled) { [bool]$d.obrEnabled } else { $false }
-    $syncHash.ObrPassword[$ip] = if ($d.obrPassword) { Protect-SecretOrKeep ([string]$d.obrPassword) } else { "" }
-if (-not $syncHash.Remote) { $syncHash.Remote = [hashtable]::Synchronized(@{}) }
-    if ($null -ne $d.remote) {
-        $rHash = @{}
-        if ($d.remote -is [System.Collections.IDictionary]) {
-            foreach ($k in $d.remote.Keys) { $rHash[$k] = $d.remote[$k] }
-        }
-        elseif ($null -ne $d.remote.PSObject) {
-            foreach ($p in $d.remote.PSObject.Properties) { $rHash[$p.Name] = $p.Value }
-        }
-        $syncHash.Remote[$ip] = $rHash
-    }
-    elseif ($syncHash.Remote.ContainsKey($ip)) {
-        $syncHash.Remote.Remove($ip)
-    }
-    return $ip
-}
+# devices.json の 1 機器分を読み込む処理 (Set-DeviceRecordInSyncHash) は、起動時の読み込みの直前に移した。
 
-# ─────────────────────────────────────────
-# Helper: Serve JSON response
-# ─────────────────────────────────────────
-function Write-JsonResponse($response, $data, $statusCode = 200) {
-    if ($response.OutputStream.CanWrite) {
-        $response.StatusCode = $statusCode
-        $response.ContentType = "application/json; charset=utf-8"
-        $json = ($data | ConvertTo-Json -Depth 5 -Compress) -join "`n"
-        $buffer = [System.Text.Encoding]::UTF8.GetBytes($json)
-        try {
-            $response.ContentLength64 = $buffer.Length
-            $response.OutputStream.Write($buffer, 0, $buffer.Length)
-        }
-        catch {}
-        try { $response.Close() } catch {}
-    }
-}
-
-# Helper: MIME types
-function Get-MimeType($ext) {
-    switch ($ext.ToLower()) {
-        # 文字コードをHTTPヘッダーで明示する (index.html は冒頭の長い解説コメントにより <meta charset> が
-        # 先頭1024バイトより後ろにあり、ブラウザによっては文字コードの推定や再読み込みが発生していた)
-        ".html" { return "text/html; charset=utf-8" }
-        ".css" { return "text/css; charset=utf-8" }
-        ".js" { return "application/javascript; charset=utf-8" }
-        ".png" { return "image/png" }
-        ".jpg" { return "image/jpeg" }
-        ".svg" { return "image/svg+xml" }
-        default { return "application/octet-stream" }
-    }
-}
+# 応答の部品 (Write-JsonResponse / Get-MimeType / Read-JsonRequestBody) は modules\HttpResponse.psm1 にある (Common.psm1 経由で読み込み済み)。
+# 以前はここにも同じ名前の関数があり、モジュールのものを上書きしていた。ここに作り直さないこと。
 
 
 

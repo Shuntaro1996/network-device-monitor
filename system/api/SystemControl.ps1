@@ -138,8 +138,7 @@ Register-ApiRoute "GET" "/api/system/prerequisites" {
 Register-ApiRoute "POST" "/api/system/install-module" {
     # 【PowerShell モジュールのインストール】入力: { module } (省略すると SNMP)  結果: { status, message } / 失敗は 500
     # 別スレッドにしていないので、インストールが終わるまで他の API は待たされる
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $payload = $reader.ReadToEnd() | ConvertFrom-Json
+    $payload = Read-JsonRequestBody $request
     $modName = if ($payload.module) { [string]$payload.module } else { "SNMP" }
     
     Write-Host "Installing PowerShell module '$modName' via API request..." -ForegroundColor Yellow

@@ -63,9 +63,7 @@ Register-ApiRoute "POST" "/api/config" {
     # 結果: 成功なら status = "success" と今の設定 / 保存に失敗したら 500 と理由。その場合も動作中の設定は新しいまま
     # 数値は範囲を確かめ、範囲外の値は捨てる項目と、範囲内に丸める項目がある。どちらかは項目ごとのコードを見ること
     # 変更するときの注意: 項目を増やすときは、GET の応答・下の $configObj・起動時の読み込み (Import-ConfigToSyncHash) も合わせて直す
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $jsonBody = $reader.ReadToEnd()
-    $payload = $jsonBody | ConvertFrom-Json
+    $payload = Read-JsonRequestBody $request
 
     if ($null -ne $payload.pollInterval) {
         # マイナスは「監視一時停止」の意味なのでそのまま。0.1秒未満・1時間超は範囲内に丸める
@@ -298,9 +296,7 @@ Register-ApiRoute "POST" "/api/config/import" {
     # 入力: { systemConfig, devices } のどちらか、または両方  結果: 成功時は message 付き / どちらも無いとき 400
     # 機器一覧は入れ替えになる。ただし有効な機器が 1 台も無ければ、今の機器一覧はそのまま残す
     # 日本語のメッセージが Base64 になっているのは、文字コードの問題を避けるための以前からの書き方
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $jsonBody = $reader.ReadToEnd()
-    $payload = $jsonBody | ConvertFrom-Json
+    $payload = Read-JsonRequestBody $request
     
     if ($null -ne $payload -and ($null -ne $payload.devices -or $null -ne $payload.systemConfig)) {
         # 1. Restore config.json if present
@@ -370,9 +366,7 @@ Register-ApiRoute "POST" "/api/webhook/test" {
     # Test Webhook endpoint (Async ThreadPool execution)
     # 【Webhook のテスト送信】入力: { url } (省略すると保存済みの URL)  結果: 成功 / URL が無いとき 400 / 送信に失敗したら 500
     # 外部のサービスの応答を待つので、別スレッドで送る
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $jsonBody = $reader.ReadToEnd()
-    $payload = $jsonBody | ConvertFrom-Json
+    $payload = Read-JsonRequestBody $request
     $targetUrl = if ($payload.url) { [string]$payload.url } else { $syncHash.WebhookUrl }
     
     if ([string]::IsNullOrWhiteSpace($targetUrl)) {
@@ -399,9 +393,7 @@ Register-ApiRoute "POST" "/api/email/test" {
     # 【テストメールの送信】画面に入力中の値で試せるようにする。送らなかった項目は保存済みの値を使う
     # パスワードが "********" のときは、画面が本物を持っていないので保存済みの値を使う
     # 結果: 成功 { status, message } / 失敗は 500。外部のメールサーバーの応答を待つので別スレッドで送る
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $jsonBody = $reader.ReadToEnd()
-    $payload = $jsonBody | ConvertFrom-Json
+    $payload = Read-JsonRequestBody $request
     
     $sHost = if ($payload.smtpHost) { [string]$payload.smtpHost } else { $syncHash.SmtpHost }
     $sPort = if ($null -ne $payload.smtpPort) { [int]$payload.smtpPort } else { $syncHash.SmtpPort }
@@ -447,8 +439,7 @@ Register-ApiRoute "POST" "/api/snapshots/restore" {
     # 【設定の控えからの復元】ファイルを控えの内容に戻し、動作中の設定にも読み込み直す
     # 入力: { fileName }  結果: { status, message, restoredFile } / fileName が無いとき 400、復元に失敗したら 500
     # 注意: ファイルを戻したあとの読み込み直しに失敗しても、成功を返す。その場合は再起動で反映される
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $payload = $reader.ReadToEnd() | ConvertFrom-Json
+    $payload = Read-JsonRequestBody $request
     if ($null -eq $payload.fileName) {
         Write-JsonResponse $response @{ error = "fileName is required" } 400
     }

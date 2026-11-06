@@ -63,7 +63,8 @@ Describe "一括操作 (サーバーを起動して確認)" {
 
         $noBom = New-Object System.Text.UTF8Encoding($false)
         $devicesPath = Join-Path $copySystem "devices.json"
-        [System.IO.File]::WriteAllText($devicesPath, '[{"ip":"192.0.2.1","name":"A","group":"Old","image":"router"},{"ip":"192.0.2.2","name":"B","group":"Old","image":"router"},{"ip":"192.0.2.3","name":"C","group":"Keep","image":"router"}]', $noBom)
+        # 192.0.2.4 は削除のテスト用: 親が 2 台 (192.0.2.3 と 192.0.2.1) で、SNMPv3 のユーザー名を持つ
+        [System.IO.File]::WriteAllText($devicesPath, '[{"ip":"192.0.2.1","name":"A","group":"Old","image":"router"},{"ip":"192.0.2.2","name":"B","group":"Old","image":"router"},{"ip":"192.0.2.3","name":"C","group":"Keep","image":"router","vendorContact":"VC3","x":10,"y":20,"remote":{"enabled":true,"protocol":"ssh","host":"h3"}},{"ip":"192.0.2.4","name":"D","group":"Keep","image":"pc","connectedTo":"192.0.2.3,192.0.2.1","snmpVersion":"v3","snmpUser":"user4"}]', $noBom)
         [System.IO.File]::WriteAllText((Join-Path $copySystem "config.json"), '{"autoShutdownOnDisconnect": false}', $noBom)
 
         $startInfo = New-Object System.Diagnostics.ProcessStartInfo
@@ -126,10 +127,45 @@ Describe "一括操作 (サーバーを起動して確認)" {
             (& $getDevice "192.0.2.1").enabled | Should Be $true
         }
 
-        It "delete で、選んだ機器だけが消えること" {
+        It "delete で、選んだ機器だけが消え、残った機器の接続先からも外れること" {
             (& $sendAction @("192.0.2.1", "192.0.2.2") "delete" "") | Should Be 200
             $remaining = @((Invoke-RestMethod -Uri "$baseUrl/api/devices" -TimeoutSec 10).devices | ForEach-Object { $_.ip })
+            ($remaining -join ",") | Should Be "192.0.2.3,192.0.2.4"
+            (& $getDevice "192.0.2.4").connectedTo | Should Be "192.0.2.3"
+        }
+
+        # 1 台の削除と一括削除は同じ処理 (Remove-DevicesFromSyncHash) を通る。
+        # 以前は 1 台の削除で SNMP の認証情報などが残り、同じ IP を項目を省いて登録し直すと引き継がれていた
+        It "1 台の削除のあと同じ IP を登録し直しても、消した機器の SNMP の設定を引き継がないこと" {
+            $post = {
+                param([string]$path, $body)
+                # -InputObject で渡すと、1 件の配列も配列のまま JSON になる (パイプで渡すと 1 件の配列がほどけてしまう)
+                return Invoke-RestMethod -Uri "$baseUrl$path" -Method Post -Body ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $body -Depth 5))) -ContentType "application/json" -TimeoutSec 15
+            }
+            $null = & $post "/api/devices/delete" @{ ip = "192.0.2.4" }
+            $remaining = @((Invoke-RestMethod -Uri "$baseUrl/api/devices" -TimeoutSec 10).devices | ForEach-Object { $_.ip })
             ($remaining -join ",") | Should Be "192.0.2.3"
+
+            # この API は機器の配列を受け取る
+            $null = & $post "/api/devices/bulk" @(@{ ip = "192.0.2.4"; name = "D2" })
+            $readded = & $getDevice "192.0.2.4"
+            $readded.name | Should Be "D2"
+            $readded.snmpUser | Should Be ""
+            $readded.snmpVersion | Should Be "v2c"
+        }
+
+        # IP の変更では、古い IP の行を機器ごとの表の一覧 ($DeviceTableNames) で消し、位置とリモート設定だけを先に引き継ぐ
+        It "IP を変えると、送らなかった項目・構成図の位置・リモート設定が新しい IP に引き継がれ、古い IP は消えること" {
+            $body = [System.Text.Encoding]::UTF8.GetBytes('{"oldIp":"192.0.2.3","newIp":"192.0.2.30","name":"C","group":"Keep"}')
+            $null = Invoke-RestMethod -Uri "$baseUrl/api/device/edit" -Method Post -Body $body -ContentType "application/json" -TimeoutSec 15
+
+            $ipsNow = @((Invoke-RestMethod -Uri "$baseUrl/api/devices" -TimeoutSec 10).devices | ForEach-Object { $_.ip })
+            $ipsNow -contains "192.0.2.3" | Should Be $false
+            $moved = & $getDevice "192.0.2.30"
+            $moved.vendorContact | Should Be "VC3"
+            $moved.x | Should Be 10
+            $moved.y | Should Be 20
+            $moved.remote.host | Should Be "h3"
         }
     }
     finally {

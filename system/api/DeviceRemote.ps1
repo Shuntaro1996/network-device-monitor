@@ -568,9 +568,7 @@ Register-ApiRoute "POST" "/api/config-backup/run" {
     # 入力: { ip }  結果: { status, filename } / ip が無いとき 400
     # 注意: 機器に接続して設定を取り出すのではなく、ツールが今持っている情報を書き出すだけ
     # 注意: コミュニティ名 (SNMP の合言葉) が平文で入る。このファイルを外へ渡すときは気を付けること
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $jsonBody = $reader.ReadToEnd()
-    $payload = $jsonBody | ConvertFrom-Json
+    $payload = Read-JsonRequestBody $request
     $ip = $payload.ip
     
     if ($ip) {
