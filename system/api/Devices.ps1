@@ -147,21 +147,18 @@ Register-ApiRoute "GET" "/api/status" {
         $st.connectedTo = if ($syncHash.ConnectedTo.ContainsKey($key)) { $syncHash.ConnectedTo[$key] } else { '' }
         # 構成図の線 (この機器 → 最初の親) に出す、親のポートの通信量 (中身は SnmpService.psm1 の Get-UplinkTraffic)。
         # ポートが決まらないときは $null で、画面は子の機器自身の値を出す。
-        # 親の SNMP の値が今取れていない (Traffic が数字でない) ときは、古いポートの値を出さないよう、値なし ("-") で渡す。
+        # 親の SNMP が取れなくなると、取得ループ (Set-TrafficUnavailable) が PortTraffic を消すので、古い値は出ない。
+        # 自動のポートは、見つけたときの親が今の親と同じときだけ使う (親を付け替えた直後に、前の親のポート番号を使わないため)。
         # 注意: この API は頻繁に呼ばれるので、親のいない機器は計算を飛ばし、パイプラインも使わない
         $st.uplink = $null
         $parentIp = $null
         foreach ($p in ([string]$st.connectedTo).Split(',')) { $t = $p.Trim(); if ($t) { $parentIp = $t; break } }
         if ($parentIp) {
-            $parentPorts = $null
-            if ($syncHash.PortTraffic.ContainsKey($parentIp) -and $syncHash.Traffic.ContainsKey($parentIp) -and
-                $syncHash.Traffic[$parentIp].tx -is [ValueType]) {
-                $parentPorts = $syncHash.PortTraffic[$parentIp]
-            }
+            $auto = if ($syncHash.AutoUplinkPort.ContainsKey($key)) { $syncHash.AutoUplinkPort[$key] } else { $null }
             $st.uplink = Get-UplinkTraffic -ConnectedTo $parentIp `
                 -ManualPort $(if ($syncHash.UplinkPort.ContainsKey($key)) { [string]$syncHash.UplinkPort[$key] } else { '' }) `
-                -AutoPort $(if ($syncHash.AutoUplinkPort.ContainsKey($key)) { [string]$syncHash.AutoUplinkPort[$key] } else { '' }) `
-                -ParentPorts $parentPorts `
+                -AutoPort $(if ($auto -and $auto.parent -eq $parentIp) { [string]$auto.ifIndex } else { '' }) `
+                -ParentPorts $(if ($syncHash.PortTraffic.ContainsKey($parentIp)) { $syncHash.PortTraffic[$parentIp] } else { $null }) `
                 -ParentPortNames $(if ($syncHash.PortNames.ContainsKey($parentIp)) { $syncHash.PortNames[$parentIp] } else { $null })
         }
         $st.obr =if ($syncHash.ObrStatus.ContainsKey($key)) { $syncHash.ObrStatus[$key] } else { $null }
@@ -211,9 +208,12 @@ Register-ApiRoute "GET" "/api/device/ports" {
             rx    = if ($rates.ContainsKey($k)) { $rates[$k].rx } else { '-' }
         }
     })
-    $autoPort = if ($child -and $syncHash.AutoUplinkPort.ContainsKey($child)) { [string]$syncHash.AutoUplinkPort[$child] } else { '' }
-    # 先頭の「,」は配列を配列のまま渡すための書き方 (0 件・1 件でも画面が配列として受け取れるように)
-    Write-JsonResponse $response @{ ports = , $ports; autoPort = $autoPort }
+    # 自動のポートは、この親で見つけたものだけ返す (別の親で見つけた番号を、この親のポートとして見せないため)
+    $auto = if ($child -and $syncHash.AutoUplinkPort.ContainsKey($child)) { $syncHash.AutoUplinkPort[$child] } else { $null }
+    $autoPort = if ($auto -and $auto.parent -eq $ip) { [string]$auto.ifIndex } else { '' }
+    # 注意: ports の前に「,」を付けないこと。$ports は @(...) で作ってあるので 0 件・1 件でも配列のまま JSON になる。
+    #   ハッシュテーブルに直接入れる値に「,」を付けると [[...]] の二重の配列になり、画面の選択肢が「undefined」になる
+    Write-JsonResponse $response @{ ports = $ports; autoPort = $autoPort }
 }
 
 Register-ApiRoute "GET" "/api/ip-conflicts" {

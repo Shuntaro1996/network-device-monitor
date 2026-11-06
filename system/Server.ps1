@@ -2149,6 +2149,15 @@ $snmpRunspace.Open()
 $snmpRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 
 $snmpScriptBlock = {
+    # 機器の通信量が「今は取れない」ことを記録する。value は画面に出す印 ("-" / "Error" / "Calc...")。
+    # ポートごとの値 (PortTraffic) も同時に消すのは、構成図の線やポートの選択肢に、止まる前の古い値が残り続けないようにするため。
+    # 変更時の注意: 通信量を数字以外にするときは、必ずこの関数を通すこと (Traffic だけ書き換えると古いポートの値が残る)。
+    function Set-TrafficUnavailable {
+        param([string]$ip, [string]$value)
+        $syncHash.Traffic[$ip] = @{ tx = $value; rx = $value }
+        if ($syncHash.PortTraffic.ContainsKey($ip)) { $syncHash.PortTraffic.Remove($ip) }
+    }
+
     $lastOctets = @{}
     $lastErrors = @{} # Store prev error counts: { ip = { ifIndex = { in=X, out=Y } } }
     $snmpFailedDevices = @{}
@@ -2169,7 +2178,7 @@ $snmpScriptBlock = {
 
             foreach ($ip in $devices) {
                 if ($syncHash.IsMonitored.ContainsKey($ip) -and -not $syncHash.IsMonitored[$ip]) {
-                    $syncHash.Traffic[$ip] = @{ tx = "-"; rx = "-" }
+                    Set-TrafficUnavailable $ip "-"
                     continue
                 }
                 
@@ -2203,7 +2212,7 @@ $snmpScriptBlock = {
                         $inData = Invoke-SnmpWalkUnified -IP $ip -Community $comm -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart "1.3.6.1.2.1.2.2.1.10" -TimeOut 800 -ErrorAction SilentlyContinue
                         if (-not $inData) {
                             $snmpFailedDevices[$ip] = [int]($snmpFailedDevices[$ip]) + 1
-                            $syncHash.Traffic[$ip] = @{ tx = "-"; rx = "-" }
+                            Set-TrafficUnavailable $ip "-"
                             continue
                         }
 
@@ -2235,7 +2244,7 @@ $snmpScriptBlock = {
                                 }
                             }
                             else {
-                                $syncHash.Traffic[$ip] = @{ tx = "Calc..."; rx = "Calc..." }
+                                Set-TrafficUnavailable $ip "Calc..."
                             }
                             $lastOctets[$ip] = @{ inMap = $inMap; outMap = $outMap; time = $now }
 
@@ -2286,16 +2295,16 @@ $snmpScriptBlock = {
                         }
                         else {
                             $snmpFailedDevices[$ip] = [int]($snmpFailedDevices[$ip]) + 1
-                            $syncHash.Traffic[$ip] = @{ tx = "-"; rx = "-" }
+                            Set-TrafficUnavailable $ip "-"
                         }
                     }
                     catch {
                         $snmpFailedDevices[$ip] = [int]($snmpFailedDevices[$ip]) + 1
-                        $syncHash.Traffic[$ip] = @{ tx = "Error"; rx = "Error" }
+                        Set-TrafficUnavailable $ip "Error"
                     }
                 }
                 else {
-                    $syncHash.Traffic[$ip] = @{ tx = "-"; rx = "-" }
+                    Set-TrafficUnavailable $ip "-"
                 }
             }
             $sleepSec = if ($null -ne $syncHash.PollInterval) { [math]::Max(5, [int]($syncHash.PollInterval / 1000)) } else { 5 }
@@ -2523,19 +2532,28 @@ $snmpDetailRunspace.Open()
 $snmpDetailRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 
 $snmpDetailScriptBlock = {
+    # 機器 1 台に、その機器の SNMP の設定 (コミュニティ名・v2c / v3 の認証) で Walk する。読めなければ空の配列
+    # 目的: このループの問い合わせ (速度・隣接機器・無線・MAC アドレス表・ポート名) が、同じ設定の読み方を使い回すため。
+    #   以前は関数ごとに 6〜7 行の同じ読み方が書かれていて、v3 の項目を増やすときに直し漏れが起きやすかった。
+    # 変更時の注意: SNMP の設定の項目を増やすときは、ここと SNMP の取得ループ ($snmpScriptBlock) の 2 か所を直す。
+    function Invoke-DeviceWalk {
+        param([string]$ip, [string]$oid, [int]$timeout = 2000)
+        $comm = if ($syncHash.Community.ContainsKey($ip)) { $syncHash.Community[$ip] } else { 'public' }
+        $version = if ($syncHash.SnmpVersion.ContainsKey($ip)) { $syncHash.SnmpVersion[$ip] } else { "v2c" }
+        $user = if ($syncHash.SnmpUser.ContainsKey($ip)) { $syncHash.SnmpUser[$ip] } else { "" }
+        $authProto = if ($syncHash.SnmpAuthProto.ContainsKey($ip)) { $syncHash.SnmpAuthProto[$ip] } else { "none" }
+        $authPass = if ($syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
+        $privProto = if ($syncHash.SnmpPrivProto.ContainsKey($ip)) { $syncHash.SnmpPrivProto[$ip] } else { "none" }
+        $privPass = if ($syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
+        return @(Invoke-SnmpWalkUnified -IP $ip -Community $comm -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart $oid -TimeOut $timeout -ErrorAction SilentlyContinue)
+    }
+
     # Returns the highest interface speed detected on the device
     function Get-InterfaceSpeed {
-        param([string]$ip, [string]$community)
+        param([string]$ip)
         try {
-            $version = if ($syncHash.SnmpVersion.ContainsKey($ip)) { $syncHash.SnmpVersion[$ip] } else { "v2c" }
-            $user = if ($syncHash.SnmpUser.ContainsKey($ip)) { $syncHash.SnmpUser[$ip] } else { "" }
-            $authProto = if ($syncHash.SnmpAuthProto.ContainsKey($ip)) { $syncHash.SnmpAuthProto[$ip] } else { "none" }
-            $authPass = if ($syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
-            $privProto = if ($syncHash.SnmpPrivProto.ContainsKey($ip)) { $syncHash.SnmpPrivProto[$ip] } else { "none" }
-            $privPass = if ($syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
-
             # ifHighSpeed (OID .31) = Mbps, preferred for GigE and above
-            $rows = Invoke-SnmpWalkUnified -IP $ip -Community $community -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart '1.3.6.1.2.1.31.1.1.1.15' -TimeOut 2000 -ErrorAction SilentlyContinue
+            $rows = Invoke-DeviceWalk -ip $ip -oid '1.3.6.1.2.1.31.1.1.1.15'
             $max = 0
             foreach ($r in $rows) {
                 if ($r.Data -notmatch 'Null|^0$' -and [int64]::TryParse([string]$r.Data, [ref]$null)) {
@@ -2545,7 +2563,7 @@ $snmpDetailScriptBlock = {
             if ($max -gt 0) { return "${max} Mbps" }
 
             # Fallback: ifSpeed (OID .2) = bps
-            $rows2 = Invoke-SnmpWalkUnified -IP $ip -Community $community -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart '1.3.6.1.2.1.2.2.1.5' -TimeOut 2000 -ErrorAction SilentlyContinue
+            $rows2 = Invoke-DeviceWalk -ip $ip -oid '1.3.6.1.2.1.2.2.1.5'
             $maxBps = 0
             foreach ($r in $rows2) {
                 if ($r.Data -notmatch 'Null|^0$' -and [int64]::TryParse([string]$r.Data, [ref]$null)) {
@@ -2565,18 +2583,11 @@ $snmpDetailScriptBlock = {
 
     # Returns comma-separated list of neighbor device names via LLDP or CDP
     function Get-Neighbors {
-        param([string]$ip, [string]$community)
+        param([string]$ip)
         $list = [System.Collections.Generic.List[string]]::new()
         try {
-            $version = if ($syncHash.SnmpVersion.ContainsKey($ip)) { $syncHash.SnmpVersion[$ip] } else { "v2c" }
-            $user = if ($syncHash.SnmpUser.ContainsKey($ip)) { $syncHash.SnmpUser[$ip] } else { "" }
-            $authProto = if ($syncHash.SnmpAuthProto.ContainsKey($ip)) { $syncHash.SnmpAuthProto[$ip] } else { "none" }
-            $authPass = if ($syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
-            $privProto = if ($syncHash.SnmpPrivProto.ContainsKey($ip)) { $syncHash.SnmpPrivProto[$ip] } else { "none" }
-            $privPass = if ($syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
-
             # LLDP: lldpRemSysName  1.0.8802.1.1.2.1.4.1.1.9
-            $rows = Invoke-SnmpWalkUnified -IP $ip -Community $community -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart '1.0.8802.1.1.2.1.4.1.1.9' -TimeOut 2000 -ErrorAction SilentlyContinue
+            $rows = Invoke-DeviceWalk -ip $ip -oid '1.0.8802.1.1.2.1.4.1.1.9'
             foreach ($r in $rows) {
                 $n = ([string]$r.Data).Trim()
                 if ($n -and $n -ne 'Null' -and -not $list.Contains($n)) { $list.Add($n) }
@@ -2587,15 +2598,8 @@ $snmpDetailScriptBlock = {
         }
         if ($list.Count -eq 0) {
             try {
-                $version = if ($syncHash.SnmpVersion.ContainsKey($ip)) { $syncHash.SnmpVersion[$ip] } else { "v2c" }
-                $user = if ($syncHash.SnmpUser.ContainsKey($ip)) { $syncHash.SnmpUser[$ip] } else { "" }
-                $authProto = if ($syncHash.SnmpAuthProto.ContainsKey($ip)) { $syncHash.SnmpAuthProto[$ip] } else { "none" }
-                $authPass = if ($syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
-                $privProto = if ($syncHash.SnmpPrivProto.ContainsKey($ip)) { $syncHash.SnmpPrivProto[$ip] } else { "none" }
-                $privPass = if ($syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
-
                 # CDP (Cisco): cdpCacheDeviceId  1.3.6.1.4.1.9.9.23.1.2.1.1.6
-                $rows = Invoke-SnmpWalkUnified -IP $ip -Community $community -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart '1.3.6.1.4.1.9.9.23.1.2.1.1.6' -TimeOut 2000 -ErrorAction SilentlyContinue
+                $rows = Invoke-DeviceWalk -ip $ip -oid '1.3.6.1.4.1.9.9.23.1.2.1.1.6'
                 foreach ($r in $rows) {
                     $n = (([string]$r.Data).Trim() -split '\.')[0]   # strip FQDN
                     if ($n -and $n -ne 'Null' -and -not $list.Contains($n)) { $list.Add($n) }
@@ -2610,17 +2614,10 @@ $snmpDetailScriptBlock = {
 
     # Returns wireless band string, e.g. "5 GHz (Ch 36)"
     function Get-WirelessBand {
-        param([string]$ip, [string]$community)
+        param([string]$ip)
         try {
-            $version = if ($syncHash.SnmpVersion.ContainsKey($ip)) { $syncHash.SnmpVersion[$ip] } else { "v2c" }
-            $user = if ($syncHash.SnmpUser.ContainsKey($ip)) { $syncHash.SnmpUser[$ip] } else { "" }
-            $authProto = if ($syncHash.SnmpAuthProto.ContainsKey($ip)) { $syncHash.SnmpAuthProto[$ip] } else { "none" }
-            $authPass = if ($syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
-            $privProto = if ($syncHash.SnmpPrivProto.ContainsKey($ip)) { $syncHash.SnmpPrivProto[$ip] } else { "none" }
-            $privPass = if ($syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
-
             # IEEE 802.11 MIB: dot11CurrentChannel  1.2.840.10036.1.1.1.9
-            $rows = Invoke-SnmpWalkUnified -IP $ip -Community $community -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart '1.2.840.10036.1.1.1.9' -TimeOut 2000 -ErrorAction SilentlyContinue
+            $rows = Invoke-DeviceWalk -ip $ip -oid '1.2.840.10036.1.1.1.9'
             foreach ($r in $rows) {
                 $ch = $null
                 if ([int]::TryParse([string]$r.Data, [ref]$null)) { $ch = [int]$r.Data }
@@ -2633,7 +2630,7 @@ $snmpDetailScriptBlock = {
             }
 
             # Cisco Lightweight AP: bsnAPIfPhyChannelNumber  1.3.6.1.4.1.14179.2.2.2.1.4
-            $rows2 = Invoke-SnmpWalkUnified -IP $ip -Community $community -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart '1.3.6.1.4.1.14179.2.2.2.1.4' -TimeOut 2000 -ErrorAction SilentlyContinue
+            $rows2 = Invoke-DeviceWalk -ip $ip -oid '1.3.6.1.4.1.14179.2.2.2.1.4'
             foreach ($r in $rows2) {
                 $ch = $null
                 if ([int]::TryParse([string]$r.Data, [ref]$null)) { $ch = [int]$r.Data }
@@ -2643,7 +2640,7 @@ $snmpDetailScriptBlock = {
             }
 
             # Cisco Autonomous AP: cDot11IfCurrentChannel  1.3.6.1.4.1.9.9.272.1.2.1.1
-            $rows3 = Invoke-SnmpWalkUnified -IP $ip -Community $community -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart '1.3.6.1.4.1.9.9.272.1.2.1.1' -TimeOut 2000 -ErrorAction SilentlyContinue
+            $rows3 = Invoke-DeviceWalk -ip $ip -oid '1.3.6.1.4.1.9.9.272.1.2.1.1'
             foreach ($r in $rows3) {
                 $ch = $null
                 if ([int]::TryParse([string]$r.Data, [ref]$null)) { $ch = [int]$r.Data }
@@ -2660,60 +2657,20 @@ $snmpDetailScriptBlock = {
 
     # Returns a list of learned MAC addresses from the device's FDB table (Bridge MIB)
     function Get-FdbAddresses {
-        param([string]$ip, [string]$community)
+        param([string]$ip)
         $list = [System.Collections.Generic.List[string]]::new()
         try {
-            $version = if ($syncHash.SnmpVersion.ContainsKey($ip)) { $syncHash.SnmpVersion[$ip] } else { "v2c" }
-            $user = if ($syncHash.SnmpUser.ContainsKey($ip)) { $syncHash.SnmpUser[$ip] } else { "" }
-            $authProto = if ($syncHash.SnmpAuthProto.ContainsKey($ip)) { $syncHash.SnmpAuthProto[$ip] } else { "none" }
-            $authPass = if ($syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
-            $privProto = if ($syncHash.SnmpPrivProto.ContainsKey($ip)) { $syncHash.SnmpPrivProto[$ip] } else { "none" }
-            $privPass = if ($syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
-
-            $rows = Invoke-SnmpWalkUnified -IP $ip -Community $community -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart '1.3.6.1.2.1.17.4.3.1.1' -TimeOut 2000 -ErrorAction SilentlyContinue
+            $rows = Invoke-DeviceWalk -ip $ip -oid '1.3.6.1.2.1.17.4.3.1.1'
             foreach ($r in $rows) {
-                $hex = ""
-                if ($r.Data -match '^[0-9A-Fa-f]{12}$') {
-                    $hex = $r.Data
-                }
-                elseif ($r.Data -match '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$') {
-                    $hex = $r.Data -replace ':', ''
-                }
-                elseif ($r.Data -match '^[0-9A-Fa-f]{2}(-[0-9A-Fa-f]{2}){5}$') {
-                    $hex = $r.Data -replace '-', ''
-                }
-                elseif ($r.Data -match 'Hex-STRING:\s*([0-9A-Fa-f\s]+)') {
-                    $hex = $matches[1] -replace '\s', ''
-                }
-                else {
-                    continue
-                }
-                
-                if ($hex.Length -eq 12) {
-                    $formatted = ($hex -split '(?<=\G.{2})(?=.)') -join ':'
-                    $mac = $formatted.ToUpper()
-                    if (-not $list.Contains($mac)) { $list.Add($mac) }
-                }
+                # 書き方 (区切り・Hex-STRING など) のそろえ方は SnmpService.psm1 の ConvertTo-MacKey に任せる。読めない値は空文字
+                $mac = ConvertTo-MacKey ([string]$r.Data)
+                if ($mac -and -not $list.Contains($mac)) { $list.Add($mac) }
             }
         }
         catch {
             try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Get-FdbAddresses error for ${ip}: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {}
         }
         return $list
-    }
-
-    # 機器 1 台に、その機器の SNMP の設定 (v2c / v3 の認証) で Walk する。読めなければ空の配列
-    # Get-FdbAddresses などと同じ設定の読み方を、下の 2 つの関数で使い回すためにまとめている
-    function Invoke-DeviceWalk {
-        param([string]$ip, [string]$oid, [int]$timeout = 2000)
-        $comm = if ($syncHash.Community.ContainsKey($ip)) { $syncHash.Community[$ip] } else { 'public' }
-        $version = if ($syncHash.SnmpVersion.ContainsKey($ip)) { $syncHash.SnmpVersion[$ip] } else { "v2c" }
-        $user = if ($syncHash.SnmpUser.ContainsKey($ip)) { $syncHash.SnmpUser[$ip] } else { "" }
-        $authProto = if ($syncHash.SnmpAuthProto.ContainsKey($ip)) { $syncHash.SnmpAuthProto[$ip] } else { "none" }
-        $authPass = if ($syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
-        $privProto = if ($syncHash.SnmpPrivProto.ContainsKey($ip)) { $syncHash.SnmpPrivProto[$ip] } else { "none" }
-        $privPass = if ($syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
-        return @(Invoke-SnmpWalkUnified -IP $ip -Community $comm -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart $oid -TimeOut $timeout -ErrorAction SilentlyContinue)
     }
 
     # 機器のポート名の表 (ifIndex → "GigabitEthernet0/3" など) を作る
@@ -2734,40 +2691,49 @@ $snmpDetailScriptBlock = {
     }
 
     # 子の機器ごとに、親の機器の MAC アドレス表から「子がつながっている親のポート」を探し、AutoUplinkPort に入れる
-    # 入力: なし (機器の一覧・接続先・MAC アドレスは $syncHash から読む)
-    # 結果: $syncHash.AutoUplinkPort[子の IP] = 親のポート番号 (ifIndex)。見つからない子は表から消す
+    # 入力: $FullRefresh = $true のときは、ポートが見つかっている子も探し直す (配線の差し替えに追いつくため)。
+    #       機器の一覧・接続先・MAC アドレスは $syncHash から読む。
+    # 結果: $syncHash.AutoUplinkPort[子の IP] = @{ parent = 親の IP; ifIndex = 親のポート番号 }。見つからない子は表から消す。
+    #       親の IP も一緒に持つのは、子の親を付け替えたときに、前の親のポート番号を新しい親に当てはめて
+    #       無関係なポートの値を出さないため (使う側は parent が今の親と同じときだけ使う)。
     # なぜこの方法か: スイッチは「どの MAC アドレスがどのポートの先にいるか」を覚えている (MAC アドレス表)。
     #   子の MAC アドレスをその表で引けば、子がどのポートにつながっているかがわかる。
     # 変更時の注意:
-    #   - 親 1 台につき Walk は数回だけにする (同じ親の子が何台あっても 1 回読んで使い回す)。
-    #   - MAC アドレス表は、機器によって dot1d (VLAN なし) と dot1q (VLAN あり) のどちらか片方しか答えないので、両方を試す。
+    #   - MAC アドレス表は 1 行ずつ読む (GetNext) ので、大きなスイッチでは数千回の問い合わせになる。
+    #     そのため、ポートがまだ見つかっていない子がいる親か、FullRefresh のときだけ読む。同じ親は 1 回だけ読んで使い回す。
+    #   - dot1d (VLAN なし) は既定の VLAN の分しか答えない機器が多いので、dot1q (VLAN あり) も必ず読んで合わせる。
     #   - 間にハブや無線の中継機があると、別の機器の先にいる MAC も同じポートに見える。そのときは画面の手動指定で直してもらう。
     function Update-AutoUplinkPorts {
+        param([bool]$FullRefresh = $false)
         $fdbCache = @{}
         foreach ($childIp in @($syncHash.Devices)) {
-            $parent = @(([string]$syncHash.ConnectedTo[$childIp]) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })[0]
+            $parent = $null
+            foreach ($p in ([string]$syncHash.ConnectedTo[$childIp]).Split(',')) { $t = $p.Trim(); if ($t) { $parent = $t; break } }
             $childMac = if ($syncHash.Mac.ContainsKey($childIp)) { ConvertTo-MacKey ([string]$syncHash.Mac[$childIp]) } else { '' }
-            if (-not $parent -or -not $childMac) {
-                if ($syncHash.AutoUplinkPort.ContainsKey($childIp)) { $syncHash.AutoUplinkPort.Remove($childIp) }
-                continue
+            $current = if ($syncHash.AutoUplinkPort.ContainsKey($childIp)) { $syncHash.AutoUplinkPort[$childIp] } else { $null }
+            # 親がいない・MAC がわからない子、親が変わった子は、古い値を消す
+            if (-not $parent -or -not $childMac -or ($current -and $current.parent -ne $parent)) {
+                if ($current) { $syncHash.AutoUplinkPort.Remove($childIp); $current = $null }
+                if (-not $parent -or -not $childMac) { continue }
             }
             # 手動で指定している子は、親の MAC アドレス表を読まずに済ませる (問い合わせを減らすため)
             if ($syncHash.UplinkPort.ContainsKey($childIp) -and $syncHash.UplinkPort[$childIp]) { continue }
+            # すでに見つかっている子は、FullRefresh のときだけ探し直す
+            if ($current -and -not $FullRefresh) { continue }
             # 親が応答していないときや SNMP の値が取れていない親は、問い合わせても待つだけなので飛ばす
             $parentStatus = if ($syncHash.Status.ContainsKey($parent)) { $syncHash.Status[$parent].status } else { '' }
             if ($parentStatus -notin @('Success', 'Warning') -or -not $syncHash.PortTraffic.ContainsKey($parent)) { continue }
 
             if (-not $fdbCache.ContainsKey($parent)) {
                 $basePorts = Invoke-DeviceWalk -ip $parent -oid '1.3.6.1.2.1.17.1.4.1.2'
-                $fdbRows = Invoke-DeviceWalk -ip $parent -oid '1.3.6.1.2.1.17.4.3.1.2'
-                if ($fdbRows.Count -eq 0) { $fdbRows = Invoke-DeviceWalk -ip $parent -oid '1.3.6.1.2.1.17.7.1.2.2.1.2' }
+                $fdbRows = @(Invoke-DeviceWalk -ip $parent -oid '1.3.6.1.2.1.17.4.3.1.2') + @(Invoke-DeviceWalk -ip $parent -oid '1.3.6.1.2.1.17.7.1.2.2.1.2')
                 $fdbCache[$parent] = Get-FdbPortMap -FdbPortRows $fdbRows -BasePortRows $basePorts
             }
             $map = $fdbCache[$parent]
             if ($map.ContainsKey($childMac)) {
-                $syncHash.AutoUplinkPort[$childIp] = $map[$childMac]
+                $syncHash.AutoUplinkPort[$childIp] = @{ parent = $parent; ifIndex = $map[$childMac] }
             }
-            elseif ($syncHash.AutoUplinkPort.ContainsKey($childIp)) {
+            elseif ($current) {
                 $syncHash.AutoUplinkPort.Remove($childIp)
             }
         }
@@ -2809,8 +2775,7 @@ $snmpDetailScriptBlock = {
         foreach ($ip in $devices) {
             $dev = $deviceMap[$ip]
             if ($null -eq $dev -or $dev.status -ne 'Success') { continue }
-            $comm = if ($syncHash.Community.ContainsKey($ip)) { $syncHash.Community[$ip] } else { 'public' }
-            
+
             # 1. LLDP/CDP Neighbors
             $neighborsStr = if ($syncHash.SnmpDetail.ContainsKey($ip)) { $syncHash.SnmpDetail[$ip].neighbors } else { "" }
             if ($neighborsStr) {
@@ -2840,7 +2805,7 @@ $snmpDetailScriptBlock = {
 
             # 2. Bridge FDB Table Fallback (Only APs, Switches, Routers auto-connect to others)
             if ($dev.image -eq 'ap' -or $dev.image -eq 'bridge' -or $dev.image -eq 'router') {
-                $fdbs = Get-FdbAddresses -ip $ip -community $comm
+                $fdbs = Get-FdbAddresses -ip $ip
                 foreach ($fdbMac in $fdbs) {
                     if ($macMap.ContainsKey($fdbMac)) {
                         $targetIp = $macMap[$fdbMac]
@@ -2889,30 +2854,38 @@ $snmpDetailScriptBlock = {
 
     Start-Sleep -Seconds 8  # let other runspaces stabilize first
 
+    # ループの回数。ポート名と MAC アドレス表は変わることが少なく、読むと問い合わせが多いので、
+    # 10 回に 1 回 (30 秒ごとなら約 5 分ごと) だけ全部を読み直す。それ以外の回は、まだ値がないものだけ読む。
+    # 変更時の注意: 配線を差し替えたときに線のポートが追いつくまでの時間は、最大でこの間隔になる。
+    $detailCycle = 0
+    $fullRefreshEvery = 10
+
     while ($syncHash.Running) {
         if ($syncHash.PollInterval -lt 0) {
             Start-Sleep -Seconds 5
             continue
         }
+        $isFullRefresh = (($detailCycle % $fullRefreshEvery) -eq 0)
+        $detailCycle++
         $devices = $syncHash.Devices
         foreach ($ip in $devices) {
             if ($syncHash.IsMonitored.ContainsKey($ip) -and -not $syncHash.IsMonitored[$ip]) { continue }
             $stEntry = if ($syncHash.Status.ContainsKey($ip)) { $syncHash.Status[$ip] } else { $null }
             if ($null -eq $stEntry -or $stEntry.status -ne 'Success') { continue }
 
-            $comm = if ($syncHash.Community.ContainsKey($ip)) { $syncHash.Community[$ip] } else { 'public' }
             try {
-                $speed = Get-InterfaceSpeed -ip $ip -community $comm
-                $neighbors = Get-Neighbors     -ip $ip -community $comm
-                $wifiBand = Get-WirelessBand  -ip $ip -community $comm
+                $speed = Get-InterfaceSpeed -ip $ip
+                $neighbors = Get-Neighbors     -ip $ip
+                $wifiBand = Get-WirelessBand  -ip $ip
 
                 $syncHash.SnmpDetail[$ip] = @{
                     speed     = if ($speed) { $speed }     else { '' }
                     neighbors = if ($neighbors) { $neighbors } else { '' }
                     wifiBand  = if ($wifiBand) { $wifiBand }  else { '' }
                 }
-                # ポート名は SNMP で通信量が取れている機器だけ読む (SNMP のない機器に問い合わせて待たないように)
-                if ($syncHash.PortTraffic.ContainsKey($ip)) {
+                # ポート名は SNMP で通信量が取れている機器だけ読む (SNMP のない機器に問い合わせて待たないように)。
+                # まだ名前がない機器は毎回、名前がある機器は全部を読み直す回だけ読む
+                if ($syncHash.PortTraffic.ContainsKey($ip) -and ($isFullRefresh -or -not $syncHash.PortNames.ContainsKey($ip))) {
                     $portNames = Get-PortNameMap -ip $ip
                     if ($portNames.Count -gt 0) { $syncHash.PortNames[$ip] = $portNames }
                 }
@@ -2923,7 +2896,7 @@ $snmpDetailScriptBlock = {
         }
         Update-AutoTopology
         # 自動の構成図づけで接続先が変わったあとに、子のつながっている親のポートを探し直す
-        try { Update-AutoUplinkPorts }
+        try { Update-AutoUplinkPorts -FullRefresh $isFullRefresh }
         catch {
             try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Update-AutoUplinkPorts error: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {}
         }

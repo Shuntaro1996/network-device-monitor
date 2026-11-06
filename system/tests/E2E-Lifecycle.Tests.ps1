@@ -208,7 +208,9 @@ Describe "F14: 自動 E2E サーバーライフサイクル統合テスト (Full
             # テスト用の機器は SNMP がないので一覧は空になるが、空でも配列で返ること (画面が配列として扱うため)
             $portsUrl = "http://localhost:$($global:e2eTestPort)/api/device/ports?ip=127.0.0.1&child=127.0.0.1"
             $raw = (Invoke-WebRequest -Uri $portsUrl -Method Get -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop).Content
-            $raw | Should Match '"ports"\s*:\s*\['
+            # 空の配列 [] であること。以前は [[]] (二重の配列) になっていても通ってしまう確認だったので、形まで見る
+            $raw | Should Match '"ports"\s*:\s*\[\s*\]'
+            $raw | Should Not Match '"ports"\s*:\s*\[\s*\['
             ($raw | ConvertFrom-Json).autoPort | Should Be ""
 
             $badStatus = 0

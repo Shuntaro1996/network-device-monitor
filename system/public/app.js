@@ -2614,6 +2614,30 @@ return 'http://' + u;
         return formatMbps(n).replace(/([MK])$/, ' $1bps');
     }
 
+    // 構成図の機器 (ノード) の下に出す文字と、マウスを乗せると出る説明の文字を、機器の状態から作る。
+    // 目的: 構成図を最初に描く処理 (initTopology) と 1 秒ごとの更新 (updateTopologyStatus) で同じ文字を出すため。
+    //       以前は 2 か所に同じ処理が書かれていて、片方だけ直すと、最初の表示と更新後の表示が食い違うおそれがあった。
+    // 入力: statusData = /api/status の 1 台分 (まだ値がなければ null)
+    // 結果: { txSvgText, rxSvgText, latencySvgText (機器の下に出す文字), bandwidthText, latencyTooltipText (説明の文字) }。
+    //       値がないものは空文字。説明の通信量は丸めずに生の値を出す (詳しい値を確かめたいとき用)。
+    function buildNodeStatusTexts(statusData) {
+        const texts = { txSvgText: '', rxSvgText: '', bandwidthText: '', latencySvgText: '', latencyTooltipText: '' };
+        if (statusData && statusData.tx && statusData.tx !== "-" && statusData.tx !== "Error" && statusData.tx !== "Calc...") {
+            // 線の真ん中の数字と同じ丸め方 (formatTrafficRate) にして、機器の下と線の数字をそろえる
+            texts.txSvgText = formatTrafficRate(statusData.tx) || '-';
+            texts.rxSvgText = formatTrafficRate(statusData.rx) || '0 Mbps';
+            texts.bandwidthText = `\n通信量: ↑TX ${statusData.tx} / ↓RX ${statusData.rx} Mbps`;
+        }
+        if (statusData && (statusData.status === "Success" || statusData.status === "Warning") && statusData.latency !== null && statusData.latency !== undefined) {
+            texts.latencySvgText = `${statusData.latency} ms`;
+            texts.latencyTooltipText = `\nLatency: ${statusData.latency} ms`;
+        } else if (statusData && (statusData.status === "Failed" || statusData.status === "Error")) {
+            texts.latencySvgText = 'Offline';
+            texts.latencyTooltipText = `\nStatus: Offline`;
+        }
+        return texts;
+    }
+
     // SVG の中の文字を、だいたいの幅で切り詰める (SVG の文字は自動で折り返したり省略したりできないため)。
     // 全角の文字 (日本語の SSID など) は半角 2 文字分として数える。maxUnits は「半角で何文字分まで入れるか」。
     function truncateByWidth(text, maxUnits) {
@@ -4047,7 +4071,8 @@ return 'http://' + u;
                 return {
                     text: `📶 ${obr.ssid} / ${signal} / 接続 ${obr.txBitrate}`,
                     short: `${obr.ssid} ${signal}`,
-                    lines: [`📶 ${obr.ssid}`, [signal, obr.txBitrate ? `接続 ${obr.txBitrate}` : ''].filter(Boolean).join(' / ')],
+                    // 2 行目が空 (電波の強さも接続速度もない) ときは行ごと入れない。空の行を入れると、カードに空白の行が出て高さがずれる
+                    lines: [`📶 ${obr.ssid}`, [signal, obr.txBitrate ? `接続 ${obr.txBitrate}` : ''].filter(Boolean).join(' / ')].filter(Boolean),
                     ssid: obr.ssid,
                     signal,
                     detail: `SSID: ${obr.ssid}\nアクセスポイント: ${obr.bssid || '-'}\nチャンネル: ${obr.channel}\n電波の強さ: ${signal}\n接続速度 (電波で出せる上限。実際の通信量ではありません): ${obr.txBitrate}\n確認日時: ${obr.checkedAt}`,
@@ -5346,26 +5371,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
         activeDevices.forEach(d => {
             let statusData = window.lastStatusData ? window.lastStatusData[d.ip] : null;
-
-            let txSvgText = '';
-            let rxSvgText = '';
-            let bandwidthText = '';
-            if (statusData && statusData.tx && statusData.tx !== "-" && statusData.tx !== "Error" && statusData.tx !== "Calc...") {
-                // 線の真ん中の数字と同じ丸め方 (formatTrafficRate) にして、機器の下と線の数字をそろえる
-                txSvgText = formatTrafficRate(statusData.tx) || '-';
-                rxSvgText = formatTrafficRate(statusData.rx) || '0 Mbps';
-                bandwidthText = `\n通信量: ↑TX ${statusData.tx} / ↓RX ${statusData.rx} Mbps`;
-            }
-
-            let latencySvgText = '';
-            let latencyTooltipText = '';
-            if (statusData && (statusData.status === "Success" || statusData.status === "Warning") && statusData.latency !== null && statusData.latency !== undefined) {
-                latencySvgText = `${statusData.latency} ms`;
-                latencyTooltipText = `\nLatency: ${statusData.latency} ms`;
-            } else if (statusData && (statusData.status === "Failed" || statusData.status === "Error")) {
-                latencySvgText = 'Offline';
-                latencyTooltipText = `\nStatus: Offline`;
-            }
+            const { txSvgText, rxSvgText, bandwidthText, latencySvgText, latencyTooltipText } = buildNodeStatusTexts(statusData);
 
             const isPaused = (d.enabled === false);
             const statusColor = getDeviceStatusColor(d.ip);
@@ -5978,8 +5984,6 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                     badgeText = '⚡ OFFLINE';
                 } else if (tx > 0 || rx > 0) {
                     badgeText = `↑${formatMbps(tx)} / ↓${formatMbps(rx)}`;
-                } else if (totalMbps > 0) {
-                    badgeText = `↑${formatMbps(totalMbps)}`;
                 } else if (estyle.hasTraffic) {
                     badgeText = '↑0M / ↓0M';
                 } else {
@@ -6404,26 +6408,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 const activeDevices = devices.filter(d => d.enabled !== false);
         activeDevices.forEach(d => {
             let statusData = window.lastStatusData ? window.lastStatusData[d.ip] : null;
-
-            let txSvgText = '';
-            let rxSvgText = '';
-            let bandwidthText = '';
-            if (statusData && statusData.tx && statusData.tx !== "-" && statusData.tx !== "Error" && statusData.tx !== "Calc...") {
-                // 線の真ん中の数字と同じ丸め方 (formatTrafficRate) にして、機器の下と線の数字をそろえる
-                txSvgText = formatTrafficRate(statusData.tx) || '-';
-                rxSvgText = formatTrafficRate(statusData.rx) || '0 Mbps';
-                bandwidthText = `\n通信量: ↑TX ${statusData.tx} / ↓RX ${statusData.rx} Mbps`;
-            }
-
-            let latencySvgText = '';
-            let latencyTooltipText = '';
-            if (statusData && (statusData.status === "Success" || statusData.status === "Warning") && statusData.latency !== null && statusData.latency !== undefined) {
-                latencySvgText = `${statusData.latency} ms`;
-                latencyTooltipText = `\nLatency: ${statusData.latency} ms`;
-            } else if (statusData && (statusData.status === "Failed" || statusData.status === "Error")) {
-                latencySvgText = 'Offline';
-                latencyTooltipText = `\nStatus: Offline`;
-            }
+            const { txSvgText, rxSvgText, bandwidthText, latencySvgText, latencyTooltipText } = buildNodeStatusTexts(statusData);
 
             const isPaused = (d.enabled === false);
             const statusColor = getDeviceStatusColor(d.ip);

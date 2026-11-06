@@ -592,11 +592,11 @@ SNMP 詳細収集 Runspace（`$snmpDetailScriptBlock`）が、以下のプロト
 
 #### 3.7.1 線の通信量（親のポートの値）
 構成図の線（子 → 最初の親）には、親の機器の「子がつながっているポート」の SNMP の値を出す。計算の部品は `SnmpService.psm1`（`Get-PortRateMap` / `ConvertTo-MacKey` / `Get-FdbPortMap` / `Get-UplinkTraffic`）にあり、テストは `tests/Monitor.Tests.ps1` の 8d。
-* **ポートごとの通信量**: SNMP の取得ループ（5 秒）が ifInOctets / ifOutOctets のポートごとの差から計算し、`$syncHash.PortTraffic[機器] = { ifIndex: { tx, rx } }` に入れる。機器全体の `tx` / `rx` は、このポートごとの差の合計。
-* **ポート名**: SNMP 詳細のループ（30 秒以上ごと）が、通信量の取れている機器だけ ifName（なければ ifDescr）を読み、`$syncHash.PortNames` に入れる。
-* **自動のポート**: 同じループの最後に `Update-AutoUplinkPorts` が、子の MAC アドレス（`$syncHash.Mac`）を親の MAC アドレス表で引き、`$syncHash.AutoUplinkPort[子] = ifIndex` に入れる。表は dot1dTpFdbPort（`1.3.6.1.2.1.17.4.3.1.2`）を読み、答えがなければ dot1qTpFdbPort（`1.3.6.1.2.1.17.7.1.2.2.1.2`）を読む。ブリッジのポート番号は dot1dBasePortIfIndex（`1.3.6.1.2.1.17.1.4.1.2`）で ifIndex に読み替える（読み替え表がない機器だけ同じ番号とみなす）。親 1 台につき 1 回だけ読み、手動で指定した子・親が応答していない子は読まない。
+* **ポートごとの通信量**: SNMP の取得ループ（5 秒）が ifInOctets / ifOutOctets のポートごとの差から計算し、`$syncHash.PortTraffic[機器] = { ifIndex: { tx, rx } }` に入れる。機器全体の `tx` / `rx` は、このポートごとの差の合計。通信量が取れなくなったとき（一時停止・応答なし・SNMP の失敗）は `Set-TrafficUnavailable` が `Traffic` を「-」などにし、`PortTraffic` も消す（古いポートの値を残さないため）。
+* **ポート名**: SNMP 詳細のループ（30 秒以上ごと）が、通信量の取れている機器だけ ifName（なければ ifDescr）を読み、`$syncHash.PortNames` に入れる。まだ名前のない機器は毎回、名前のある機器は 10 回に 1 回だけ読み直す。
+* **自動のポート**: 同じループの最後に `Update-AutoUplinkPorts` が、子の MAC アドレス（`$syncHash.Mac`）を親の MAC アドレス表で引き、`$syncHash.AutoUplinkPort[子] = { parent, ifIndex }` に入れる。親の IP も持ち、使う側は今の最初の親と同じときだけ使う（親を付け替えた直後に、前の親のポート番号を当てはめないため）。表は dot1dTpFdbPort（`1.3.6.1.2.1.17.4.3.1.2`）と dot1qTpFdbPort（`1.3.6.1.2.1.17.7.1.2.2.1.2`）の両方を読んで合わせる（dot1d は既定の VLAN の分しか答えない機器が多いため）。ブリッジのポート番号は dot1dBasePortIfIndex（`1.3.6.1.2.1.17.1.4.1.2`）で ifIndex に読み替える（読み替え表がない機器だけ同じ番号とみなす）。MAC アドレス表は 1 行ずつ読むので問い合わせが多く、ポートがまだ見つかっていない子がいる親だけを読み、10 回に 1 回は見つかっている子も探し直す（配線の差し替えに追いつくため）。親 1 台につき 1 回だけ読み、手動で指定した子・親が応答していない子は読まない。
 * **手動のポート**: 機器の `uplinkPort`。自動より優先する（間にハブなどがあると自動の判定が間違うため）。
-* **`/api/status`**: 各機器の `uplink` に `{ parent, ifIndex, portName, source (manual / auto), tx, rx }` を返す。`tx` は子 → 親（親のポートの受信）、`rx` は親 → 子（親のポートの送信）。ポートが決まらないときは `null`。親の SNMP の値が今取れていないときは `tx` / `rx` を `"-"` にする。
+* **`/api/status`**: 各機器の `uplink` に `{ parent, ifIndex, portName, source (manual / auto), tx, rx }` を返す。`tx` は子 → 親（親のポートの受信）、`rx` は親 → 子（親のポートの送信）。ポートが決まらないときは `null`。親の SNMP の値が今取れていない（`PortTraffic` がない）ときは `tx` / `rx` を `"-"` にする。
 * **画面**: 線の数字は `uplink` の値を優先し、札の先頭にポート名を添える。`uplink` がない・値がないときは子の機器自身の値、それもなければ「↑- / ↓-」。2 本目の親への線は `uplink` を使わない。
 
 ---
