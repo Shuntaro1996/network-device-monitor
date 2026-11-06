@@ -998,6 +998,12 @@ while ($syncHash.Running) {
 }
 ```
 
+#### 7.2.1 サーバーが止まったときの画面の案内
+`Watchdog.ps1` は `Server.ps1` を同じコンソールで起動する（`UseShellExecute = false`）。そのため `Start-Monitor.bat` の黒い画面を閉じると、サーバーと見張り役が両方とも記録を残さずに止まり、自動では再起動しない。
+* 画面（`app.js` の `fetchStatus`）は、状態の取得が 3 回続けて失敗すると切断のバナーを出し、3.5 秒ごとに再試行する。
+* 最初に失敗した時刻（`offlineSinceMs`）から `OFFLINE_GUIDANCE_MS`（60 秒）続けてつながらないときは、`updateOfflineBannerText` がバナーの文言を「サーバーが停止している可能性があります。…Start-Monitor.bat をダブルクリックして、監視を起動し直してください」に変える。60 秒にしているのは、見張り役が固まったサーバーを再起動するまで（15 秒ごとの確認を 3 回 + 再起動）最大 1 分ほどかかり、自動で戻る途中に起動し直しを促さないため。
+* 再接続すると、文言を最初のもの（`OFFLINE_TEXT_RETRYING`。`index.html` と同じ文言）に戻す。テストは `tests/app-functions.check.js`。
+
 ### 7.3 HTTP メインスレッド非ブロッキング設計
 `HttpListener` を実行するメインスレッドは、数ミリ秒以内にレスポンスを返す処理のみを同期実行します。
 * **非同期オフロード対象**:

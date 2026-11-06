@@ -151,4 +151,53 @@ check('iperf のサーバー側ログの保存ボタンが index.html にある�
     assert(indexHtml.includes('href="/api/iperf/remote-log"'));
 });
 
+// 切断のバナーの文言の切り替え (updateOfflineBannerText)。
+// この関数は app.js の中の変数 (offlineSinceMs と OFFLINE_ で始まる決まった値) を使うので、
+// それらも app.js から取り出し、別の入れ物 (context) で動かす。バナーの文字の欄は偽物を用意する。
+check('切断が 1 分続くとバナーが再起動の案内に変わり、再接続で元の文言に戻ること', () => {
+    const constLines = appSource.match(/const OFFLINE_\w+ = [^\n]*;/g);
+    assert(constLines && constLines.length >= 3, 'OFFLINE_ constants were not found in app.js');
+    const textEl = { textContent: '' };
+    let now = 1000000;
+    const bannerContext = {
+        document: { querySelector: (sel) => (sel === '#network-offline-banner .offline-banner-text' ? textEl : null) },
+        Date: { now: () => now }
+    };
+    vm.createContext(bannerContext);
+    vm.runInContext([
+        'var offlineSinceMs = null;',
+        ...constLines,
+        extractFunction('updateOfflineBannerText'),
+        'function setOfflineSince(v) { offlineSinceMs = v; }',
+        'function guidanceMs() { return OFFLINE_GUIDANCE_MS; }'
+    ].join('\n'), bannerContext);
+
+    // 切断した直後は「再接続を試行しています」
+    bannerContext.setOfflineSince(now);
+    bannerContext.updateOfflineBannerText();
+    assert(textEl.textContent.includes('再接続を試行'), textEl.textContent);
+
+    // 決まった時間がたつ少し前までは、まだ案内に変えない
+    now += bannerContext.guidanceMs() - 1;
+    bannerContext.updateOfflineBannerText();
+    assert(textEl.textContent.includes('再接続を試行'), textEl.textContent);
+
+    // 決まった時間がたったら、Start-Monitor.bat での起動し直しを案内する
+    now += 1;
+    bannerContext.updateOfflineBannerText();
+    assert(textEl.textContent.includes('Start-Monitor.bat'), textEl.textContent);
+
+    // 再接続したら (offlineSinceMs = null) 元の文言に戻る
+    bannerContext.setOfflineSince(null);
+    bannerContext.updateOfflineBannerText();
+    assert(textEl.textContent.includes('再接続を試行'), textEl.textContent);
+});
+
+check('切断のバナーの最初の文言が app.js と index.html で同じであること', () => {
+    // 再接続したときに app.js が元の文言へ戻すので、index.html の最初の文言とずれると、戻したときだけ文言が変わってしまう
+    const m = appSource.match(/const OFFLINE_TEXT_RETRYING = '([^']*)';/);
+    assert(m, 'OFFLINE_TEXT_RETRYING was not found');
+    assert(indexHtml.includes(`<span class="offline-banner-text">${m[1]}</span>`), 'index.html banner text differs');
+});
+
 fs.writeFileSync(resultFile, JSON.stringify(results), 'utf8');

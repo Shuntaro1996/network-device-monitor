@@ -2930,6 +2930,25 @@ return 'http://' + u;
 
     let consecutiveFetchErrors = 0;
     let isOfflineBannerShown = false;
+    // 切断のバナーの文言の切り替え。
+    // 目的: サーバーが止まったままだと、バナーは「再接続を試行しています」と出続けるだけで、利用者は待てばよいのか
+    //       自分で何かすべきなのかがわからなかった (Start-Monitor.bat の黒い画面を閉じると、サーバーと見張り役が
+    //       両方止まり、自動では戻らない)。そこで切断が OFFLINE_GUIDANCE_MS 続いたら、再起動の手順を案内する文言に変える。
+    // 入力と結果: offlineSinceMs は最初に取得に失敗した時刻 (つながっている間は null)。
+    //       経過が OFFLINE_GUIDANCE_MS 以上になったら updateOfflineBannerText が文言を切り替える。再接続したら元の文言に戻す。
+    // 変更時の注意: 見張り役 (Watchdog.ps1) は応答がないと 15 秒ごとに 3 回確かめてから再起動するので、
+    //       自動で戻る場合でも最大 1 分ほどかかる。短くしすぎると、自動で戻る途中なのに再起動を促してしまう。
+    const OFFLINE_GUIDANCE_MS = 60000;
+    const OFFLINE_TEXT_RETRYING = 'サーバーとの接続が切断されました（再接続を試行しています...）';
+    const OFFLINE_TEXT_STOPPED = 'サーバーが停止している可能性があります。1 分以上つながりません。監視 PC で Start-Monitor.bat をダブルクリックして、監視を起動し直してください（起動すると、この画面は自動でつながります）';
+    let offlineSinceMs = null;
+    function updateOfflineBannerText() {
+        const textEl = document.querySelector('#network-offline-banner .offline-banner-text');
+        if (!textEl) return;
+        const stopped = offlineSinceMs !== null && (Date.now() - offlineSinceMs) >= OFFLINE_GUIDANCE_MS;
+        const text = stopped ? OFFLINE_TEXT_STOPPED : OFFLINE_TEXT_RETRYING;
+        if (textEl.textContent !== text) textEl.textContent = text;
+    }
     let statusAbortController = null;
     let configuredPollInterval = 1000;
     let statusInterval = null;
@@ -3626,6 +3645,11 @@ return 'http://' + u;
                 showToast('success', '再接続完了', '✅ サーバーとの再接続が完了しました', 4000);
             }
             consecutiveFetchErrors = 0;
+            // つながったので、次に切断したときはバナーを「再接続を試行しています」の文言から始める
+            if (offlineSinceMs !== null) {
+                offlineSinceMs = null;
+                updateOfflineBannerText();
+            }
 
             // 画面描画中の例外はサーバー切断ではないため、通信エラーとして数えない
             // (数えると3回で「サーバーとの接続が途切れています」と誤表示され、更新も3.5秒間隔に落ちる)
@@ -3644,6 +3668,7 @@ return 'http://' + u;
             clearTimeout(timeoutId);
             console.warn('Error fetching status:', err);
             consecutiveFetchErrors++;
+            if (offlineSinceMs === null) offlineSinceMs = Date.now();
             if (consecutiveFetchErrors >= 3 && !isOfflineBannerShown) {
                 isOfflineBannerShown = true;
                 throttleStatusLoop(3500);
@@ -3653,6 +3678,8 @@ return 'http://' + u;
                     banner.style.display = 'flex';
                 }
             }
+            // 切断が長く続いたら、再起動の手順を案内する文言に切り替える (3.5 秒ごとの再試行のたびに確かめる)
+            if (isOfflineBannerShown) updateOfflineBannerText();
         } finally {
             if (statusAbortController === currentController) {
                 statusAbortController = null;
