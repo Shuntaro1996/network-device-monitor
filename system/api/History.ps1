@@ -173,7 +173,7 @@ Register-ApiRoute "GET" "/api/obr/history" {
         continue
     }
     # 長く動かすと CSV が 15 万行ほどになり、読み込み中に画面全体が止まらないよう別スレッドで処理する
-    Start-BackgroundScript -ArgumentList @($response, (Join-Path $modulesDir "ObrStatus.psm1"), $syncHash.SessionDir, $ip, ($syncHash.LoggingEnabled -ne $false)) -ScriptBlock {
+    Start-BackgroundScript -ArgumentList @($response, (Join-Path $modulesDir "monitoring\ObrStatus.psm1"), $syncHash.SessionDir, $ip, ($syncHash.LoggingEnabled -ne $false)) -ScriptBlock {
         param($response, $obrModulePath, $sessionDir, $ip, $loggingEnabled)
         try {
             Import-Module $obrModulePath -DisableNameChecking -ErrorAction Stop
@@ -250,7 +250,7 @@ Register-ApiRoute "GET" "/api/reports/compare" {
     # 入力: ?fromA=&toA=&fromB=&toB= (すべて yyyy-MM-dd)  結果: { status, periodA, periodB, devices: [{ ip, name, a, b }] }
     # 失敗: 日付が足りない・形が違う・開始が終了より後のとき 400
     # なぜ別スレッドか: 記録のフォルダが多いと読み込みに時間がかかり、メインのループを止めてしまうため
-    # 変更するときの注意: 集計の中身は modules\PeriodCompare.psm1 にある
+    # 変更するときの注意: 集計の中身は modules\reports\PeriodCompare.psm1 にある
     $compareDates = @{}
     $compareValid = $true
     foreach ($dateKey in @("fromA", "toA", "fromB", "toB")) {
@@ -268,7 +268,7 @@ Register-ApiRoute "GET" "/api/reports/compare" {
         # 機器名の表は、別スレッドで読む間に変わらないよう写しを渡す
         $compareNames = @{}
         foreach ($nameKey in @($syncHash.DeviceName.Keys)) { $compareNames[$nameKey] = $syncHash.DeviceName[$nameKey] }
-        Start-BackgroundScript -ArgumentList @($response, (Join-Path $modulesDir "PeriodCompare.psm1"), $ReportsDir, $compareDates, $compareNames) -ScriptBlock {
+        Start-BackgroundScript -ArgumentList @($response, (Join-Path $modulesDir "reports\PeriodCompare.psm1"), $ReportsDir, $compareDates, $compareNames) -ScriptBlock {
             param($response, $modulePath, $reportsDirectory, $dates, $names)
             try {
                 Import-Module $modulePath -DisableNameChecking -ErrorAction Stop

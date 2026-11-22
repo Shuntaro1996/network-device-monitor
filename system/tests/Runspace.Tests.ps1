@@ -15,12 +15,12 @@ $systemDir = Join-Path $projectRoot "system"
 $moduleDir = Join-Path $systemDir "modules"
 
 # モジュールのインポート
-Import-Module (Join-Path $moduleDir "Common.psm1") -Force -DisableNameChecking
-Import-Module (Join-Path $moduleDir "PingEngine.psm1") -Force -DisableNameChecking
-Import-Module (Join-Path $moduleDir "SnmpService.psm1") -Force -DisableNameChecking
-Import-Module (Join-Path $moduleDir "ReportGenerator.psm1") -Force -DisableNameChecking
-Import-Module (Join-Path $moduleDir "AlertManager.psm1") -Force -DisableNameChecking
-Import-Module (Join-Path $moduleDir "IperfRunner.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "core\Common.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "monitoring\PingEngine.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "monitoring\SnmpService.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "reports\ReportGenerator.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "monitoring\AlertManager.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "operations\IperfRunner.psm1") -Force -DisableNameChecking
 
 # ==============================================================================
 # 1. New-AppRunspace 基本ライフサイクル & 実行分離
@@ -496,7 +496,7 @@ Describe "4. Save-DevicesJson 並行書き込みストレステスト & スキ�
             return $wRes
         }
 
-        $commonModulePath = Join-Path $moduleDir "Common.psm1"
+        $commonModulePath = Join-Path $moduleDir "core\Common.psm1"
         $workersCount = 5
         $itersCount = 8
         $psList = [System.Collections.Generic.List[object]]::new()

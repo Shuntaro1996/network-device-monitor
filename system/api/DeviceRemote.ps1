@@ -109,7 +109,7 @@ Register-ApiRoute "POST" "/api/device/remote-exec" {
 
         # 時間のかかるリモート実行は別スレッドで行い、HTTP受付ループ（画面更新・Watchdog の死活確認）を止めない
         $clientIp = if ($request.RemoteEndPoint) { $request.RemoteEndPoint.Address.ToString() } else { "127.0.0.1" }
-        $remoteExecModule = Join-Path $ServerRoot "modules\RemoteExec.psm1"
+        $remoteExecModule = Join-Path $ServerRoot "modules\operations\RemoteExec.psm1"
         Start-BackgroundScript -ArgumentList @($response, $remoteExecModule, $deviceArg, $action, $commandId, $customCommand, $timeoutSec, $deviceName, $ip, $clientIp, $remoteCopy) -ScriptBlock {
             param($response, $remoteExecModule, $deviceArg, $action, $commandId, $customCommand, $timeoutSec, $deviceName, $ip, $clientIp, $remoteCopy)
             Import-Module $remoteExecModule -DisableNameChecking -ErrorAction SilentlyContinue
@@ -276,7 +276,7 @@ Register-ApiRoute "POST" "/api/device/fetch-log" {
 
         # 時間のかかるリモート実行は別スレッドで行い、HTTP受付ループ（画面更新・Watchdog の死活確認）を止めない
         $clientIp = if ($request.RemoteEndPoint) { $request.RemoteEndPoint.Address.ToString() } else { "127.0.0.1" }
-        $remoteExecModule = Join-Path $ServerRoot "modules\RemoteExec.psm1"
+        $remoteExecModule = Join-Path $ServerRoot "modules\operations\RemoteExec.psm1"
         Start-BackgroundScript -ArgumentList @($response, $remoteExecModule, $deviceArg, $resolvedCommand, $timeoutSec, $deviceName, $ip, $clientIp, $protocol) -ScriptBlock {
             param($response, $remoteExecModule, $deviceArg, $resolvedCommand, $timeoutSec, $deviceName, $ip, $clientIp, $protocol)
             Import-Module $remoteExecModule -DisableNameChecking -ErrorAction SilentlyContinue

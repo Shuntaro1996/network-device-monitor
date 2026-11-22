@@ -171,7 +171,7 @@ if ($snmpInfo.installed) {
         Write-Host "`nPowerShell Gallery から SNMP モジュールをインストール中..." -ForegroundColor Cyan
         Write-Host "（NuGet プロバイダーと SNMP モジュールをユーザー環境に自動導入します）" -ForegroundColor Gray
         
-        $moduleCommon = Join-Path $scriptDir "modules\Common.psm1"
+        $moduleCommon = Join-Path $scriptDir "modules\core\Common.psm1"
         if ([System.IO.File]::Exists($moduleCommon)) {
             Import-Module $moduleCommon -Force -DisableNameChecking -ErrorAction SilentlyContinue
         }

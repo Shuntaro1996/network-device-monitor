@@ -58,7 +58,7 @@ function Write-WatchdogLog([string]$msg, [string]$color = "Cyan") {
 # 合言葉を読めないときは合言葉なしで開く (「開けません」の案内が表示されるので、原因に気づける)
 function Get-MonitorUrl {
     try {
-        Import-Module (Join-Path $scriptDir "modules\Common.psm1") -DisableNameChecking -ErrorAction Stop
+        Import-Module (Join-Path $scriptDir "modules\core\Common.psm1") -DisableNameChecking -ErrorAction Stop
         return "http://localhost:$Port/?auth=$(Get-AppAuthToken)"
     } catch {
         Write-WatchdogLog "[WARNING] Could not read the access token: $($_.Exception.Message)" "Yellow"

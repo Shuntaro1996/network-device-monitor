@@ -1085,7 +1085,12 @@ NetworkDeviceMonitor/
     ├── config.json           # システム設定ファイル (Git の管理対象外)
     ├── devices.json          # 監視対象機器リスト (Git の管理対象外)
     ├── devices.example.json  # devices.json の形式の見本
-    ├── modules/              # 機能ごとのモジュール
+    ├── modules/              # 機能ごとのモジュール (役割ごとに 4 つのフォルダに分ける。読み込むときはフォルダ名まで書く)
+    │   ├── core/             # 土台の部品: Common (下の部品をまとめて読み込む入口)・Secrets・AccessGuard・AppLog・
+    │   │                     #   HttpResponse・ConfigStore・Prerequisites・AppRunspace
+    │   ├── monitoring/       # 機器を見張る: PingEngine・SnmpService・ObrStatus・RecordingHealth・AlertManager
+    │   ├── operations/       # 機器を操作する・測る: RemoteExec・IperfRunner・NtpServer
+    │   └── reports/          # 記録をまとめる: ReportGenerator・PeriodCompare
     ├── tests/                # 自動テスト
     ├── iperf3.18_64/         # iperf3 実行バイナリ (64bit)
     │   ├── iperf3.exe

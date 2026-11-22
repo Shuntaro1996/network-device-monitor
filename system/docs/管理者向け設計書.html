@@ -150,8 +150,13 @@ li { margin: 4px 0; }
     ├── devices.json               # 監視対象デバイス設定（自動保存・Git の管理対象外）
     ├── devices.example.json       # devices.json の形式の見本
     ├── config.json                # システム全体設定（自動保存・Git の管理対象外）
-    ├── modules/                   # 機能ごとのモジュール
-    ├── tests/                   # 自動テスト（Run-Tests.bat / Run-InCopy.ps1）
+    ├── modules/                   # 機能ごとのモジュール（役割ごとに 4 つのフォルダに分けている）
+    │   ├── core/                  # 土台の部品：Common（入口）・Secrets・AccessGuard・AppLog・
+    │   │                          #   HttpResponse・ConfigStore・Prerequisites・AppRunspace
+    │   ├── monitoring/            # 機器を見張る：PingEngine・SnmpService・ObrStatus・RecordingHealth・AlertManager
+    │   ├── operations/            # 機器を操作する・測る：RemoteExec・IperfRunner・NtpServer
+    │   └── reports/               # 記録をまとめる：ReportGenerator・PeriodCompare
+    ├── tests/                    # 自動テスト（Run-Tests.bat / Run-InCopy.ps1）
     ├── iperf3.18_64/              # Iperf3バイナリ（同梱）
     └── public/                    # フロントエンド静的アセット
         ├── index.html             # メインUI

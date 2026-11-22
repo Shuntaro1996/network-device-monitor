@@ -51,7 +51,7 @@ foreach ($c in $cases) {
     [System.IO.File]::WriteAllText($script, $body, (New-Object System.Text.UTF8Encoding($true)))
     $results = @{}
     try {
-        $lines = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -ModulePath (Join-Path $systemDir "modules\SnmpService.psm1") 2>&1
+        $lines = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -ModulePath (Join-Path $systemDir "modules\monitoring\SnmpService.psm1") 2>&1
         foreach ($line in $lines) {
             $parts = ([string]$line) -split '=', 2
             if ($parts.Length -eq 2) { $results[$parts[0]] = $parts[1] }
@@ -88,7 +88,7 @@ foreach ($c in $cases) {
 Describe "SNMPv3 の暗号化の処理が 1 か所にまとまっていること" {
     It "Server.ps1 と SnmpService.psm1 の問い合わせが、共通の関数を使うこと" {
         $server = Get-ServerSourceText -SystemDir $systemDir
-        $service = [System.IO.File]::ReadAllText((Join-Path $systemDir "modules\SnmpService.psm1"), [System.Text.Encoding]::UTF8)
+        $service = [System.IO.File]::ReadAllText((Join-Path $systemDir "modules\monitoring\SnmpService.psm1"), [System.Text.Encoding]::UTF8)
         $server | Should Not Match "DESPrivacyProvider"
         ([regex]::Matches($server, "New-SnmpV3PrivacyProvider -AuthProvider")).Count | Should Be 2
         ([regex]::Matches($service, "New-SnmpV3PrivacyProvider -AuthProvider")).Count | Should Be 2
@@ -103,7 +103,7 @@ Describe "SNMPv3 の暗号化の処理が 1 か所にまとまっていること
     # foreach で 1 行ずつ読めなくなる (以前、最適化の作業でこの形に変わっていた)。
     # 実機が無くても、返し方の形だけはソースで確かめられる
     It "SnmpService.psm1 の Get と Walk が、結果を 1 行ずつ返す形 (先頭にカンマを付けない) であること" {
-        $service = [System.IO.File]::ReadAllText((Join-Path $systemDir "modules\SnmpService.psm1"), [System.Text.Encoding]::UTF8)
+        $service = [System.IO.File]::ReadAllText((Join-Path $systemDir "modules\monitoring\SnmpService.psm1"), [System.Text.Encoding]::UTF8)
         # 行の先頭の return だけを見る (説明のコメントに、使ってはいけない書き方として同じ文字が書いてあるため)
         $service | Should Not Match '(?m)^\s*return\s*,\s*\$result'
     }

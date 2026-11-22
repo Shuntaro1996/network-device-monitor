@@ -9,7 +9,8 @@
 # 【変更するときの注意】
 # - インストールを許可するモジュールは Install-PrerequisiteModule の一覧で限定しています。
 #   一覧を増やすと画面から入れられるものも増えるので、必要なものだけにしてください。
-# - プロジェクトの場所は、このファイルが system\modules にあることを前提に求めています。
+# - プロジェクトの最上位 (system の 1 つ上) の場所は、このファイルが system\modules\core にあることを前提に
+#   求めています (3 つ上)。このファイルを別のフォルダへ移したら、Test-SystemPrerequisites の先頭も合わせて直してください。
 # ==============================================================================
 
 function Test-SystemPrerequisites {
@@ -25,7 +26,11 @@ function Test-SystemPrerequisites {
     #>
     param([string]$projectRoot = $null)
     if (-not $projectRoot) {
-        $projectRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
+        # 指定がなければ、プロジェクトの最上位 (Start-Monitor.bat がある、system の 1 つ上のフォルダ) を使う。
+        # このファイルは system\modules\core にあるので 3 つ上になる。
+        # 下の iperf3 の探し場所は「最上位\system\iperf3.18_64」なので、system フォルダを渡すと見つからない。
+        # (画面の診断 /api/system/prerequisites も、system の 1 つ上を -projectRoot に渡している)
+        $projectRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..\..")
     }
 
     # 1. PowerShell バージョン

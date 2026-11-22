@@ -207,8 +207,8 @@ Register-ApiRoute "GET" "/api/scan" {
 
                     # 見つかった機器の情報を集める。情報が取れなくても IP アドレスの一覧は返せるよう、それぞれの失敗では止めない
                     # 名前 (DNS)、機器番号 (ARP)、機器の説明 (SNMP) で、それぞれ機器によって取れないことがある
-                    Import-Module (Join-Path $moduleFolder "PingEngine.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
-                    Import-Module (Join-Path $moduleFolder "SnmpService.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+                    Import-Module (Join-Path $moduleFolder "monitoring\PingEngine.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+                    Import-Module (Join-Path $moduleFolder "monitoring\SnmpService.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
                     $ipList = [string[]]$activeIps.ToArray()
                     $snmpInfo = @{}
                     try { if ($ipList.Count -gt 0) { $snmpInfo = Get-SnmpSystemInfoBulk -Ips $ipList } } catch {}

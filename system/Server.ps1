@@ -60,16 +60,24 @@ if (-not (Get-Module -Name SNMP)) {
 }
 
 # ── Import System Modules (Modular Architecture) ──────────────────────────────
+# モジュールは、役割ごとに system\modules の下の 4 つのフォルダに分けている。
+#   core\        土台。どの機能からも使う共通の部品 (Common.psm1 がまとめて読み込む入口)
+#   monitoring\  機器を見張る (Ping・SNMP・OBR・記録の見守り・異常の通知)
+#   operations\  機器を操作する・測る (リモート操作・iperf3 の帯域計測・NTP サーバー)
+#   reports\     記録をまとめる (報告書・期間の比較)
+# 読み込むときは「Join-Path $modulesDir "フォルダ\名前.psm1"」のように、フォルダ名まで書く。
+# 変更するときの注意: モジュールを別のフォルダへ移したら、Server.ps1・api・tools・テストの読み込み先も合わせて直すこと。
+#   別スレッド ($syncHash.PSScriptRoot から組み立てる場所) と、時間のかかる処理のスレッド群 ($iss) の読み込みも忘れないこと。
 $modulesDir = Join-Path $PSScriptRoot "modules"
 if (Test-Path $modulesDir) {
-    Import-Module (Join-Path $modulesDir "Common.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
-    Import-Module (Join-Path $modulesDir "AlertManager.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
-    Import-Module (Join-Path $modulesDir "ReportGenerator.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
-    Import-Module (Join-Path $modulesDir "SnmpService.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
-    Import-Module (Join-Path $modulesDir "PingEngine.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
-    Import-Module (Join-Path $modulesDir "IperfRunner.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
-    Import-Module (Join-Path $modulesDir "RemoteExec.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
-    Import-Module (Join-Path $modulesDir "ObrStatus.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $modulesDir "core\Common.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $modulesDir "monitoring\AlertManager.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $modulesDir "reports\ReportGenerator.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $modulesDir "monitoring\SnmpService.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $modulesDir "monitoring\PingEngine.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $modulesDir "operations\IperfRunner.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $modulesDir "operations\RemoteExec.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $modulesDir "monitoring\ObrStatus.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
 }
 
 # ─────────────────────────────────────────
@@ -713,7 +721,7 @@ foreach ($envKey in @("NETWORK_MONITOR_AUTOSHUTDOWN", "AUTOSHUTDOWN_ON_DISCONNEC
     }
 }
 
-# Webhook / メール送信は modules\AlertManager.psm1 の Send-WebhookNotification / Send-EmailNotification を使う
+# Webhook / メール送信は modules\monitoring\AlertManager.psm1 の Send-WebhookNotification / Send-EmailNotification を使う
 # (以前はここに古い同名の関数があり、そちらが優先されていた。メールのテスト送信は必ず失敗し、
 #  Webhook のテスト送信は失敗しても「送信しました」と表示されていた)
 
@@ -1143,7 +1151,7 @@ $syncHash.Devices = $cleanLines.ToArray()
 #   (保存できていないのに「成功」と表示しないため)。頻繁な保存は、次の機会に保存し直すので止めない。
 $saveDevicesJsonScript = {
     # 保存に必要な ConfigStore.psm1 だけを読み込む (パスワードの暗号化に使う Secrets.psm1 は ConfigStore.psm1 が読み込む)
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\ConfigStore.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\core\ConfigStore.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
     function Save-DevicesJson {
         param([switch]$Routine)
         $saved = ConfigStore\Save-DevicesJson -syncHash $syncHash -Routine:$Routine
@@ -1159,7 +1167,7 @@ $saveDevicesJsonScript = {
 $snmpHelpersScript = {
     # New-SnmpV3PrivacyProvider (SNMPv3 の暗号化方式の選択) を使うために読み込む。別スレッドは Server.ps1 のモジュールを引き継がない
     # 読み込めないときは呼び出しが失敗して v3 の問い合わせが止まる。暗号化せずに送ることはない
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\SnmpService.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\SnmpService.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
 
     # Dynamically load SharpSnmpLib if not already loaded (fast in-memory check first)
     $snmpModule = Get-Module -Name SNMP | Select-Object -First 1
@@ -1555,9 +1563,9 @@ $runspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 
 $pingScript = {
     # 依存モジュールの明示的インポート（独立 Runspace スコープ保護）
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\PingEngine.psm1") -DisableNameChecking -Force -ErrorAction SilentlyContinue
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\AlertManager.psm1") -DisableNameChecking -Force -ErrorAction SilentlyContinue
-    $alertModPath = Join-Path $syncHash.PSScriptRoot "modules\AlertManager.psm1"
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\PingEngine.psm1") -DisableNameChecking -Force -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\AlertManager.psm1") -DisableNameChecking -Force -ErrorAction SilentlyContinue
+    $alertModPath = Join-Path $syncHash.PSScriptRoot "modules\monitoring\AlertManager.psm1"
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $lastSlowPingTime = [DateTime]::MinValue
@@ -2108,7 +2116,7 @@ $diskWriterRunspace.ThreadOptions = "ReuseThread"
 $diskWriterRunspace.Open()
 $diskWriterRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 $diskWriterScript = {
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\ObrStatus.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\ObrStatus.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
     $lastObrFlushTime = [DateTime]::Now
     $lastFlushTime = [DateTime]::Now
 $lastCheckpointTime = [DateTime]::Now   # 60秒ごとに Stats を _checkpoint.json へ保存
@@ -2296,7 +2304,7 @@ $diskWriterAsyncResult = $diskWriterPipeline.InvokeAsync()
 #       新しい異常と回復は Webhook とメールでも知らせる。
 # なぜ記録の処理とは別の Runspace か: 書き込みの処理そのものが止まったときも検知するため。
 #       ここで通知の完了を待っても、監視や記録は止まらない。
-# 変更するときの注意: 判定は modules\RecordingHealth.psm1 にある。ここは状態を集めて渡すことと、通知だけを行う。
+# 変更するときの注意: 判定は modules\monitoring\RecordingHealth.psm1 にある。ここは状態を集めて渡すことと、通知だけを行う。
 #       機器ごとの情報 ($syncHash.RecordingState) は、ここで一覧にない機器の分を消すので、削除の API に消す処理を足す必要はない。
 # ─────────────────────────────────────────
 $recordingRunspace = [runspacefactory]::CreateRunspace()
@@ -2305,8 +2313,8 @@ $recordingRunspace.ThreadOptions = "ReuseThread"
 $recordingRunspace.Open()
 $recordingRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 $recordingScript = {
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\RecordingHealth.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\AlertManager.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\RecordingHealth.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\AlertManager.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
     $notified = @{}
     # 機器を見始めた時刻。これより前の記録がなくても「止まっている」と判断しないための基準
     $watchStart = @{}
@@ -3181,7 +3189,7 @@ $syslogRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 
 $syslogScriptBlock = {
     # 送信元の確認 (Test-LogSourceAllowed) にだけ使うので、AccessGuard.psm1 だけを読み込む
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\AccessGuard.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\core\AccessGuard.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
     # 受信ポートを開く。指定ポートが他のソフトに使われていれば 1514 で代わりに受信する
     # 実際に受信しているポートと失敗理由は画面に表示する (以前は 1514 に切り替わっても画面からは分からず、
     #  機器が 514 番へ送っても届かない原因がつかめなかった)
@@ -3308,9 +3316,9 @@ $trapRunspace.Open()
 $trapRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 
 $trapScriptBlock = {
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\SnmpService.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\SnmpService.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
     # 送信元の確認 (Test-LogSourceAllowed) にだけ使うので、AccessGuard.psm1 だけを読み込む
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\AccessGuard.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\core\AccessGuard.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
 
     $openTrapPort = {
         param($wantPort)
@@ -3434,14 +3442,14 @@ $obrRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 
 $obrScriptBlock = {
     # パスワードの復号 (Unprotect-SecretString) にだけ使うので、Secrets.psm1 だけを読み込む
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\Secrets.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\ObrStatus.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\core\Secrets.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\ObrStatus.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
 
     $nextCheck = @{}      # 機器ごとの次の確認時刻
     $lastPassword = @{}   # パスワードが変わったらすぐ確認し直すために覚えておく
     $runningChecks = @{}  # 確認中の機器 (応答の遅い機器が他の機器の確認を待たせないよう、同時に進める)
     $checkPoolState = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
-    $checkPoolState.ImportPSModule(@((Join-Path $syncHash.PSScriptRoot "modules\ObrStatus.psm1")))
+    $checkPoolState.ImportPSModule(@((Join-Path $syncHash.PSScriptRoot "modules\monitoring\ObrStatus.psm1")))
     $checkPool = [runspacefactory]::CreateRunspacePool(1, 8, $checkPoolState, $Host)
     $checkPool.Open()
     # 確認結果を履歴の待ち行列に入れる (ファイルへの書き込みは記録専用スレッドが行うので、ドライブが止まっても確認は止まらない)
@@ -3555,7 +3563,7 @@ $obrAsyncResult = $obrPipeline.InvokeAsync()
 
 # devices.json の 1 機器分を読み込む処理 (Set-DeviceRecordInSyncHash) は、起動時の読み込みの直前に移した。
 
-# 応答の部品 (Write-JsonResponse / Get-MimeType / Read-JsonRequestBody) は modules\HttpResponse.psm1 にある (Common.psm1 経由で読み込み済み)。
+# 応答の部品 (Write-JsonResponse / Get-MimeType / Read-JsonRequestBody) は modules\core\HttpResponse.psm1 にある (Common.psm1 経由で読み込み済み)。
 # 以前はここにも同じ名前の関数があり、モジュールのものを上書きしていた。ここに作り直さないこと。
 
 
@@ -3570,17 +3578,17 @@ $iss.Commands.Add(([System.Management.Automation.Runspaces.SessionStateFunctionE
 $iss.Commands.Add(([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new("Invoke-SnmpGetUnified", ${function:Invoke-SnmpGetUnified}.ToString())))
 $iss.Commands.Add(([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new("Invoke-SnmpWalkUnified", ${function:Invoke-SnmpWalkUnified}.ToString())))
 # Webhook / メール送信関数は AlertManager.psm1 から読み込む
-$iss.ImportPSModule(@((Join-Path $PSScriptRoot "modules\AlertManager.psm1")))
+$iss.ImportPSModule(@((Join-Path $PSScriptRoot "modules\monitoring\AlertManager.psm1")))
 $iss.Commands.Add(([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new("Log-Audit", ${function:Log-Audit}.ToString())))
 $iss.Commands.Add(([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new("Test-WebAndSslEndpoint", ${function:Test-WebAndSslEndpoint}.ToString())))
 # Log-Audit は内部で AppLog\Log-Audit を呼ぶため、別スレッド側にも Common.psm1 (AppLog.psm1 などをまとめて読み込む入口) を読み込む
 # (読み込まないと「モジュール 'Common' を読み込めません」で失敗し、リモート操作などで操作履歴が残らず、
 #  エラー処理でも同じ失敗が起きて画面へ結果が返らずタイムアウトしていた)
-$iss.ImportPSModule(@((Join-Path $PSScriptRoot "modules\Common.psm1")))
+$iss.ImportPSModule(@((Join-Path $PSScriptRoot "modules\core\Common.psm1")))
 # 上で写した SNMP の問い合わせ (Invoke-SnmpGetUnified など) は、中で SNMPv3 の暗号化の部品を選ぶ
 # New-SnmpV3PrivacyProvider を呼ぶ。この関数は SnmpService.psm1 にしかなく、Common.psm1 には含まれない。
 # 読み込まないと、別スレッドで動く SNMPv3 の機器の問い合わせ (機器の詳細の SNMP 情報など) が「関数が見つからない」で失敗する
-$iss.ImportPSModule(@((Join-Path $PSScriptRoot "modules\SnmpService.psm1")))
+$iss.ImportPSModule(@((Join-Path $PSScriptRoot "modules\monitoring\SnmpService.psm1")))
 
 $asyncWorkerPool = [runspacefactory]::CreateRunspacePool(1, 10, $iss, $Host)
 $asyncWorkerPool.ThreadOptions = "ReuseThread"

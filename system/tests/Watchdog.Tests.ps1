@@ -12,7 +12,7 @@
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $systemDir = Split-Path -Parent $here
-Import-Module (Join-Path $systemDir "modules\Common.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $systemDir "modules\core\Common.psm1") -Force -DisableNameChecking
 
 Describe "Watchdog の -Port" {
     $workDir = Join-Path ([System.IO.Path]::GetTempPath()) "NDM_WatchdogE2E_$([Guid]::NewGuid().ToString('N'))"

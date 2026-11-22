@@ -16,7 +16,7 @@
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $systemDir = Split-Path -Parent $here
-Import-Module (Join-Path $systemDir "modules\Common.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $systemDir "modules\core\Common.psm1") -Force -DisableNameChecking
 
 Describe "Get-AppAuthToken / Test-AuthTokenValid (合言葉の作成と判定)" {
     It "合言葉を作って保存し、次回も同じものを返すこと" {

@@ -18,7 +18,7 @@ $serverScript = Join-Path $systemDir "Server.ps1"
 $reportsDir = Join-Path $projectRoot "Reports"
 
 # サーバーの API には合言葉が必要なので、このファイルの呼び出しすべてにヘッダーを付ける
-Import-Module (Join-Path $systemDir "modules\Common.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $systemDir "modules\core\Common.psm1") -Force -DisableNameChecking
 $authHeaders = @{ "X-NDM-Auth" = (Get-AppAuthToken) }
 $PSDefaultParameterValues = @{ "Invoke-RestMethod:Headers" = $authHeaders; "Invoke-WebRequest:Headers" = $authHeaders }
 

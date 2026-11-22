@@ -14,7 +14,7 @@
 #   4. 変えたあとの状態を表示する
 #
 # 【変更するときの注意】
-# - 実際に設定を変える手順は modules\NtpServer.psm1 (Enable-NtpServerSetting / Disable-NtpServerSetting) にあります。
+# - 実際に設定を変える手順は modules\operations\NtpServer.psm1 (Enable-NtpServerSetting / Disable-NtpServerSetting) にあります。
 # - 変える前の設定は system\backups\ntp_server_backup.json に残し、Disable で元に戻すときに使います。
 # - このスクリプトは Windows の設定を変えます。自動テストからは -Preview でだけ動かしてください。
 # ==============================================================================
@@ -24,7 +24,7 @@ param(
 )
 
 $systemDir = Split-Path -Parent $PSScriptRoot
-Import-Module (Join-Path $systemDir "modules\NtpServer.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $systemDir "modules\operations\NtpServer.psm1") -Force -DisableNameChecking
 $backupPath = Join-Path $systemDir "backups\ntp_server_backup.json"
 
 # ── 1. 管理者の権限の確認 ─────────────────────────────────────────────────

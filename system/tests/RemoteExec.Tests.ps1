@@ -8,8 +8,8 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $projectRoot = Resolve-Path (Join-Path $here "..\..")
 $moduleDir = Join-Path $projectRoot "system\modules"
 
-Import-Module (Join-Path $moduleDir "Common.psm1") -Force -DisableNameChecking
-Import-Module (Join-Path $moduleDir "RemoteExec.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "core\Common.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "operations\RemoteExec.psm1") -Force -DisableNameChecking
 
 Describe "1. RemoteExec モジュールロード & インターフェース検証" {
     It "RemoteExec.psm1 から Invoke-RemoteDeviceCommand が正常にエクスポートされていること" {
@@ -321,8 +321,8 @@ Describe "7. HTTP REST API (/api/device/remote-exec) エンドポイント統合
         $global:apiServerRs = [powershell]::Create()
         $global:apiServerRs.AddScript({
             param($port, $moduleDir, $reportsDir, $syncHash)
-            Import-Module (Join-Path $moduleDir "Common.psm1") -Force -DisableNameChecking
-            Import-Module (Join-Path $moduleDir "RemoteExec.psm1") -Force -DisableNameChecking
+            Import-Module (Join-Path $moduleDir "core\Common.psm1") -Force -DisableNameChecking
+            Import-Module (Join-Path $moduleDir "operations\RemoteExec.psm1") -Force -DisableNameChecking
 
             $listener = New-Object System.Net.HttpListener
             $listener.Prefixes.Add("http://127.0.0.1:$port/")
@@ -592,7 +592,7 @@ public static class NdmArgParser {
     }
 
     It "SSH パスワード用 askpass ファイルにパスワードが書き込まれないこと（環境変数経由）" {
-        $src = Get-Content (Join-Path $moduleDir "RemoteExec.psm1") -Raw -Encoding UTF8
+        $src = Get-Content (Join-Path $moduleDir "operations\RemoteExec.psm1") -Raw -Encoding UTF8
         $src | Should Match 'NDM_SSH_PASS'
         $src | Should Not Match 'echo \$safePass'
     }

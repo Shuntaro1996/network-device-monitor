@@ -22,7 +22,7 @@ Register-ApiRoute "GET" "/api/ntp/status" {
     # 【NTP サーバーの状態】入力: なし
     # 結果: NtpServer.psm1 の Get-NtpServerStatus の内容に status = "success" を足したもの / 読めなかったら 500
     # ファイアウォールの確認に 1〜2 秒かかることがあるので、画面全体が止まらないよう別スレッドで調べる
-    Start-BackgroundScript -ArgumentList @($response, (Join-Path $modulesDir "NtpServer.psm1")) -ScriptBlock {
+    Start-BackgroundScript -ArgumentList @($response, (Join-Path $modulesDir "operations\NtpServer.psm1")) -ScriptBlock {
         param($response, $ntpModulePath)
         try {
             Import-Module $ntpModulePath -DisableNameChecking -ErrorAction Stop

@@ -9,12 +9,12 @@ $projectRoot = Resolve-Path (Join-Path $here "..\..")
 $moduleDir = Join-Path $projectRoot "system\modules"
 
 # モジュールのインポート
-Import-Module (Join-Path $moduleDir "Common.psm1") -Force -DisableNameChecking
-Import-Module (Join-Path $moduleDir "PingEngine.psm1") -Force -DisableNameChecking
-Import-Module (Join-Path $moduleDir "ReportGenerator.psm1") -Force -DisableNameChecking
-Import-Module (Join-Path $moduleDir "SnmpService.psm1") -Force -DisableNameChecking
-Import-Module (Join-Path $moduleDir "AlertManager.psm1") -Force -DisableNameChecking
-Import-Module (Join-Path $moduleDir "IperfRunner.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "core\Common.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "monitoring\PingEngine.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "reports\ReportGenerator.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "monitoring\SnmpService.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "monitoring\AlertManager.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "operations\IperfRunner.psm1") -Force -DisableNameChecking
 
 Describe "1. パスワード・機密情報の暗号化 (DPAPI / Common.psm1)" {
     It "平文パスワードを DPAPI で暗号化すると 'enc:' 接頭辞が付くこと" {
@@ -123,8 +123,8 @@ Describe "4. Iperf エラーログ除外 (ReportGenerator.psm1 / Clean-IperfLogL
         $server = Get-ServerSourceText -SystemDir (Join-Path $projectRoot "system")
         $html = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\public\index.html"), [System.Text.Encoding]::UTF8)
         $app = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\public\app.js"), [System.Text.Encoding]::UTF8)
-        $common = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\modules\ConfigStore.psm1"), [System.Text.Encoding]::UTF8)
-        $report = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\modules\ReportGenerator.psm1"), [System.Text.Encoding]::UTF8)
+        $common = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\modules\core\ConfigStore.psm1"), [System.Text.Encoding]::UTF8)
+        $report = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\modules\reports\ReportGenerator.psm1"), [System.Text.Encoding]::UTF8)
         $server | Should Not Match 'syncHash\.(Location|TroubleMemo)'
         $common | Should Not Match 'syncHash\.(Location|TroubleMemo)'
         $report | Should Not Match 'sync\.(Location|TroubleMemo)'
@@ -433,7 +433,7 @@ Describe "8d. 構成図の線の通信量 (SnmpService.psm1)" {
 }
 
 Describe "8c. OBR の接続状況の読み取り (ObrStatus.psm1)" {
-    Import-Module (Join-Path $projectRoot "system\modules\ObrStatus.psm1") -Force -DisableNameChecking
+    Import-Module (Join-Path $projectRoot "system\modules\monitoring\ObrStatus.psm1") -Force -DisableNameChecking
 
     It "接続中の応答から SSID・チャンネル・電波の強さ・速度を読み取れること" {
         $html = @'
@@ -730,7 +730,8 @@ Describe "11. Runspace 内でのモジュール関数呼び出し整合性 (Runs
         
         $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
         $modDir = Join-Path $dummySyncHash.PSScriptRoot "modules"
-        Get-ChildItem -Path $modDir -Filter "*.psm1" | ForEach-Object {
+        # モジュールは役割ごとのフォルダ (core / monitoring など) に分かれているので、-Recurse で中まで探す
+        Get-ChildItem -Path $modDir -Filter "*.psm1" -Recurse | ForEach-Object {
             $iss.ImportPSModule($_.FullName)
         }
         $testRs = [runspacefactory]::CreateRunspace($iss)
@@ -757,7 +758,8 @@ Describe "11. Runspace 内でのモジュール関数呼び出し整合性 (Runs
         })
         $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
         $modDir = Join-Path $dummySyncHash.PSScriptRoot "modules"
-        Get-ChildItem -Path $modDir -Filter "*.psm1" | ForEach-Object {
+        # モジュールは役割ごとのフォルダに分かれているので、-Recurse で中まで探す
+        Get-ChildItem -Path $modDir -Filter "*.psm1" -Recurse | ForEach-Object {
             $iss.ImportPSModule($_.FullName)
         }
         $testRs = [runspacefactory]::CreateRunspace($iss)

@@ -16,8 +16,8 @@
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $moduleDir = Join-Path (Split-Path -Parent $here) "modules"
-Import-Module (Join-Path $moduleDir "Common.psm1") -Force -DisableNameChecking
-Import-Module (Join-Path $moduleDir "AlertManager.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "core\Common.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $moduleDir "monitoring\AlertManager.psm1") -Force -DisableNameChecking
 
 function Get-FreeTestPort {
     # ポート番号に 0 を指定すると Windows が空きを選ぶので、その番号を調べて閉じる

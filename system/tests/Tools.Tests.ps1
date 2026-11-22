@@ -16,8 +16,8 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 # API の処理は system\api に分かれているので、ソースを読むテストは Server.ps1 と合わせて読む (Get-ServerSourceText)
 . (Join-Path $here "ServerSource.ps1")
 $systemDir = Split-Path -Parent $here
-Import-Module (Join-Path $systemDir "modules\IperfRunner.psm1") -Force -DisableNameChecking
-Import-Module (Join-Path $systemDir "modules\Common.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $systemDir "modules\operations\IperfRunner.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $systemDir "modules\core\Common.psm1") -Force -DisableNameChecking
 
 function New-TestFolder {
     # テストごとに重ならない一時フォルダを作る

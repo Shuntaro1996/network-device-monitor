@@ -15,7 +15,7 @@
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $systemDir = Split-Path -Parent $here
-Import-Module (Join-Path $systemDir "modules\Common.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $systemDir "modules\core\Common.psm1") -Force -DisableNameChecking
 
 # サーバーの API には合言葉が必要なので、このファイルの呼び出しすべてにヘッダーを付ける
 $authHeaders = @{ "X-NDM-Auth" = (Get-AppAuthToken) }

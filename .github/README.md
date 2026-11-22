@@ -139,23 +139,29 @@ NetworkDeviceMonitor/
 │   │   ├── SPECIFICATION.md           # システム機能仕様書
 │   │   ├── GEMINI.md / CYCLE.md       # 開発の運用ルール・自律サイクルの手順
 │   │   └── PLAN.md / PROGRESS.md      # タスクと進捗の記録
-│   ├── modules/                       # バックエンド機能モジュール群
-│   │   ├── Common.psm1                # 下の共通の部品をまとめて読み込む入口
-│   │   ├── Secrets.psm1               # パスワードの暗号化と復号（DPAPI）
-│   │   ├── AccessGuard.psm1           # 接続元・別サイトからの呼び出し・合言葉・ログの送信元の確認
-│   │   ├── AppLog.psm1                # 操作履歴（audit.log）とサーバーのログ（debug.log）の記録
-│   │   ├── HttpResponse.psm1          # 画面への応答（JSON・ファイルの種類）
-│   │   ├── ConfigStore.psm1           # devices.json / config.json の保存・自動の控え・復元
-│   │   ├── Prerequisites.psm1         # 動作に必要なものの確認と SNMP モジュールのインストール
-│   │   ├── AppRunspace.psm1           # 並行スレッド（Runspace）の作成│   │   ├── RemoteExec.psm1            # 🔧 リモート制御実行エンジン（SSH / WinRM / カスタム・安全タイムアウト管理）
-│   │   ├── PingEngine.psm1            # 高精度Ping死活監視・パケットロス・ジッター計算
-│   │   ├── SnmpService.psm1           # SNMP v2c/v3 トラフィック・インターフェース情報取得
-│   │   ├── ReportGenerator.psm1       # CSVセッション記録・点検報告書（HTML）生成
-│   │   ├── AlertManager.psm1          # Webhook通知・音声アラート・消音タイマー管理
-│   │   ├── RecordingHealth.psm1       # 監視データの記録の見守り（異常の判定）
-│   │   ├── PeriodCompare.psm1         # 複数の期間をまたいだ比較（集計）
-│   │   ├── NtpServer.psm1             # NTP サーバー（Windows の時刻サービス）の状態の読み取りと設定
-│   │   └── IperfRunner.psm1           # 帯域計測（iperf3）実行管理
+│   ├── modules/                       # バックエンド機能モジュール群（役割ごとに 4 つのフォルダに分けている）
+│   │   ├── core/                      # 土台：どの機能からも使う共通の部品
+│   │   │   ├── Common.psm1            # 下の共通の部品をまとめて読み込む入口
+│   │   │   ├── Secrets.psm1           # パスワードの暗号化と復号（DPAPI）
+│   │   │   ├── AccessGuard.psm1       # 接続元・別サイトからの呼び出し・合言葉・ログの送信元の確認
+│   │   │   ├── AppLog.psm1            # 操作履歴（audit.log）とサーバーのログ（debug.log）の記録
+│   │   │   ├── HttpResponse.psm1      # 画面への応答（JSON・ファイルの種類）
+│   │   │   ├── ConfigStore.psm1       # devices.json / config.json の保存・自動の控え・復元
+│   │   │   ├── Prerequisites.psm1     # 動作に必要なものの確認と SNMP モジュールのインストール
+│   │   │   └── AppRunspace.psm1       # 並行スレッド（Runspace）の作成
+│   │   ├── monitoring/                # 機器を見張る
+│   │   │   ├── PingEngine.psm1        # 高精度Ping死活監視・パケットロス・ジッター計算
+│   │   │   ├── SnmpService.psm1       # SNMP v2c/v3 トラフィック・インターフェース情報取得
+│   │   │   ├── ObrStatus.psm1         # OBR の無線接続状況の読み取り
+│   │   │   ├── RecordingHealth.psm1   # 監視データの記録の見守り（異常の判定）
+│   │   │   └── AlertManager.psm1      # Webhook・メールの通知
+│   │   ├── operations/                # 機器を操作する・測る
+│   │   │   ├── RemoteExec.psm1        # 🔧 リモート制御実行エンジン（SSH / WinRM / カスタム・安全タイムアウト管理）
+│   │   │   ├── IperfRunner.psm1       # 帯域計測（iperf3）実行管理
+│   │   │   └── NtpServer.psm1         # NTP サーバー（Windows の時刻サービス）の状態の読み取りと設定
+│   │   └── reports/                   # 記録をまとめる
+│   │       ├── ReportGenerator.psm1   # CSVセッション記録・点検報告書（HTML）生成
+│   │       └── PeriodCompare.psm1     # 複数の期間をまたいだ比較（集計）
 │   ├── backups/                       # 機器構成・設定の自動スナップショット退避先（最新5世代）
 │   ├── iperf3.18_64/                  # iperf3 実行バイナリ
 │   └── public/                        # フロントエンド静的アセット (SPA)

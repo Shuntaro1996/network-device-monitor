@@ -14,7 +14,7 @@
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $systemDir = Split-Path -Parent $here
-Import-Module (Join-Path $systemDir "modules\ReportGenerator.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $systemDir "modules\reports\ReportGenerator.psm1") -Force -DisableNameChecking
 
 Describe "Get-ChartTimeAxis (グラフの横軸の位置)" {
     It "同じ秒の点を 1 秒の中に均等に並べること" {

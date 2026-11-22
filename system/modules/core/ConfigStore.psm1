@@ -17,6 +17,7 @@
 # ==============================================================================
 
 # パスワードの暗号化 (Protect-SecretString) に使う。-Global を付けないのは、読み込んだ側の関数を増やさないため
+# Secrets.psm1 はこのファイルと同じ modules\core にある
 Import-Module (Join-Path $PSScriptRoot "Secrets.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
 function Save-DevicesJson {
     <#
@@ -91,7 +92,8 @@ function Save-DevicesJson {
         if ($syncHash.PSScriptRoot) {
             $filePath = Join-Path $syncHash.PSScriptRoot "devices.json"
         } elseif ($PSScriptRoot) {
-            $filePath = Join-Path (Split-Path -Parent $PSScriptRoot) "devices.json"
+            # devices.json は system フォルダにある。このファイルは system\modules\core にあるので 2 つ上になる
+            $filePath = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) "devices.json"
         } else {
             $filePath = "devices.json"
         }

@@ -14,7 +14,7 @@
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $systemDir = Split-Path -Parent $here
-Import-Module (Join-Path $systemDir "modules\Common.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $systemDir "modules\core\Common.psm1") -Force -DisableNameChecking
 
 function New-SaveTestFolder {
     $dir = Join-Path ([System.IO.Path]::GetTempPath()) "NDM_DeviceSave_$([Guid]::NewGuid().ToString('N'))"
@@ -166,11 +166,12 @@ Describe "3. Server.ps1 の保存の入口" {
 
     function New-RunspaceSaveFolder {
         $dir = New-SaveTestFolder
-        $modules = Join-Path $dir "modules"
+        # 本物と同じ modules\core の形にする (Server.ps1 の保存の入口は modules\core\ConfigStore.psm1 を読み込むため)
+        $modules = Join-Path $dir "modules\core"
         New-Item -ItemType Directory -Path $modules -Force | Out-Null
         # 保存に使う ConfigStore.psm1 と、それが読み込む Secrets.psm1 だけを置く (別スレッドが余計なモジュールに頼っていないことも確かめる)
         foreach ($moduleFile in @("ConfigStore.psm1", "Secrets.psm1")) {
-            Copy-Item -LiteralPath (Join-Path $systemDir "modules\$moduleFile") -Destination $modules
+            Copy-Item -LiteralPath (Join-Path $systemDir "modules\core\$moduleFile") -Destination $modules
         }
         return $dir
     }

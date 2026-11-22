@@ -14,9 +14,12 @@ Windows 専用のネットワーク機器監視ツール。PowerShell 製の HTT
   - API の処理は `system/api/*.ps1` に機能ごとに分かれ、起動時に読み込んで `Register-ApiRoute` で登録する。処理はループと同じスコープで動く。中では `$PSScriptRoot` ではなく `$ServerRoot`（system フォルダ）を使う。
   - Ping・SNMP・Syslog などは Runspace で並行に動かし、データは `$syncHash` で共有する。
   - 時間のかかる処理は `Start-BackgroundScript`（RunspacePool `$asyncWorkerPool`）で実行し、メインループを止めない。
-- `system/modules/*.psm1`
-  - Common：下の共通の部品をまとめて読み込む入口。部品は Secrets（DPAPI）、AccessGuard（接続元・CSRF・合言葉の判定）、AppLog（監査ログ）、HttpResponse、ConfigStore（設定ファイルの保存と控え）、Prerequisites、AppRunspace
-  - PingEngine、SnmpService、RemoteExec、IperfRunner、AlertManager、ReportGenerator、ObrStatus、RecordingHealth、PeriodCompare、NtpServer（NTP サーバーの状態の読み取りと設定。設定の変更は管理者として実行する `tools\Set-NtpServer.ps1` からだけ呼ぶ）
+- `system/modules/`：役割ごとに 4 つのフォルダに分けている。読み込むときは `Join-Path $modulesDir "monitoring\SnmpService.psm1"` のように、フォルダ名まで書く。
+  - `core/`：土台の部品。Common（下の部品をまとめて読み込む入口）、Secrets（DPAPI）、AccessGuard（接続元・CSRF・合言葉の判定）、AppLog（監査ログ）、HttpResponse、ConfigStore（設定ファイルの保存と控え）、Prerequisites、AppRunspace
+  - `monitoring/`：機器の見張り。PingEngine、SnmpService、ObrStatus、RecordingHealth、AlertManager
+  - `operations/`：機器の操作と計測。RemoteExec、IperfRunner、NtpServer（NTP サーバーの状態の読み取りと設定。設定の変更は管理者として実行する `tools\Set-NtpServer.ps1` からだけ呼ぶ）
+  - `reports/`：記録のまとめ。ReportGenerator、PeriodCompare
+  - モジュールを別のフォルダへ移すときは、読み込み先（Server.ps1・api・tools・テスト）に加えて、自分の場所を基準にほかのフォルダを探している部分も直す。該当するのは ConfigStore・Prerequisites・SnmpService・AlertManager・AppRunspace と `tools/Ensure-Utf8Bom.ps1`。同じ名前のモジュールを別のフォルダに置かないこと（AppRunspace は名前で探す）。
   - Runspace 内では関数が見えないため、各スクリプトブロックで明示的に `Import-Module` するか、`$iss` に登録する。
 - `system/public/`：`index.html` / `app.js`（約 8,800 行）/ `style.css`。vis-network と Chart.js は同梱のファイルを使い、npm は使わない。
 - 設定ファイルは `system/config.json` と `system/devices.json`。社内の機器情報が入るので git の管理対象外で、形式の見本は `system/devices.example.json`。パスワードは DPAPI で暗号化して保存する。実行時の生成物は `Reports/` に出力され、git の管理対象外。

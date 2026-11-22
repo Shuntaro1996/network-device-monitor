@@ -27,6 +27,13 @@ $scanDirs = @(
     (Join-Path $projectRoot "system\tools"),
     (Join-Path $projectRoot "system\tests")
 )
+# モジュールは役割ごとのフォルダ (system\modules\core / monitoring / operations / reports) に分かれているので、
+# その中のフォルダも検査の対象に加える。フォルダ名をここに書かずに探すのは、フォルダを増やしたときの書き漏れを防ぐため。
+# (検査はフォルダごとに中を探さない方式で速くしているので、下のフォルダは 1 つずつ加える必要がある)
+$modulesRoot = Join-Path $projectRoot "system\modules"
+if ([System.IO.Directory]::Exists($modulesRoot)) {
+    $scanDirs += @([System.IO.Directory]::GetDirectories($modulesRoot, "*", [System.IO.SearchOption]::AllDirectories))
+}
 
 $targetFileInfos = [System.Collections.Generic.Dictionary[string, System.IO.FileInfo]]::new([System.StringComparer]::OrdinalIgnoreCase)
 

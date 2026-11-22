@@ -15,7 +15,7 @@
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $systemDir = Split-Path -Parent $here
-Import-Module (Join-Path $systemDir "modules\Common.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $systemDir "modules\core\Common.psm1") -Force -DisableNameChecking
 
 Describe "設定の保存 (サーバーを起動して確認)" {
     # 状態コードと応答の本文を返す。エラーの応答でも例外にせず、中身を確かめられるようにする

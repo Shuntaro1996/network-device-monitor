@@ -16,7 +16,7 @@
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $systemDir = Split-Path -Parent $here
-Import-Module (Join-Path $systemDir "modules\NtpServer.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $systemDir "modules\operations\NtpServer.psm1") -Force -DisableNameChecking
 
 Describe "ConvertFrom-W32tmStatusText (w32tm の表示の読み取り)" {
     It "日本語の表示から、最後に合わせた日時と合わせ先を取り出すこと" {

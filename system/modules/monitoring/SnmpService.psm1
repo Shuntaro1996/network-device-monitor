@@ -16,8 +16,11 @@
 # ==============================================================================
 
 # SNMPv3 のパスワードの復号 (Secrets.psm1) と、警告の記録 (AppLog.psm1) に使う。必要なものだけを読み込む
-Import-Module (Join-Path $PSScriptRoot "Secrets.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
-Import-Module (Join-Path $PSScriptRoot "AppLog.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+# このファイルは modules\monitoring にあり、2 つの部品は土台の部品のフォルダ modules\core にある。
+# 「1 つ上 (modules) → core」の順にたどる。このファイルを別のフォルダへ移したら、ここも合わせて直すこと
+$coreModulesDir = Join-Path (Split-Path -Parent $PSScriptRoot) "core"
+Import-Module (Join-Path $coreModulesDir "Secrets.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+Import-Module (Join-Path $coreModulesDir "AppLog.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
 
 # ── 1. SharpSnmpLib の初期化 ────────────────────────────────────────────────
 
@@ -160,7 +163,9 @@ function New-SnmpV3PrivacyProvider {
         if (-not $script:SnmpPrivacyWarned.ContainsKey($key)) {
             $script:SnmpPrivacyWarned[$key] = $true
             # パスワードは書かない。設定の組み合わせだけを残す
-            try { Write-ServerLog -message "SNMPv3 query skipped (auth=$AuthProto, priv=$priv): $reason." -level "WARN" -baseDir (Split-Path -Parent $PSScriptRoot) } catch {}
+            # 記録先 (debug.log) は system フォルダ。このファイルは system\modules\monitoring にあるので 2 つ上になる
+            $systemDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+            try { Write-ServerLog -message "SNMPv3 query skipped (auth=$AuthProto, priv=$priv): $reason." -level "WARN" -baseDir $systemDir } catch {}
         }
         throw "SNMPv3 (auth=$AuthProto, priv=$priv): $reason."
     }

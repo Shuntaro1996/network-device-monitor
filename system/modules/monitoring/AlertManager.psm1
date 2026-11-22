@@ -18,7 +18,10 @@
 # ==============================================================================
 
 # メールのパスワードの復号 (Unprotect-SecretString) に使う。必要な Secrets.psm1 だけを読み込む
-Import-Module (Join-Path $PSScriptRoot "Secrets.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+# このファイルは modules\monitoring にあり、Secrets.psm1 は土台の部品のフォルダ modules\core にある。
+# 「1 つ上 (modules) → core」の順にたどる。「..」を使わないのは、同じファイルが別の書き方のパスで
+# 2 回読み込まれたように見えるのを避けるため。このファイルを別のフォルダへ移したら、ここも合わせて直すこと
+Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) "core\Secrets.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
 
 function Send-WebhookNotification {
     <#
