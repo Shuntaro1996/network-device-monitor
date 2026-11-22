@@ -1,13 +1,23 @@
 ﻿# ==============================================================================
-# ConfigStore.psm1 - 險ｭ螳壹ヵ繧｡繧､繝ｫ (devices.json / config.json) 縺ｮ菫晏ｭ倥→謗ｧ縺・# ==============================================================================
-# 縲仙・蠢・・髄縺代・邁｡蜊倥↑隗｣隱ｬ縲・# 讖溷勣縺ｮ荳隕ｧ縺ｨ險ｭ螳壹・繝輔ぃ繧､繝ｫ繧偵∝｣翫＆縺壹↓菫晏ｭ倥☆繧九◆繧√・驛ｨ蜩√〒縺吶・#   1. 讖溷勣荳隕ｧ縺ｮ菫晏ｭ・(Save-DevicesJson): 繝代せ繝ｯ繝ｼ繝峨ｒ證怜捷蛹悶＠縲∵嶌縺崎ｾｼ縺ｿ縺ｮ騾比ｸｭ縺ｧ豁｢縺ｾ縺｣縺ｦ繧ょ｣翫ｌ縺ｪ縺・婿豕輔〒菫晏ｭ倥☆繧・#   2. 閾ｪ蜍輔・謗ｧ縺・(繧ｹ繝翫ャ繝励す繝ｧ繝・ヨ): 菫晏ｭ倥・蜑阪↓莉翫・繝輔ぃ繧､繝ｫ繧・system\backups 縺ｸ謗ｧ縺医∵怙譁ｰ 20 荳紋ｻ｣繧呈ｮ九☆
-#   3. 謗ｧ縺医°繧峨・蠕ｩ蜈・#
-# 縲舌％縺ｮ繝｢繧ｸ繝･繝ｼ繝ｫ縺ｮ遽・峇縲・# 繝輔ぃ繧､繝ｫ縺ｮ隱ｭ縺ｿ譖ｸ縺阪□縺代〒縺吶ょｾｩ蜈・＠縺溯ｨｭ螳壹ｒ蜍穂ｽ應ｸｭ縺ｮ逶｣隕悶∈蜿肴丐縺吶ｋ蜃ｦ逅・・ Server.ps1 縺ｫ縺ゅｊ縺ｾ縺吶・#
-# 縲仙､画峩縺吶ｋ縺ｨ縺阪・豕ｨ諢上・# - 繝代せ繝ｯ繝ｼ繝峨・證怜捷蛹悶・ Secrets.psm1 繧剃ｽｿ縺・∪縺吶ゅ％縺ｮ繝輔ぃ繧､繝ｫ縺ｮ蜈磯ｭ縺ｧ隱ｭ縺ｿ霎ｼ繧薙〒縺・ｋ縺ｮ縺ｧ縲∝､悶＆縺ｪ縺・〒縺上□縺輔＞
-#   (讖溷勣縺ｮ MAC 蜿門ｾ励↑縺ｩ縺ｮ蛻･繧ｹ繝ｬ繝・ラ縺ｯ縲√％縺ｮ繝｢繧ｸ繝･繝ｼ繝ｫ縺縺代ｒ隱ｭ縺ｿ霎ｼ繧薙〒菫晏ｭ倥＠縺ｾ縺・縲・# - 繝・せ繝医・ tests/DeviceSave.Tests.ps1縲》ests/ConfigSave.Tests.ps1縲》ests/Monitor.Tests.ps1 縺ｧ縺吶・# ==============================================================================
+# ConfigStore.psm1 - 設定ファイル (devices.json / config.json) の保存と控え
+# ==============================================================================
+# 【初心者向けの簡単な解説】
+# 機器の一覧と設定のファイルを、壊さずに保存するための部品です。
+#   1. 機器一覧の保存 (Save-DevicesJson): パスワードを暗号化し、書き込みの途中で止まっても壊れない方法で保存する
+#   2. 自動の控え (スナップショット): 保存の前に今のファイルを system\backups へ控え、最新 5 世代を残す
+#   3. 控えからの復元
+#
+# 【このモジュールの範囲】
+# ファイルの読み書きだけです。復元した設定を動作中の監視へ反映する処理は Server.ps1 にあります。
+#
+# 【変更するときの注意】
+# - パスワードの暗号化は Secrets.psm1 を使います。このファイルの先頭で読み込んでいるので、外さないでください
+#   (機器の MAC 取得などの別スレッドは、このモジュールだけを読み込んで保存します)。
+# - テストは tests/DeviceSave.Tests.ps1、tests/ConfigSave.Tests.ps1、tests/Monitor.Tests.ps1 です。
+# ==============================================================================
 
-# 繝代せ繝ｯ繝ｼ繝峨・證怜捷蛹・(Protect-SecretString) 縺ｫ菴ｿ縺・・Global 繧剃ｻ倥￠縺ｪ縺・・縺ｯ縲∬ｪｭ縺ｿ霎ｼ繧薙□蛛ｴ縺ｮ髢｢謨ｰ繧貞｢励ｄ縺輔↑縺・◆繧・Import-Module (Join-Path $PSScriptRoot "Secrets.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
-
+# パスワードの暗号化 (Protect-SecretString) に使う。-Global を付けないのは、読み込んだ側の関数を増やさないため
+Import-Module (Join-Path $PSScriptRoot "Secrets.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
 function Save-DevicesJson {
     <#
     .SYNOPSIS
@@ -95,8 +105,8 @@ function Save-DevicesJson {
     }
 
     try {
-        $outArray = @()
         $devList = if ($syncHash -and $syncHash.Devices) { $syncHash.Devices } else { @() }
+        $outList = [System.Collections.Generic.List[object]]::new()
         foreach ($ip in $devList) {
             # パスワードは保存時に自動暗号化 (Protect-SecretString は暗号化済みの値をそのまま返すので、二重に暗号化されない)
             $rawAuthPass = if ($syncHash.SnmpAuthPass -and $syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
@@ -168,16 +178,16 @@ function Save-DevicesJson {
                 $d['remote'] = $rHash
             }
 
-            $outArray += $d
+            $outList.Add($d)
         }
 
-        $jsonStr = if ($outArray.Count -eq 0) { "[]" } else { ConvertTo-Json -InputObject $outArray -Depth 10 }
+        $jsonStr = if ($outList.Count -eq 0) { "[]" } else { ConvertTo-Json -InputObject $outList -Depth 10 }
 
         for ($retry = 0; $retry -lt 5; $retry++) {
             $tmpFile = "$filePath.$([Guid]::NewGuid().ToString('N')).tmp"
             try {
                 try {
-                    $jsonStr | Out-File -FilePath $tmpFile -Encoding UTF8 -ErrorAction Stop
+                    [System.IO.File]::WriteAllText($tmpFile, $jsonStr, [System.Text.Encoding]::UTF8)
                     if (Test-Path $filePath) {
                         $backupDir = if ($syncHash -and $syncHash.BackupDir) { $syncHash.BackupDir } else { Join-Path (Split-Path -Parent $filePath) "backups" }
                         $null = Backup-ConfigSnapshot -targetFilePath $filePath -backupDir $backupDir -minIntervalSec $(if ($Routine) { 60 } else { 0 })
@@ -219,14 +229,19 @@ function Backup-ConfigSnapshot {
     <#
     .SYNOPSIS
         devices.json または config.json を変更前に system/backups/ 配下へ自動スナップショット退避します。
-        最新 N世代（デフォルト20世代）を保持し、古いファイルは自動ローテーション削除します。
+        最新 N世代（デフォルト5世代）を保持し、古いファイルは自動ローテーション削除します。
+        世代は devices.json と config.json で別々に数えるので、フォルダーには最大で 5 + 5 = 10 個が残ります。
     #>
     param(
         [string]$targetFilePath,
         [string]$backupDir,
-        [int]$maxGenerations = 20,
+        # 残す控えの数。以前は 20 だったが、利用者の希望で 5 にした (戻したいのは直近の変更がほとんどのため)。
+        # 変更するときの注意: この数を変えたら、画面 (index.html の「設定の復元」の説明)・.github\README.md・
+        #   利用手順書.html に書いてある「最新5世代」も合わせて直すこと。
+        #   数を減らした直後は、次に控えを作ったときに、古い分がまとめて消える。
+        [int]$maxGenerations = 5,
         # 0より大きいと、直前のスナップショットがこの秒数以内なら新しく作らない
-        # (構成図で機器をドラッグするたびに保存されるため、毎回作ると20世代がすぐに入れ替わり、
+        # (構成図で機器をドラッグするたびに保存されるため、毎回作ると5世代がすぐに入れ替わり、
         #  一括削除などの「戻したい時点」のスナップショットが数十秒で消えていた)
         [int]$minIntervalSec = 0
     )

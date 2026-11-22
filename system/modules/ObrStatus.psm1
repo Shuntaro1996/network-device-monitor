@@ -18,6 +18,21 @@
 # - ファイル名を変えるときは Get-ObrHistoryPaths だけを直します。
 # - テストは tests/Monitor.Tests.ps1 の 8c と tests/ObrScenario.Tests.ps1 です。
 
+# OBR の状態ページにある「var stainfo = { ssid:"...", chan:"...", signal:-60, txbitrate:"..." }」を読む正規表現。
+# 読み込むたびに作り直さないよう、ここで 1 回だけ作っておく (OBR は数秒ごとに読むため)。
+# 「"(?:[^"\\]|\\.)*"」の意味: 「"」で囲まれた文字列。中の「\"」(JavaScript でのエスケープ) も文字列の一部として読む。
+# なぜこの書き方か: 以前の「[^"]*」(「"」以外の文字) では、SSID に「"」が入ったアクセスポイントで
+#   (ページには「\"」と書かれる) 途中で切れて読めず、OBR の状態が「見つからない」になっていた。
+#   この書き方は戻り読みが起きないので、長いページでも速さは変わらない。
+# 変更するときの注意:
+#   - 値は「\"」のまま取り出す (以前の読み方と同じ)。表示用に直すなら、取り出したあとで直すこと。
+#   - 項目の間の改行は \s が読むので、(?s) は付けなくてよい。
+$script:rxObrStainfo = [regex]::new(
+    'var\s+stainfo\s*=\s*\{\s*ssid\s*:\s*"(?<ssid>(?:[^"\\]|\\.)*)"\s*,\s*chan\s*:\s*"(?<chan>(?:[^"\\]|\\.)*)"\s*,\s*signal\s*:\s*(?<signal>-?\d+)\s*,\s*txbitrate\s*:\s*"(?<rate>(?:[^"\\]|\\.)*)"\s*\}',
+    [System.Text.RegularExpressions.RegexOptions]::Compiled
+)
+$script:rxObrSsidBssid = [regex]::new('^(?<name>.*)\((?<bssid>[^()]*)\)$', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+
 function ConvertFrom-ObrStatusHtml {
     <#
     .SYNOPSIS
@@ -37,15 +52,13 @@ function ConvertFrom-ObrStatusHtml {
     }
     if ([string]::IsNullOrEmpty($Html)) { return $result }
 
-    # スマートフォン等で折り返して見えても、実際のファイルでは 1 行。改行が入っていても読めるよう (?s) を付ける
-    $pattern = '(?s)var\s+stainfo\s*=\s*\{\s*ssid\s*:\s*"(?<ssid>.*?)"\s*,\s*chan\s*:\s*"(?<chan>.*?)"\s*,\s*signal\s*:\s*(?<signal>-?\d+)\s*,\s*txbitrate\s*:\s*"(?<rate>.*?)"\s*\}'
-    $match = [regex]::Match($Html, $pattern)
+    $match = $script:rxObrStainfo.Match($Html)
     if (-not $match.Success) { return $result }
 
     $result.Found = $true
     $rawSsid = $match.Groups['ssid'].Value.Trim()
     # 末尾のかっこの中は接続先のアクセスポイントの機器番号 (MAC アドレス)
-    $ssidMatch = [regex]::Match($rawSsid, '^(?<name>.*)\((?<bssid>[^()]*)\)$')
+    $ssidMatch = $script:rxObrSsidBssid.Match($rawSsid)
     $ssidName = if ($ssidMatch.Success) { $ssidMatch.Groups['name'].Value.Trim() } else { $rawSsid }
     $bssid = if ($ssidMatch.Success) { $ssidMatch.Groups['bssid'].Value.Trim() } else { "" }
 
@@ -89,7 +102,7 @@ function Invoke-ObrHttpRequest {
             $resp = $_.Exception.Response
             if ($null -eq $resp) { throw }
         }
-        $reader = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        $reader = [System.IO.StreamReader]::new($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
         try { return $reader.ReadToEnd() } finally { $reader.Close() }
     }
     finally {
@@ -190,8 +203,8 @@ function Write-ObrHistoryRows {
         [Parameter(Mandatory = $true)][object[]]$Rows
     )
     $header = "確認日時,IPアドレス,機器名,状態,SSID,アクセスポイント,チャンネル,電波強度_dBm,通信速度`r`n"
-    $withBom = New-Object System.Text.UTF8Encoding($true)
-    $noBom = New-Object System.Text.UTF8Encoding($false)
+    $withBom = [System.Text.UTF8Encoding]::new($true)
+    $noBom = [System.Text.UTF8Encoding]::new($false)
     try {
         foreach ($group in ($Rows | Group-Object { $_.ip })) {
             $paths = Get-ObrHistoryPaths -SessionDir $SessionDir -Ip $group.Name
@@ -203,10 +216,22 @@ function Write-ObrHistoryRows {
             if (-not (Test-Path -LiteralPath $csvPath)) {
                 [System.IO.File]::WriteAllText($csvPath, $header, $withBom)
             }
-            $lines = foreach ($row in $group.Group) {
-                (@($row.checkedAt, $row.ip, $row.name, $row.state, $row.ssid, $row.bssid, $row.channel, $row.signalDbm, $row.txBitrate) | ForEach-Object { ConvertTo-ObrCsvCell $_ }) -join ","
+            $lines = [System.Collections.Generic.List[string]]::new($group.Group.Count)
+            foreach ($row in $group.Group) {
+                $cells = @(
+                    (ConvertTo-ObrCsvCell $row.checkedAt),
+                    (ConvertTo-ObrCsvCell $row.ip),
+                    (ConvertTo-ObrCsvCell $row.name),
+                    (ConvertTo-ObrCsvCell $row.state),
+                    (ConvertTo-ObrCsvCell $row.ssid),
+                    (ConvertTo-ObrCsvCell $row.bssid),
+                    (ConvertTo-ObrCsvCell $row.channel),
+                    (ConvertTo-ObrCsvCell $row.signalDbm),
+                    (ConvertTo-ObrCsvCell $row.txBitrate)
+                )
+                $lines.Add([string]::Join(",", $cells))
             }
-            [System.IO.File]::AppendAllText($csvPath, (($lines -join "`r`n") + "`r`n"), $noBom)
+            [System.IO.File]::AppendAllText($csvPath, ([string]::Join("`r`n", $lines) + "`r`n"), $noBom)
         }
         return $true
     }
@@ -295,8 +320,8 @@ function Get-ObrHistoryView {
     # 10MB を超えて切り替わった古いファイルから順に読む
     $paths = @($historyPaths.Rotated, $historyPaths.Current) | Where-Object { Test-Path -LiteralPath $_ }
 
-    $points = [System.Collections.Generic.List[hashtable]]::new()
-    $events = [System.Collections.Generic.List[hashtable]]::new()
+    $points = [System.Collections.Generic.List[hashtable]]::new([math]::Min(1024, $MaxPoints))
+    $events = [System.Collections.Generic.List[hashtable]]::new([math]::Min(256, $MaxEvents))
     $eventsTotal = 0
     $rowCount = 0
     $firstAt = ""
@@ -322,7 +347,7 @@ function Get-ObrHistoryView {
         }
         catch [System.IO.FileNotFoundException] { continue }
         $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::UTF8)
-        $parser = New-Object Microsoft.VisualBasic.FileIO.TextFieldParser($reader)
+        $parser = [Microsoft.VisualBasic.FileIO.TextFieldParser]::new($reader)
         try {
             $parser.SetDelimiters(",")
             $parser.HasFieldsEnclosedInQuotes = $true
@@ -367,7 +392,8 @@ function Get-ObrHistoryView {
                     $bucketCount = 0
                     if ($points.Count -ge $MaxPoints) {
                         # 点が上限に届いたら、隣どうしを 1 点にまとめて半分にする
-                        $merged = [System.Collections.Generic.List[hashtable]]::new()
+                        $halfCount = [int]($points.Count / 2) + 1
+                        $merged = [System.Collections.Generic.List[hashtable]]::new($halfCount)
                         for ($i = 0; $i -lt $points.Count; $i += 2) {
                             $point = $points[$i]
                             if (($i + 1) -lt $points.Count) { $point = Merge-ObrHistoryPoints $point $points[$i + 1] }

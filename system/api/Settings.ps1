@@ -54,6 +54,32 @@ Register-ApiRoute "GET" "/api/config" {
         uiMode                   = $syncHash.UiMode
         bwThreshMbps             = $syncHash.BwThreshMbps
         enableParentSuppression  = $syncHash.EnableParentSuppression
+        groupFrames              = $syncHash.GroupFrames   # 構成図のグループの枠を、手で決めた大きさ
+    }
+}
+
+Register-ApiRoute "POST" "/api/topology/group-frames" {
+    # 【構成図のグループの枠の大きさの保存】
+    # 入力: { frames: { "グループ名": { x, y, w, h }, ... } }  (手で大きさを決めた枠の全部。送らなかったグループは自動の大きさに戻る)
+    #        空の {} を送ると、すべての枠が自動の大きさに戻る (「階層ツリー整列」のとき)
+    # 結果: 成功なら { status: "success", groupFrames } / 本文の形が違うとき 400 / 保存に失敗したら 500
+    # なぜ全部を送る形か: 1 つずつ足す形だと、グループの名前を変えたあとの古い枠が残り続けるため。
+    #   画面が今のグループの枠だけを送り直すので、古い枠は自然に消える。
+    # 変更するときの注意: 値の確かめは ConvertTo-GroupFrameTable (Server.ps1) で行う。ここで値をそのまま使わないこと
+    $payload = try { Read-JsonRequestBody $request } catch { $null }
+    if ($null -eq $payload -or $null -eq $payload.PSObject.Properties['frames'] -or $null -eq $payload.frames) {
+        Write-JsonResponse $response @{ status = "error"; error = "frames がありません" } 400
+        continue
+    }
+    $syncHash.GroupFrames = ConvertTo-GroupFrameTable $payload.frames
+    try {
+        Save-ConfigJsonSafely (New-ConfigSaveObject)
+        Write-JsonResponse $response @{ status = "success"; groupFrames = $syncHash.GroupFrames }
+    }
+    catch {
+        Write-Host "Failed to save group frames to config.json: $_" -ForegroundColor Red
+        # 動いているサーバーには反映済み。元に戻るのは再起動のあと
+        Write-JsonResponse $response @{ status = "error"; error = "枠の大きさを config.json に保存できませんでした。再起動すると元に戻ります。" } 500
     }
 }
 
@@ -80,11 +106,16 @@ Register-ApiRoute "POST" "/api/config" {
     }
     if ($null -ne $payload.highFreqTargetIps) {
         $rawIps = [string]$payload.highFreqTargetIps
-        $safeIps = ($rawIps -split ',' | ForEach-Object {
-                $trimmed = $_.Trim()
-                if ($trimmed -match '^\d{1,3}(\.\d{1,3}){3}$') { $trimmed } else { $null }
-            } | Where-Object { $_ } | Select-Object -First 2) -join ','
-        $syncHash.HighFreqTargetIps = $safeIps
+        $parts = $rawIps.Split(',')
+        $safeList = [System.Collections.Generic.List[string]]::new(2)
+        foreach ($p in $parts) {
+            $trimmed = $p.Trim()
+            if ($trimmed -match '^\d{1,3}(\.\d{1,3}){3}$') {
+                $safeList.Add($trimmed)
+                if ($safeList.Count -ge 2) { break }
+            }
+        }
+        $syncHash.HighFreqTargetIps = [string]::Join(',', $safeList.ToArray())
     }
     if ($null -ne $payload.outageThresh1Ms) {
         $v = [int]$payload.outageThresh1Ms
@@ -164,7 +195,7 @@ Register-ApiRoute "POST" "/api/config" {
         $v = [int]$payload.trapPort
         if ($v -ge 1 -and $v -le 65535) { $syncHash.TrapPort = $v }
     }
-if ($null -ne $payload.sslWarnDays) {
+    if ($null -ne $payload.sslWarnDays) {
         $v = [int]$payload.sslWarnDays
         if ($v -ge 1 -and $v -le 3650) { $syncHash.SslWarnDays = $v }
     }
@@ -184,47 +215,11 @@ if ($null -ne $payload.sslWarnDays) {
     $configSaved = $true
     # Save to file for persistence (DPAPI暗号化適用)
     try {
-        # config.json に書く内容。動作中の設定から作り直すので、ここに無い項目は保存のたびにファイルから消える
-        $configObj = @{
-            pollInterval             = $syncHash.PollInterval
-            pingDataSize             = $syncHash.PingDataSize
-            loggingEnabled           = $syncHash.LoggingEnabled
-            highFreqTargetIps        = $syncHash.HighFreqTargetIps
-            outageThresh1Ms          = $syncHash.OutageThresh1Ms
-            outageThresh2Ms          = $syncHash.OutageThresh2Ms
-            latencyThreshMs          = $syncHash.LatencyThreshMs
-            latencyWarningMs         = $syncHash.LatencyWarningMs
-            consecutiveFailThresh    = $syncHash.ConsecutiveFailThresh
-            lossWarningThreshPercent = $syncHash.LossWarningThreshPercent
-            jitterWarningThreshMs    = $syncHash.JitterWarningThreshMs
-            logRetentionDays         = $syncHash.LogRetentionDays
-            webhookUrl               = $syncHash.WebhookUrl
-            webhookEnabled           = $syncHash.WebhookEnabled
-            webhookOfflineOnly       = $syncHash.WebhookOfflineOnly
-            soundEnabled             = $syncHash.SoundEnabled
-            soundVolume              = $syncHash.SoundVolume
-            emailEnabled             = $syncHash.EmailEnabled
-            smtpHost                 = $syncHash.SmtpHost
-            smtpPort                 = $syncHash.SmtpPort
-            smtpSsl                  = $syncHash.SmtpSsl
-            smtpUser                 = $syncHash.SmtpUser
-            smtpPass                 = $syncHash.SmtpPass   # 暗号化は Save-ConfigJsonSafely の中で行う
-            smtpFrom                 = $syncHash.SmtpFrom
-            smtpTo                   = $syncHash.SmtpTo
-            syslogEnabled            = $syncHash.SyslogEnabled
-            syslogPort               = $syncHash.SyslogPort
-            trapPort                 = $syncHash.TrapPort
-sslWarnDays              = $syncHash.SslWarnDays
-            uiMode                   = $syncHash.UiMode
-            bwThreshMbps             = $syncHash.BwThreshMbps
-            enableParentSuppression  = $syncHash.EnableParentSuppression
-        }
-        # 画面に項目がない無人運用の設定は、config.json に書かれていた値をそのまま保つ
-        # (以前は保存のたびに消え、次の再起動で「ブラウザを閉じたら終了」に戻っていた)
-        if ($null -ne $syncHash.AutoShutdownInConfig) { $configObj.autoShutdownOnDisconnect = $syncHash.AutoShutdownInConfig }
+        # config.json に書く内容は、動作中の設定から作り直す (New-ConfigSaveObject は Server.ps1 にある)。
+        # 構成図の枠の大きさの保存と同じ関数を使うので、どちらで保存しても項目が消えない
         # 変更前の config.json をスナップショットに退避してから、一時ファイル経由で安全に置き換える
-        Save-ConfigJsonSafely $configObj
-}
+        Save-ConfigJsonSafely (New-ConfigSaveObject)
+    }
     catch {
         $configSaved = $false
         Write-Host "Failed to save config.json: $_" -ForegroundColor Red
@@ -267,9 +262,21 @@ Register-ApiRoute "GET" "/api/config/export" {
     # 【設定と機器一覧のバックアップの書き出し】config.json と devices.json を 1 つのファイルにまとめてダウンロードさせる
     # 入力: なし  結果: { version, exportDate, systemConfig, devices } のファイル
     # パスワードは保存されている暗号化された形のまま入る。暗号化はこの PC のこのユーザーに結び付くので、別の PC では復号できない
-    $devicesJsonContent = if (Test-Path $devicesFileJson) { Get-Content $devicesFileJson -Raw -Encoding UTF8 | ConvertFrom-Json } else { @() }
-    # -Encoding UTF8: BOM のないファイルでも日本語の機器名が文字化けしないように
-    $configJsonContent = if (Test-Path $configFileJson) { Get-Content $configFileJson -Raw -Encoding UTF8 | ConvertFrom-Json } else { @{} }
+    if (Test-Path -LiteralPath $devicesFileJson) {
+        $rawDev = [System.IO.File]::ReadAllText($devicesFileJson, [System.Text.Encoding]::UTF8)
+        $devicesJsonContent = if (-not [string]::IsNullOrWhiteSpace($rawDev)) { $rawDev | ConvertFrom-Json } else { @() }
+    }
+    else {
+        $devicesJsonContent = @()
+    }
+
+    if (Test-Path -LiteralPath $configFileJson) {
+        $rawCfg = [System.IO.File]::ReadAllText($configFileJson, [System.Text.Encoding]::UTF8)
+        $configJsonContent = if (-not [string]::IsNullOrWhiteSpace($rawCfg)) { $rawCfg | ConvertFrom-Json } else { @{} }
+    }
+    else {
+        $configJsonContent = @{}
+    }
     
     # 読み込んだ配列をそのまま ConvertTo-Json すると、PowerShell 5.1 では機器一覧が
     # {"value":[...],"Count":N} という形で書き出され、復元時に機器が1台も戻らなかった。
@@ -307,7 +314,7 @@ Register-ApiRoute "POST" "/api/config/import" {
             Import-ConfigToSyncHash $cfg
 
             Save-ConfigJsonSafely $cfg -AlwaysSnapshot
-}
+        }
         
         # 2. Restore devices.json if present
         # 以前のバージョンで書き出したバックアップは機器一覧が {"value":[...]} で包まれているので取り出す
@@ -326,17 +333,11 @@ Register-ApiRoute "POST" "/api/config/import" {
             if ($validPayload.Count -gt 0) {
                 [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
                 try {
+                    # 機器の一覧と、機器ごとの表 ($syncHash.DeviceTableNames) をすべて空にしてから入れ直す。
+                    # Clear-DeviceTables は Server.ps1 の $deviceTableHelpersScript にある。
+                    # 表の名前をここに並べないこと (以前は並べていて、MAC アドレスの記録やリモート管理の設定などが消し漏れていた)
                     $syncHash.Devices = @()
-                    $syncHash.DeviceName.Clear(); $syncHash.Community.Clear(); $syncHash.Group.Clear()
-                    $syncHash.IsMonitored.Clear(); $syncHash.Image.Clear(); $syncHash.ConnectedTo.Clear()
-                    $syncHash.X.Clear(); $syncHash.Y.Clear()
-                    $syncHash.SnmpVersion.Clear(); $syncHash.SnmpUser.Clear(); $syncHash.SnmpAuthProto.Clear()
-                    $syncHash.SnmpAuthPass.Clear(); $syncHash.SnmpPrivProto.Clear(); $syncHash.SnmpPrivPass.Clear()
-                    $syncHash.ObrEnabled.Clear(); $syncHash.ObrPassword.Clear(); $syncHash.ObrStatus.Clear()
-                    if ($syncHash.UplinkPort) { $syncHash.UplinkPort.Clear() }
-                    if ($syncHash.AutoUplinkPort) { $syncHash.AutoUplinkPort.Clear() }
-                    $syncHash.Status.Clear(); $syncHash.Stats.Clear()
-                    $syncHash.Traffic.Clear(); $syncHash.SnmpDetail.Clear(); $syncHash.History.Clear()
+                    Clear-DeviceTables
 
                     $newArr = [System.Collections.Generic.List[string]]::new()
                     foreach ($item in $validPayload) {
@@ -406,27 +407,36 @@ Register-ApiRoute "POST" "/api/email/test" {
     $repDir = $ReportsDir
     $respRef = $response
 
-    Start-BackgroundScript -ArgumentList @($respRef, $sHost, $sPort, $sSsl, $sUser, $sPass, $sFrom, $sTo, $clientIp, $repDir) -ScriptBlock {
-        param($respRef, $sHost, $sPort, $sSsl, $sUser, $sPass, $sFrom, $sTo, $clientIp, $repDir)
-        try {
-            $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-            $subj = "【テスト通知】ネットワーク機器監視システム (SMTPテスト)"
-            $body = "これはネットワーク機器監視システムからのテスト通知メールです。`n送信日時: $ts`n正常にSMTPメールサーバーと通信できています。"
-            
-            $sent = Send-EmailNotification -smtpHost $sHost -smtpPort $sPort -useSsl $sSsl -smtpUser $sUser -smtpPass $sPass -from $sFrom -to $sTo -subject $subj -body $body
-            if ($sent) {
-                Log-Audit -action "EMAIL_TEST" -target $sTo -details "Test email sent successfully via $sHost" -clientIp $clientIp -reportsDirectory $repDir
-                Write-JsonResponse $respRef @{ status = "success"; message = "Test email sent successfully" }
+    try {
+        Start-BackgroundScript -ArgumentList @($respRef, $sHost, $sPort, $sSsl, $sUser, $sPass, $sFrom, $sTo, $clientIp, $repDir) -ScriptBlock {
+            param($respRef, $sHost, $sPort, $sSsl, $sUser, $sPass, $sFrom, $sTo, $clientIp, $repDir)
+            try {
+                $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+                $subj = "【テスト通知】ネットワーク機器監視システム (SMTPテスト)"
+                $body = "これはネットワーク機器監視システムからのテスト通知メールです。`n送信日時: $ts`n正常にSMTPメールサーバーと通信できています。"
+                
+                $sent = Send-EmailNotification -smtpHost $sHost -smtpPort $sPort -useSsl $sSsl -smtpUser $sUser -smtpPass $sPass -from $sFrom -to $sTo -subject $subj -body $body
+                if ($sent) {
+                    Log-Audit -action "EMAIL_TEST" -target $sTo -details "Test email sent successfully via $sHost" -clientIp $clientIp -reportsDirectory $repDir
+                    Write-JsonResponse $respRef @{ status = "success"; message = "Test email sent successfully" }
+                }
+                else {
+                    Write-JsonResponse $respRef @{ error = "Failed to send email. Check SMTP settings and firewall." } 500
+                }
             }
-            else {
-                Write-JsonResponse $respRef @{ error = "Failed to send email. Check SMTP settings and firewall." } 500
+            catch {
+                Write-JsonResponse $respRef @{ error = "Email test error: $($_.Exception.Message)" } 500
+            }
+            finally {
+                $sPass = $null
             }
         }
-        catch {
-            Write-JsonResponse $respRef @{ error = "Email test error: $($_.Exception.Message)" } 500
-        }
+        continue
     }
-    continue
+    finally {
+        $sPass = $null
+        $payload = $null
+    }
 }
 
 Register-ApiRoute "GET" "/api/snapshots/list" {
@@ -449,8 +459,9 @@ Register-ApiRoute "POST" "/api/snapshots/restore" {
             if ($res.restoredFile -eq "devices.json") {
                 try {
                     $devJson = Join-Path $ServerRoot "devices.json"
-                    if (Test-Path $devJson) {
-                        $loadedDevs = Get-Content $devJson -Raw -Encoding UTF8 | ConvertFrom-Json
+                    if (Test-Path -LiteralPath $devJson) {
+                        $rawDev = [System.IO.File]::ReadAllText($devJson, [System.Text.Encoding]::UTF8)
+                        $loadedDevs = if (-not [string]::IsNullOrWhiteSpace($rawDev)) { $rawDev | ConvertFrom-Json } else { @() }
                         [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
                         try {
                             $restoredIps = [System.Collections.Generic.List[string]]::new()
@@ -475,8 +486,11 @@ Register-ApiRoute "POST" "/api/snapshots/restore" {
             if ($res.restoredFile -eq "config.json") {
                 try {
                     $cfgJsonPath = Join-Path $ServerRoot "config.json"
-                    if (Test-Path $cfgJsonPath) {
-                        Import-ConfigToSyncHash (Get-Content $cfgJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json)
+                    if (Test-Path -LiteralPath $cfgJsonPath) {
+                        $rawCfg = [System.IO.File]::ReadAllText($cfgJsonPath, [System.Text.Encoding]::UTF8)
+                        if (-not [string]::IsNullOrWhiteSpace($rawCfg)) {
+                            Import-ConfigToSyncHash ($rawCfg | ConvertFrom-Json)
+                        }
                     }
                 }
                 catch {}

@@ -18,6 +18,9 @@
 # (他の処理が偶然読み込んでいない環境では、報告書生成が「型が見つかりません」で失敗していた)
 Add-Type -AssemblyName System.Web -ErrorAction SilentlyContinue
 
+$script:Sha256 = [System.Security.Cryptography.SHA256]::Create()
+$script:ShaLock = [object]::new()
+
 # ── 1. Iperf3 コネクションエラーの自動除外・クリーンアップ ──────────────────
 
 function Clean-IperfLogLines {
@@ -31,34 +34,35 @@ function Clean-IperfLogLines {
     param([string[]]$lines)
     if ($null -eq $lines -or $lines.Count -eq 0) { return @() }
     
-    $cleanBlocks = @()
-    $currentBlock = @()
+    $cleanBlocks = [System.Collections.Generic.List[string]]::new($lines.Count)
+    $currentBlock = [System.Collections.Generic.List[string]]::new(64)
     $inBlock = $false
     $hasBw = $false
 
     foreach ($line in $lines) {
         if ($line -match '^=== iperf3 Execution') {
             if ($currentBlock.Count -gt 0 -and $hasBw) {
-                $cleanBlocks += $currentBlock
+                $cleanBlocks.AddRange($currentBlock)
             }
-            $currentBlock = @($line)
+            $currentBlock.Clear()
+            $currentBlock.Add($line)
             $inBlock = $true
             $hasBw = $false
         } else {
             if ($inBlock) {
-                $currentBlock += $line
+                $currentBlock.Add($line)
                 if ($line -match '\[\s*\d+\]\s+[0-9.]+\s*-\s*[0-9.]+\s+sec\s+[0-9.]+\s+[KMG]?Bytes\s+[0-9.]+\s+[KMG]?bits/sec' -and $line -notmatch 'sender|receiver|SUM') {
                     $hasBw = $true
                 }
             } else {
-                $cleanBlocks += $line
+                $cleanBlocks.Add($line)
             }
         }
     }
     if ($currentBlock.Count -gt 0 -and $hasBw) {
-        $cleanBlocks += $currentBlock
+        $cleanBlocks.AddRange($currentBlock)
     }
-    return $cleanBlocks
+    return $cleanBlocks.ToArray()
 }
 
 # ── 2. レポートセッション古いフォルダ自動削除 ──────────────────────────────
@@ -350,19 +354,20 @@ function Generate-SessionReportHtml {
         '#d946ef', '#0ea5e9', '#eab308', '#a855f7', '#22c55e'
     )
 
-    $reportRows = @()
+    $reportRows = [System.Collections.Generic.List[string]]::new($devices.Count)
     $allTotalSuccess = 0
     $allTotalPings = 0
     $totalLatSum = 0.0
     $totalLatCount = 0
     $maxOverallOutage = 0.0
 
+    $devList = [System.Collections.Generic.List[object]]::new($devices.Count)
     $chartDataObj = @{
-        devices = @()
+        devices = $devList
         iperfResults = @()
     }
 
-    $devCardsHtml = @()
+    $devCardsHtml = [System.Collections.Generic.List[string]]::new($devices.Count)
     $devIdx = 0
 
     # ロールアップキャッシュの事前読み込み確認
@@ -453,7 +458,7 @@ function Generate-SessionReportHtml {
             }
         }
 
-        $reportRows += @"
+        $reportRows.Add(@"
 <tr>
     <td><span class="color-dot" style="background-color:$color;"></span><strong>$([System.Web.HttpUtility]::HtmlEncode($dName))</strong><br><small style="color:#64748b;">$([System.Web.HttpUtility]::HtmlEncode($ip))</small></td>
     <td>$([System.Web.HttpUtility]::HtmlEncode($dGroup))</td>
@@ -472,7 +477,7 @@ function Generate-SessionReportHtml {
     <td style="text-align:right;">$out600ms</td>
     <td style="text-align:right;">$out5s</td>
 </tr>
-"@
+"@)
 
         # 時系列データの取得（ローテーション分割CSV結合 & 事前間引きパースにより長時間・数万行でも数ミリ秒で超高速処理）
         $timeSeries = @()
@@ -575,7 +580,7 @@ function Generate-SessionReportHtml {
             }
         }
 
-        $chartDataObj.devices += @{
+        $devList.Add(@{
             ip         = $ip
             name       = $dName
             group      = $dGroup
@@ -583,9 +588,9 @@ function Generate-SessionReportHtml {
             timeSeries = $timeSeries
             # グラフの横軸の位置。timeSeries と同じ順番で、同じ秒の点を重ならないように並べたもの
             timeX      = @(Get-ChartTimeAxis -Times @($timeSeries | ForEach-Object { [string]$_.t }))
-        }
+        })
 
-        $devCardsHtml += @"
+        $devCardsHtml.Add(@"
 <div class="device-card">
     <div class="device-card-header">
         <div>
@@ -601,35 +606,35 @@ function Generate-SessionReportHtml {
         <canvas id="device-chart-$devIdx"></canvas>
     </div>
 </div>
-"@
+"@)
         $devIdx++
     }
 
     # 瞬断発生履歴明細
-    $outageEventsAll = @()
+    $outageEventsAll = [System.Collections.Generic.List[object]]::new()
     foreach ($ip in $devices) {
         $s = $StatsByIp[$ip]
         if ($null -ne $s -and $null -ne $s.OutageEvents -and $s.OutageEvents.Count -gt 0) {
             $dName = if ($NameByIp.ContainsKey($ip)) { $NameByIp[$ip] } else { $ip }
             foreach ($ev in $s.OutageEvents) {
-                $outageEventsAll += @{
+                $outageEventsAll.Add(@{
                     DeviceName = $dName
                     Ip = $ip
                     StartTime = $ev.StartTime
                     EndTime = $ev.EndTime
                     DurationMs = $ev.DurationMs
                     Category = $ev.Category
-                }
+                })
             }
         }
     }
 
     $outageDetailsHtml = ""
     if ($outageEventsAll.Count -gt 0) {
-        $outageRows = ""
+        $outageRowsList = [System.Collections.Generic.List[string]]::new($outageEventsAll.Count)
         $evNo = 1
         foreach ($ev in ($outageEventsAll | Sort-Object StartTime -Descending)) {
-            $outageRows += @"
+            $outageRowsList.Add(@"
 <tr>
     <td style="text-align:center;">$evNo</td>
     <td><strong>$([System.Web.HttpUtility]::HtmlEncode($ev.DeviceName))</strong><br><small style="color:#64748b;">$([System.Web.HttpUtility]::HtmlEncode($ev.Ip))</small></td>
@@ -638,9 +643,10 @@ function Generate-SessionReportHtml {
     <td style="text-align:right; font-weight:700; color:#dc2626;">$($ev.DurationMs) ms</td>
     <td style="text-align:center;"><span style="background:#fef2f2; color:#b91c1c; padding:2px 8px; border-radius:12px; font-weight:600; font-size:10px;">$($ev.Category)</span></td>
 </tr>
-"@
+"@)
             $evNo++
         }
+        $outageRows = $outageRowsList -join "`r`n"
         $outageDetailsHtml = @"
         <div style="overflow-x:auto; margin-top:8px;">
             <table style="font-size:11px;">
@@ -669,8 +675,8 @@ function Generate-SessionReportHtml {
     }
 
     # Iperf3 ログ解析とグラフカード構築
-    $iperfCardsHtml = @()
-    $iperfResults = @()
+    $iperfCardsHtml = [System.Collections.Generic.List[string]]::new()
+    $iperfResults = [System.Collections.Generic.List[object]]::new()
     $iperfCardIdx = 0
 
     if ($sessionDir -and (Test-Path $sessionDir)) {
@@ -683,8 +689,8 @@ function Generate-SessionReportHtml {
                 $rawLogContent = [System.IO.File]::ReadAllLines($ipfFile.FullName, [System.Text.Encoding]::UTF8)
                 $logContent = Clean-IperfLogLines $rawLogContent
                 if ($logContent.Count -gt 0) {
-                    $bwPoints = @()
-                    $jitPoints = @()
+                    $bwPoints = [System.Collections.Generic.List[object]]::new()
+                    $jitPoints = [System.Collections.Generic.List[object]]::new()
                     $isUdp = $false
                     $protoStr = "TCP"
                     
@@ -723,8 +729,8 @@ function Generate-SessionReportHtml {
                             $bwM = switch ($bwU) { 'K' { $bwR / 1000.0 } 'G' { $bwR * 1000.0 } default { $bwR } }
                             $lbl = if ($lineTs) { $lineTs } elseif ($execStartTime) { $execStartTime.AddSeconds($eT).ToString("HH:mm:ss") } else { "${sT}-${eT}s" }
                             if ($l -notmatch 'sender|receiver|SUM' -and ($eT - $sT) -le 1.5) {
-                                $bwPoints += @{ sec = $eT; val = [math]::Round($bwM, 2); label = $lbl }
-                                $jitPoints += @{ sec = $eT; val = [math]::Round($jM, 3); label = $lbl }
+                                $bwPoints.Add(@{ sec = $eT; val = [math]::Round($bwM, 2); label = $lbl })
+                                $jitPoints.Add(@{ sec = $eT; val = [math]::Round($jM, 3); label = $lbl })
                             }
                         }
                         # TCP line
@@ -734,7 +740,7 @@ function Generate-SessionReportHtml {
                             $bwM = switch ($bwU) { 'K' { $bwR / 1000.0 } 'G' { $bwR * 1000.0 } default { $bwR } }
                             $lbl = if ($lineTs) { $lineTs } elseif ($execStartTime) { $execStartTime.AddSeconds($eT).ToString("HH:mm:ss") } else { "${sT}-${eT}s" }
                             if (($eT - $sT) -le 1.5) {
-                                $bwPoints += @{ sec = $eT; val = [math]::Round($bwM, 2); label = $lbl }
+                                $bwPoints.Add(@{ sec = $eT; val = [math]::Round($bwM, 2); label = $lbl })
                             }
                         }
 
@@ -752,7 +758,7 @@ function Generate-SessionReportHtml {
                     }
 
                     if ($bwPoints.Count -gt 0) {
-                        $iperfResults += @{
+                        $iperfResults.Add(@{
                             target     = $targetIp
                             name       = $dName
                             protocol   = $protoStr
@@ -760,7 +766,7 @@ function Generate-SessionReportHtml {
                             bwPoints   = $bwPoints
                             jitPoints  = $jitPoints
                             summary    = $summaryObj
-                        }
+                        })
 
                         $protoBadge = if ($isUdp) { "background:#0284c7; color:#fff;" } else { "background:#3b82f6; color:#fff;" }
                         $cardHtml = @"
@@ -783,7 +789,7 @@ function Generate-SessionReportHtml {
     </div>
 </div>
 "@
-                        $iperfCardsHtml += $cardHtml
+                        $iperfCardsHtml.Add($cardHtml)
                         $iperfCardIdx++
                     }
                 }
@@ -1439,8 +1445,12 @@ function Safe-ExportCsv {
         $fileExistsAndHasContent = (Test-Path $Path) -and ((Get-Item $Path).Length -gt 0)
 
         $csvText = if ($Append -and $fileExistsAndHasContent) {
-            # 追記モードで既存ファイルが存在する場合、ヘッダー行（1行目）を抑止
-            ($csvLines | Select-Object -Skip 1) -join [System.Environment]::NewLine
+            # 追記モードで既存ファイルが存在する場合、ヘッダー行（1行目）を抑止 (Count > 1 ガードで 1..0 逆順スライスバグを完全防止)
+            if ($csvLines.Count -gt 1) {
+                $csvLines[1..($csvLines.Count - 1)] -join [System.Environment]::NewLine
+            } else {
+                ""
+            }
         } else {
             $csvLines -join [System.Environment]::NewLine
         }
@@ -1452,7 +1462,15 @@ function Safe-ExportCsv {
 
         # 名前付き Mutex によるプロセス間・スレッド間排他制御
         $cleanPath = try { [System.IO.Path]::GetFullPath($Path).ToLowerInvariant() } catch { $Path.ToLowerInvariant() }
-        $hashBytes = [System.Security.Cryptography.SHA256]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes($cleanPath))
+        $pathBytes = [System.Text.Encoding]::UTF8.GetBytes($cleanPath)
+        if ($null -eq $script:Sha256) { $script:Sha256 = [System.Security.Cryptography.SHA256]::Create() }
+        $hashBytes = $null
+        [System.Threading.Monitor]::Enter($script:ShaLock)
+        try {
+            $hashBytes = $script:Sha256.ComputeHash($pathBytes)
+        } finally {
+            [System.Threading.Monitor]::Exit($script:ShaLock)
+        }
         $hashStr = ([System.BitConverter]::ToString($hashBytes) -replace '-').Substring(0, 16)
         $mName = if ($MutexName) { $MutexName } else { "Local\NDM_CSV_" + $hashStr }
 

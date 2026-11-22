@@ -16,7 +16,7 @@ Windows 専用のネットワーク機器監視ツール。PowerShell 製の HTT
   - 時間のかかる処理は `Start-BackgroundScript`（RunspacePool `$asyncWorkerPool`）で実行し、メインループを止めない。
 - `system/modules/*.psm1`
   - Common：下の共通の部品をまとめて読み込む入口。部品は Secrets（DPAPI）、AccessGuard（接続元・CSRF・合言葉の判定）、AppLog（監査ログ）、HttpResponse、ConfigStore（設定ファイルの保存と控え）、Prerequisites、AppRunspace
-  - PingEngine、SnmpService、RemoteExec、IperfRunner、AlertManager、ReportGenerator、ObrStatus、RecordingHealth、PeriodCompare
+  - PingEngine、SnmpService、RemoteExec、IperfRunner、AlertManager、ReportGenerator、ObrStatus、RecordingHealth、PeriodCompare、NtpServer（NTP サーバーの状態の読み取りと設定。設定の変更は管理者として実行する `tools\Set-NtpServer.ps1` からだけ呼ぶ）
   - Runspace 内では関数が見えないため、各スクリプトブロックで明示的に `Import-Module` するか、`$iss` に登録する。
 - `system/public/`：`index.html` / `app.js`（約 8,800 行）/ `style.css`。vis-network と Chart.js は同梱のファイルを使い、npm は使わない。
 - 設定ファイルは `system/config.json` と `system/devices.json`。社内の機器情報が入るので git の管理対象外で、形式の見本は `system/devices.example.json`。パスワードは DPAPI で暗号化して保存する。実行時の生成物は `Reports/` に出力され、git の管理対象外。

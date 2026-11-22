@@ -13,6 +13,14 @@
 # テストは tests/Tools.Tests.ps1 です。オプションの順番もテストで確かめています。
 # ==============================================================================
 
+$script:IperfBlockedLongNames = [string[]]@("file", "logfile", "pidfile")
+# オプション文字列を「空白で区切られた単語」に分けるための正規表現。
+# \s は半角スペース・タブ・改行だけでなく、日本語入力の全角スペース（U+3000）なども空白として扱う。
+# 【注意】[char[]] で半角スペースなどを列挙する方法に変えると、全角スペースで区切った
+# 「-u　-b　100M」が 1 つの単語のまま残り、UDP の判定や危険オプションの除外が効かなくなる。
+$script:WhitespaceRegex = [System.Text.RegularExpressions.Regex]::new('\s+')
+$script:IperfUdpShortRegex = [System.Text.RegularExpressions.Regex]::new('^-[a-zA-Z]*u')
+
 function Get-IperfCommandLine {
     <#
     .SYNOPSIS
@@ -34,14 +42,22 @@ function Get-IperfCommandLine {
         [string]$udpBw = "10M",
         [bool]$reverse = $false
     )
-    $argsList = @("-c", $target, "-p", $port.ToString(), "-t", $time.ToString())
-    if ($proto.ToLower() -eq "udp") {
-        $argsList += @("-u", "-b", $udpBw)
+    $argsList = [System.Collections.Generic.List[string]]::new(9)
+    $argsList.Add("-c")
+    $argsList.Add($target)
+    $argsList.Add("-p")
+    $argsList.Add($port.ToString())
+    $argsList.Add("-t")
+    $argsList.Add($time.ToString())
+    if ($proto -ieq "udp") {
+        $argsList.Add("-u")
+        $argsList.Add("-b")
+        $argsList.Add($udpBw)
     }
     if ($reverse) {
-        $argsList += "-R"
+        $argsList.Add("-R")
     }
-    return $argsList
+    return $argsList.ToArray()
 }
 
 function Test-IperfUdpOptions {
@@ -61,12 +77,16 @@ function Test-IperfUdpOptions {
         長い名前は 2 文字以上の省略で判定します (--u だけでは他のオプションと区別できません)。
     #>
     param([string]$Options)
-    foreach ($word in @($Options -split '\s+' | Where-Object { $_ })) {
+    if ([string]::IsNullOrWhiteSpace($Options)) { return $false }
+
+    # 先頭・末尾に空白があると空の単語ができるので、Where-Object で取り除く
+    $words = @($script:WhitespaceRegex.Split($Options) | Where-Object { $_ })
+    foreach ($word in $words) {
         if ($word.StartsWith("--")) {
             $longName = $word.Substring(2)
             if ($longName.Length -ge 2 -and "udp".StartsWith($longName, [System.StringComparison]::Ordinal)) { return $true }
         }
-        elseif ($word -cmatch '^-[a-zA-Z]*u') {
+        elseif ($script:IperfUdpShortRegex.IsMatch($word)) {
             return $true
         }
     }
@@ -155,18 +175,26 @@ function ConvertTo-SafeIperfOptions {
     #>
     param([string]$Options)
 
-    $blockedLongNames = @("file", "logfile", "pidfile")
+    if ([string]::IsNullOrWhiteSpace($Options)) { return "" }
+
     # 英数字・空白・ハイフン以外を消すので、「;」「&」などでの別コマンドの実行や「.」「\」でのパス指定はできない
-    $words = @(($Options -replace '[^a-zA-Z0-9\s\-]', '') -split '\s+' | Where-Object { $_ })
-    $kept = [System.Collections.Generic.List[string]]::new()
-    for ($index = 0; $index -lt $words.Count; $index++) {
+    $cleaned = $Options -replace '[^a-zA-Z0-9\s\-]', ''
+    # 全角スペースなども区切りとして扱う（上の WhitespaceRegex の説明を参照）。空の単語は取り除く
+    $words = @($script:WhitespaceRegex.Split($cleaned) | Where-Object { $_ })
+    if ($words.Length -eq 0) { return "" }
+
+    $kept = [System.Collections.Generic.List[string]]::new($words.Length)
+    for ($index = 0; $index -lt $words.Length; $index++) {
         $word = $words[$index]
         $isBlocked = $false
         if ($word.StartsWith("--")) {
             $longName = $word.Substring(2)
             if ($longName.Length -ge 2) {
-                foreach ($blocked in $blockedLongNames) {
-                    if ($blocked.StartsWith($longName, [System.StringComparison]::Ordinal)) { $isBlocked = $true }
+                foreach ($blocked in $script:IperfBlockedLongNames) {
+                    if ($blocked.StartsWith($longName, [System.StringComparison]::Ordinal)) {
+                        $isBlocked = $true
+                        break
+                    }
                 }
             }
         }
@@ -176,7 +204,9 @@ function ConvertTo-SafeIperfOptions {
         }
 
         if ($isBlocked) {
-            if (($index + 1) -lt $words.Count -and -not $words[$index + 1].StartsWith("-")) { $index++ }
+            if (($index + 1) -lt $words.Length -and -not $words[$index + 1].StartsWith("-")) {
+                $index++
+            }
             continue
         }
         $kept.Add($word)

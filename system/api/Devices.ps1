@@ -18,40 +18,41 @@
 # - 同じ「HTTP の種類と URL」を 2 回登録すると、起動時にエラーになります。
 # ==============================================================================
 
-# 機器ごとの表 ($syncHash の中の、IP をキーにした表) の名前の一覧。
-# 削除 (Remove-DevicesFromSyncHash) と IP アドレスの変更 (/api/device/edit) が、古い IP の行を消すときに使う。
-# 変更するときの注意: 機器ごとの表を新しく増やしたら、ここに名前を足すこと (足さないと削除や IP の変更で古い値が残る)。
-#   監視の状態 (Status / Traffic) と統計 (Stats) は、監視の処理が作り直すものなので、ここには入れていない。
-$DeviceTableNames = @(
-    'Community', 'DeviceName', 'IsMonitored', 'Group', 'Image', 'ConnectedTo', 'History', 'X', 'Y', 'Mac',
-    'VendorContact', 'DeviceType', 'WebUrl', 'CheckType', 'Port',
-    'SnmpVersion', 'SnmpUser', 'SnmpAuthProto', 'SnmpAuthPass', 'SnmpPrivProto', 'SnmpPrivPass',
-    'ObrEnabled', 'ObrPassword', 'ObrStatus', 'Remote',
-    'UplinkPort', 'AutoUplinkPort', 'PortTraffic', 'PortNames'
-)
+# 機器ごとの表の名前の一覧は Server.ps1 の $syncHash.DeviceTableNames、
+# その表を扱う関数 (IP の行を消す Remove-DeviceTableEntries、全部を空にする Clear-DeviceTables、
+# キーを安全に写す Get-SyncTableKeys) は Server.ps1 の $deviceTableHelpersScript にある
+# (記録の見守りのループも、登録されていない IP の行を片付けるのに同じ関数を使うため)。
 
-# 機器ごとの表 ($DeviceTableNames) から、指定した IP の行を消す。$syncHash.Devices と接続先 (connectedTo) の参照は変えない
-function Remove-DeviceTableEntries {
-    param([string[]]$Ips)
-    foreach ($name in $DeviceTableNames) {
-        $table = $syncHash[$name]
-        if ($null -eq $table) { continue }   # 古い版の設定から起動したなど、表がまだ作られていないとき
-        foreach ($ip in $Ips) {
-            if ($table.ContainsKey($ip)) { $table.Remove($ip) }
-        }
+# 接続先 (connectedTo、「,」区切りの親の IP) から「最初の親」を取り出す。/api/status・一括操作・編集の共通の処理
+# 入力: $ConnectedTo = 例 "10.0.0.1, 10.0.0.2" / ",10.0.0.1" / "" / $null
+# 結果: 空でない最初の値を前後の空白を除いて返す。親がいなければ $null
+#       例: ",10.0.0.1" → "10.0.0.1"（先頭の空欄は飛ばす）、" , " → $null
+# なぜこの方法か: /api/status は数秒ごとに全機器分呼ばれるので、パイプライン (| Where-Object) を使わず
+#   foreach で書いて速くしている。
+# 【変更するときの注意】「最初のカンマより前」だけを見る書き方に変えないこと。",10.0.0.1" のような値で
+#   親がいないことになり、構成図のリンクの通信量が出なくなったり、手動で選んだ親のポートが編集のたびに消えたりする。
+#   3 か所 (状態の一覧・一括操作・編集) が同じ判定を使うことが大事なので、ここだけを直す。
+function Get-FirstParentIp {
+    param($ConnectedTo)
+    if ($null -eq $ConnectedTo) { return $null }
+    foreach ($part in ([string]$ConnectedTo).Split(',')) {
+        $trimmed = $part.Trim()
+        if ($trimmed.Length -gt 0) { return $trimmed }
     }
+    return $null
 }
 
 # 機器を監視の一覧と、機器ごとの表から消す。1 台の削除 (/api/devices/delete) と一括削除 (/api/devices/bulk-action の delete) の共通の処理
 # 入力: $Ips = 消す機器の IP の配列
-# 結果: $syncHash.Devices から外し、下の $tableNames の表からその機器の行を消す。
+# 結果: $syncHash.Devices から外し、$syncHash.DeviceTableNames の表 (監視の状態・統計・SNMP の詳細なども含む) から
+#       その機器の行を消す。消さないと、状態の一覧 (/api/status) に削除した機器が出続ける。
 #       残った機器の接続先 (connectedTo) からも消した機器を外す
 #       (残ると構成図で存在しない親を指し続け、リンク追加時の「親は最大2台」の枠も1つ埋まったままになる)。
 # なぜ 1 か所にまとめたか: 以前は 2 つの削除の処理が、それぞれ別の表の一覧を持っていて食い違っていた
 #   (1 台の削除では SNMP の認証情報や OBR の設定が、一括削除では保守連絡先などが、消えずに残っていた)。
 #   残った値は、同じ IP の機器を登録し直したときに、項目を省いた取り込み (CSV など) で引き継がれてしまう。
 # 変更するときの注意:
-#   - 機器ごとの表を新しく増やしたら、上の $DeviceTableNames に名前を足すこと (足さないと削除しても値が残る)。
+#   - 機器ごとの表を新しく増やしたら、Server.ps1 の $syncHash.DeviceTableNames に名前を足すこと (足さないと削除しても値が残る)。
 #   - 呼び出す側で $syncHash.DevicesLock を取ってから呼ぶこと (この関数は鍵を取らない)。
 #   - devices.json への保存と CSV の削除は呼び出す側で行う。
 function Remove-DevicesFromSyncHash {
@@ -65,7 +66,7 @@ function Remove-DevicesFromSyncHash {
 
     Remove-DeviceTableEntries -Ips $Ips
 
-    foreach ($ctKey in @($syncHash.ConnectedTo.Keys)) {
+    foreach ($ctKey in @(Get-SyncTableKeys $syncHash.ConnectedTo)) {
         $ctVal = [string]$syncHash.ConnectedTo[$ctKey]
         if ([string]::IsNullOrWhiteSpace($ctVal)) { continue }
         $parts = @($ctVal -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
@@ -82,10 +83,11 @@ Register-ApiRoute "GET" "/api/devices" {
     # 機器の情報は項目ごとに別々の表 ($syncHash.Community など) に入っているので、IP アドレスで引いて 1 台分にまとめ直す。
     # 表に無い項目は標準値で埋める (古い devices.json から読み込んだ機器でも、画面が同じ形で扱えるように)
     # 変更するときの注意: パスワード類は平文で返さず、暗号化した形のまま返すこと。この応答はエクスポートにも使われる
-    $devArr = @()
+    $count = if ($syncHash.Devices) { $syncHash.Devices.Count } else { 0 }
+    $devArr = [System.Collections.Generic.List[hashtable]]::new($count)
     if ($syncHash.Devices) {
         foreach ($ip in $syncHash.Devices) {
-            $devArr += @{
+            $devArr.Add(@{
                 ip            = $ip
                 community     = if ($syncHash.Community.ContainsKey($ip)) { $syncHash.Community[$ip] } else { "public" }
                 name          = if ($syncHash.DeviceName.ContainsKey($ip)) { $syncHash.DeviceName[$ip] } else { $ip }
@@ -113,10 +115,10 @@ Register-ApiRoute "GET" "/api/devices" {
                 obrEnabled    = if ($syncHash.ObrEnabled.ContainsKey($ip)) { [bool]$syncHash.ObrEnabled[$ip] } else { $false }
                 obrPassword   = if ($syncHash.ObrPassword.ContainsKey($ip)) { [string]$syncHash.ObrPassword[$ip] } else { "" }
                 remote        = if ($syncHash.Remote -and $syncHash.Remote.ContainsKey($ip)) { $syncHash.Remote[$ip] } else { $null }
-            }
+            })
         }
     }
-    Write-JsonResponse $response @{ devices = $devArr }
+    Write-JsonResponse $response @{ devices = $devArr.ToArray() }
 }
 
 Register-ApiRoute "GET" "/api/status" {
@@ -125,26 +127,26 @@ Register-ApiRoute "GET" "/api/status" {
     # 「_」で始まるキーは機器ではなく、画面全体で使う情報。機器の一覧として数えるときは除くこと
     # 変更するときの注意: 呼ばれる回数が多く、メインのループで動く。ここを重くすると全ての API の応答が遅れるので、
     # 時間のかかる計算やファイルの読み書きを足さないこと
-    $statusCopy = @{}
-    $keys = @()
-    # 監視の処理が同時に表を書き換えるので、キーの一覧は鍵をかけて写し取り、そのあとは写しを順に見ていく
-    $syncRoot = $syncHash.Status.SyncRoot
-    [System.Threading.Monitor]::Enter($syncRoot)
-    try {
-        $keys = @($syncHash.Status.Keys)
-    }
-    finally {
-        [System.Threading.Monitor]::Exit($syncRoot)
-    }
-    
+    # 監視の処理が同時に表を書き換えるので、キーの一覧は鍵をかけて写し取り (Get-SyncTableKeys)、そのあとは写しを順に見ていく
+    $keys = @(Get-SyncTableKeys $syncHash.Status)
+    $statusCopy = [hashtable]::new($keys.Count + 4)
+    $parentPortsCache = @{}
+    $parentPortNamesCache = @{}
+
     foreach ($key in $keys) {
+        # 状態の行は 1 回だけ取り出して使う。
+        # なぜか: キーを写したあとで、別スレッドの片付け (Remove-UnregisteredDeviceRows) が、削除された機器の行を消すことがある。
+        #   そのたびに表から読み直すと、途中から $null になって例外になり、状態の一覧がまるごと返せなくなる。
+        #   消えていた機器は、一覧に出さずに飛ばす (削除済みなので、出さないのが正しい)。
+        $row = $syncHash.Status[$key]
+        if ($null -eq $row) { continue }
         $st = @{
-            status    = $syncHash.Status[$key].status
-            rawStatus = if ($syncHash.Status[$key].ContainsKey('rawStatus')) { $syncHash.Status[$key].rawStatus } else { $syncHash.Status[$key].status }
-            latency   = $syncHash.Status[$key].latency
-            checkType = if ($syncHash.Status[$key].ContainsKey('checkType')) { $syncHash.Status[$key].checkType } else { "icmp" }
-            port      = if ($syncHash.Status[$key].ContainsKey('port')) { $syncHash.Status[$key].port } else { 0 }
-            timestamp = $syncHash.Status[$key].timestamp
+            status    = $row.status
+            rawStatus = if ($row.ContainsKey('rawStatus')) { $row.rawStatus } else { $row.status }
+            latency   = $row.latency
+            checkType = if ($row.ContainsKey('checkType')) { $row.checkType } else { "icmp" }
+            port      = if ($row.ContainsKey('port')) { $row.port } else { 0 }
+            timestamp = $row.timestamp
         }
         
         # 他の表から、この機器の通信量・SNMP の情報・エラー数を集める。まだ値が無い機器は「-」や空の値で返す
@@ -201,7 +203,10 @@ Register-ApiRoute "GET" "/api/status" {
             $st.outage600msCount = 0; $st.outage5sCount = 0; $st.outageEvents = @()
             $st.packetLossRate = 0.0; $st.jitter = 0.0; $st.avgJitter = 0.0
         }
-        $st.isSuppressed = if ($syncHash.Status.ContainsKey($key) -and $syncHash.Status[$key].ContainsKey('isSuppressed')) { $syncHash.Status[$key].isSuppressed } else { $false }
+        # 状態の行は 1 回だけ読んで変数に入れる。2 回読むと、その間に削除の片付けで行が消えたとき
+        # 2 回目が $null になり、.isSuppressed の読み取りで例外になる (この API が 500 で失敗する)
+        $statusRow = $syncHash.Status[$key]
+        $st.isSuppressed = if ($null -ne $statusRow -and $statusRow.ContainsKey('isSuppressed')) { $statusRow.isSuppressed } else { $false }
         $st.connectedTo = if ($syncHash.ConnectedTo.ContainsKey($key)) { $syncHash.ConnectedTo[$key] } else { '' }
         # 構成図の線 (この機器 → 最初の親) に出す、親のポートの通信量 (中身は SnmpService.psm1 の Get-UplinkTraffic)。
         # ポートが決まらないときは $null で、画面は子の機器自身の値を出す。
@@ -209,17 +214,30 @@ Register-ApiRoute "GET" "/api/status" {
         # 自動のポートは、見つけたときの親が今の親と同じときだけ使う (親を付け替えた直後に、前の親のポート番号を使わないため)。
         # 注意: この API は頻繁に呼ばれるので、親のいない機器は計算を飛ばし、パイプラインも使わない
         $st.uplink = $null
-        $parentIp = $null
-        foreach ($p in ([string]$st.connectedTo).Split(',')) { $t = $p.Trim(); if ($t) { $parentIp = $t; break } }
+        $parentIp = Get-FirstParentIp $st.connectedTo
         if ($parentIp) {
             $auto = if ($syncHash.AutoUplinkPort.ContainsKey($key)) { $syncHash.AutoUplinkPort[$key] } else { $null }
+            $parentPorts = if ($parentPortsCache.ContainsKey($parentIp)) {
+                $parentPortsCache[$parentIp]
+            } else {
+                $pVal = if ($syncHash.PortTraffic.ContainsKey($parentIp)) { $syncHash.PortTraffic[$parentIp] } else { $null }
+                $parentPortsCache[$parentIp] = $pVal
+                $pVal
+            }
+            $parentPortNames = if ($parentPortNamesCache.ContainsKey($parentIp)) {
+                $parentPortNamesCache[$parentIp]
+            } else {
+                $pnVal = if ($syncHash.PortNames.ContainsKey($parentIp)) { $syncHash.PortNames[$parentIp] } else { $null }
+                $parentPortNamesCache[$parentIp] = $pnVal
+                $pnVal
+            }
             $st.uplink = Get-UplinkTraffic -ConnectedTo $parentIp `
                 -ManualPort $(if ($syncHash.UplinkPort.ContainsKey($key)) { [string]$syncHash.UplinkPort[$key] } else { '' }) `
                 -AutoPort $(if ($auto -and $auto.parent -eq $parentIp) { [string]$auto.ifIndex } else { '' }) `
-                -ParentPorts $(if ($syncHash.PortTraffic.ContainsKey($parentIp)) { $syncHash.PortTraffic[$parentIp] } else { $null }) `
-                -ParentPortNames $(if ($syncHash.PortNames.ContainsKey($parentIp)) { $syncHash.PortNames[$parentIp] } else { $null })
+                -ParentPorts $parentPorts `
+                -ParentPortNames $parentPortNames
         }
-        $st.obr =if ($syncHash.ObrStatus.ContainsKey($key)) { $syncHash.ObrStatus[$key] } else { $null }
+        $st.obr = if ($syncHash.ObrStatus.ContainsKey($key)) { $syncHash.ObrStatus[$key] } else { $null }
         $st.ipConflict = if ($syncHash.IpConflicts -and $syncHash.IpConflicts.ContainsKey($key)) { $syncHash.IpConflicts[$key] } else { $null }
         $statusCopy[$key] = $st
     }
@@ -287,7 +305,7 @@ Register-ApiRoute "POST" "/api/devices/delete" {
     # 【機器の削除】1 台を監視から外し、その機器の CSV も消す
     # 入力: { ip }  結果: 成功 { status: "success" } / ip が無いとき 400
     # 手順: 一覧と各表から消す → 他の機器の接続先からも外す → devices.json に保存 → CSV を削除 → 操作履歴に記録
-    # 変更するときの注意: 機器ごとの表を新しく増やしたら、Remove-DevicesFromSyncHash の $tableNames に足すこと (一括削除も同じ関数を使う)
+    # 変更するときの注意: 機器ごとの表を新しく増やしたら、Server.ps1 の $syncHash.DeviceTableNames に足すこと (一括削除も同じ関数を使う)
     $payload = Read-JsonRequestBody $request
 
     if ($payload.ip) {
@@ -434,119 +452,147 @@ Register-ApiRoute "POST" "/api/devices/bulk" {
     # 【機器の一括登録・更新】複数台をまとめて登録する。登録済みの機器は上書きする
     # 入力: 機器の配列 (形は /api/device と同じ)  結果: 成功 { status: "success" } / 本文が無いとき 400
     # /api/device と違い、送らなかった項目は今の値を残す。IP の形が不正な行は、エラーにせず飛ばす
+    # 中身に問題がある行 (数値でない port など) も飛ばし、その数を結果の skipped で返す
     $payload = Read-JsonRequestBody $request
 
     if ($null -ne $payload) {
         $ipRegex = '^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$'
         [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
         try {
+            $devList = [System.Collections.Generic.List[string]]::new()
+            if ($syncHash.Devices) {
+                foreach ($d in $syncHash.Devices) { $devList.Add($d) }
+            }
+            $devSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($d in $devList) { [void]$devSet.Add($d) }
+            $devicesChanged = $false
+            # 例外で飛ばした行の数 (結果の skipped で画面に返す)
+            $skippedCount = 0
+            # 項目を 1 つ取り出す共通の部品。送られてきた項目があればその値 (前後の空白を除く)、
+            # 無ければ登録済みの値 ($table[$ip])、それも無ければ $default を返す。
+            # 中で使う $item と $ip は、呼び出したときのループの値 (& で呼ぶと呼んだ側の変数が見える)。
+            # なぜ部品にするのか: 同じ判定を項目ごとに並べると、決まりを変えるときに直し漏れが出るため。
+            #   ループの外で 1 回だけ作るので、行ごとに作り直す手間もかからない。
+            # 変更するときの注意: パスワードの項目は復号が要るので、この部品を使わず個別に書いている
+            $bulkField = {
+                param([string]$fieldName, $table, $default)
+                if ($null -ne $item.PSObject.Properties[$fieldName] -and $null -ne $item.$fieldName) { return ([string]$item.$fieldName).Trim() }
+                if ($null -ne $table -and $table.ContainsKey($ip)) { return $table[$ip] }
+                return $default
+            }
+
             foreach ($item in $payload) {
                 if ($item.ip) {
                     $ip = $item.ip.Trim()
                     if ($ip -notmatch $ipRegex) { continue }
+
+                    # 1 行ずつ try で包む。途中の行で例外 (数値でない port など) が起きても、その行だけ飛ばして残りを登録する。
+                    # 以前は例外がそのまま外へ出て、それまでに処理した新しい機器が一覧 ($syncHash.Devices) に入らないまま
+                    # 表の行だけ残り、記録の見守りのループに「登録されていない IP の行」として消されていた。
+                    # 変更するときの注意: 一覧へ足すのは、その行の処理が全部終わったあと (この try の最後) にすること。
+                    #   途中で失敗した新しい機器は一覧に入らず、書きかけの表の行は見守りのループが片付ける。
+                    try {
+                        # 送られてきた項目だけ更新する。項目がなければ、登録済みの機器は今の値のまま、新しい機器は標準値にする
+                        # (以前は省略した項目が標準値で上書きされ、CSV インポートなどで SNMPv3 のパスワード等が消えてしまう形だった)
+                        $itemProps = $item.PSObject.Properties
+
+                        $comm = & $bulkField 'community' $syncHash.Community "public"
+                        if ([string]::IsNullOrWhiteSpace($comm)) { $comm = "public" }
+
+                        $name = & $bulkField 'name' $syncHash.DeviceName $ip
+                        if ([string]::IsNullOrWhiteSpace($name)) { $name = $ip }
+
+                        $group = & $bulkField 'group' $syncHash.Group ""
+                        $enabled = if ($null -ne $item.enabled) { [bool]$item.enabled } elseif ($syncHash.IsMonitored.ContainsKey($ip)) { $syncHash.IsMonitored[$ip] } else { $true }
+                        $image = & $bulkField 'image' $syncHash.Image ""
+                        $connectedTo = & $bulkField 'connectedTo' $syncHash.ConnectedTo ""
+
+                        # SNMPv3 parameters
+                        $snmpVersion = & $bulkField 'snmpVersion' $syncHash.SnmpVersion "v2c"
+                        if ([string]::IsNullOrWhiteSpace($snmpVersion)) { $snmpVersion = "v2c" }
+                        $snmpUser = & $bulkField 'snmpUser' $syncHash.SnmpUser ""
+                        $snmpAuthProto = & $bulkField 'snmpAuthProto' $syncHash.SnmpAuthProto "none"
+                        if ([string]::IsNullOrWhiteSpace($snmpAuthProto)) { $snmpAuthProto = "none" }
+                        $snmpAuthPass = if ($null -ne $itemProps['snmpAuthPass']) { Unprotect-SecretString ([string]$item.snmpAuthPass) } elseif ($syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
+                        $privProto = & $bulkField 'snmpPrivProto' $syncHash.SnmpPrivProto "none"
+                        if ([string]::IsNullOrWhiteSpace($privProto)) { $privProto = "none" }
+                        $privPass = if ($null -ne $itemProps['snmpPrivPass']) { Unprotect-SecretString ([string]$item.snmpPrivPass) } elseif ($syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
+                        # 以前はこの API で保守連絡先等が保存されず、機器の新規登録画面で入力しても消えていた
+                        $syncHash.VendorContact[$ip] = & $bulkField 'vendorContact' $syncHash.VendorContact ""
+                        $syncHash.DeviceType[$ip] = & $bulkField 'deviceType' $syncHash.DeviceType "network"
+                        $syncHash.WebUrl[$ip] = & $bulkField 'webUrl' $syncHash.WebUrl ""
+
                     
-                    # 送られてきた項目だけ更新する。項目がなければ、登録済みの機器は今の値のまま、新しい機器は標準値にする
-                    # (以前は省略した項目が標準値で上書きされ、CSV インポートなどで SNMPv3 のパスワード等が消えてしまう形だった)
-                    $bulkItem = $item
-                    $bulkIp = $ip
-                    $bulkField = {
-                        param($fieldName, $table, $default)
-                        if ($null -ne $bulkItem.PSObject.Properties[$fieldName] -and $null -ne $bulkItem.$fieldName) { return ([string]$bulkItem.$fieldName).Trim() }
-                        if ($null -ne $table -and $table.ContainsKey($bulkIp)) { return $table[$bulkIp] }
-                        return $default
-                    }
-                    $comm = & $bulkField 'community' $syncHash.Community "public"
-                    if ([string]::IsNullOrWhiteSpace($comm)) { $comm = "public" }
-                    $name = & $bulkField 'name' $syncHash.DeviceName $ip
-                    if ([string]::IsNullOrWhiteSpace($name)) { $name = $ip }
-                    $group = & $bulkField 'group' $syncHash.Group ""
-                    $enabled = if ($null -ne $item.enabled) { [bool]$item.enabled } elseif ($syncHash.IsMonitored.ContainsKey($ip)) { $syncHash.IsMonitored[$ip] } else { $true }
-                    $image = & $bulkField 'image' $syncHash.Image ""
-                    $connectedTo = & $bulkField 'connectedTo' $syncHash.ConnectedTo ""
-
-                    # SNMPv3 parameters
-                    $snmpVersion = & $bulkField 'snmpVersion' $syncHash.SnmpVersion "v2c"
-                    if ([string]::IsNullOrWhiteSpace($snmpVersion)) { $snmpVersion = "v2c" }
-                    $snmpUser = & $bulkField 'snmpUser' $syncHash.SnmpUser ""
-                    $snmpAuthProto = & $bulkField 'snmpAuthProto' $syncHash.SnmpAuthProto "none"
-                    if ([string]::IsNullOrWhiteSpace($snmpAuthProto)) { $snmpAuthProto = "none" }
-                    $snmpAuthPass = if ($null -ne $item.PSObject.Properties['snmpAuthPass']) { Unprotect-SecretString ([string]$item.snmpAuthPass) } elseif ($syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
-                    $privProto = & $bulkField 'snmpPrivProto' $syncHash.SnmpPrivProto "none"
-                    if ([string]::IsNullOrWhiteSpace($privProto)) { $privProto = "none" }
-                    $privPass = if ($null -ne $item.PSObject.Properties['snmpPrivPass']) { Unprotect-SecretString ([string]$item.snmpPrivPass) } elseif ($syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
-                    # 以前はこの API で保守連絡先等が保存されず、機器の新規登録画面で入力しても消えていた
-                    $syncHash.VendorContact[$ip] = & $bulkField 'vendorContact' $syncHash.VendorContact ""
-                    $syncHash.DeviceType[$ip] = & $bulkField 'deviceType' $syncHash.DeviceType "network"
-                    $syncHash.WebUrl[$ip] = & $bulkField 'webUrl' $syncHash.WebUrl ""
-
-$isNew = $true
-                    foreach ($d in $syncHash.Devices) {
-                        if ($d -eq $ip) { $isNew = $false; break }
-                    }
-                    
-                    # 新しい機器なら一覧の末尾に足す
-                    if ($isNew) {
-                        $newArr = [System.Collections.Generic.List[string]]::new()
-                        foreach ($d in $syncHash.Devices) { $newArr.Add($d) }
-                        $newArr.Add($ip)
-                        $syncHash.Devices = $newArr.ToArray()
-                    }
-                    
-                    # グループが変わったら、構成図で保存していた位置を消す
-                    if ($syncHash.Group.ContainsKey($ip) -and $syncHash.Group[$ip] -ne $group) {
-                        $syncHash.X[$ip] = $null
-                        $syncHash.Y[$ip] = $null
-                    }
-
-                    $syncHash.Community[$ip] = $comm
-                    $syncHash.DeviceName[$ip] = $name
-                    $syncHash.Group[$ip] = $group
-                    $syncHash.IsMonitored[$ip] = $enabled
-                    $syncHash.Image[$ip] = $image
-                    # 親が変わったら、前の親のポート番号は意味がなくなるので消す (送られてきたときはその値を使う)
-                    $prevParent = if ($syncHash.ConnectedTo.ContainsKey($ip)) { @(([string]$syncHash.ConnectedTo[$ip]) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })[0] } else { $null }
-                    $newParent = @(([string]$connectedTo) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })[0]
-                    if ($null -ne $item.PSObject.Properties['uplinkPort']) { $syncHash.UplinkPort[$ip] = ([string]$item.uplinkPort).Trim() }
-                    elseif ($prevParent -ne $newParent) { $syncHash.UplinkPort[$ip] = "" }
-                    $syncHash.ConnectedTo[$ip] = $connectedTo
-
-                    $syncHash.SnmpVersion[$ip] = $snmpVersion
-                    $syncHash.SnmpUser[$ip] = $snmpUser
-                    $syncHash.SnmpAuthProto[$ip] = $snmpAuthProto
-                    $syncHash.SnmpAuthPass[$ip] = $snmpAuthPass
-                    $syncHash.SnmpPrivProto[$ip] = $privProto
-                    $syncHash.SnmpPrivPass[$ip] = $privPass
-                    if ($null -ne $item.PSObject.Properties['obrEnabled'] -and $null -ne $item.obrEnabled) { $syncHash.ObrEnabled[$ip] = [bool]$item.obrEnabled }
-                    if ($null -ne $item.PSObject.Properties['obrPassword']) { $syncHash.ObrPassword[$ip] = if ($item.obrPassword) { Protect-SecretString ([string]$item.obrPassword) } else { "" } }
-                    if ($null -ne $item.checkType) { $syncHash.CheckType[$ip] = [string]$item.checkType }
-                    if ($null -ne $item.port) { $syncHash.Port[$ip] = [int]$item.port }
-
-                    if ($null -ne $item.x) { $syncHash.X[$ip] = $item.x }
-                    if ($null -ne $item.y) { $syncHash.Y[$ip] = $item.y }
-
-                    # Ingest remote configuration
-                    # リモート接続の設定は、受け取った形によらず同じ形の表に直し、パスワードは暗号化してから持つ
-                    if ($null -ne $item.remote) {
-                        $rHash = @{}
-                        if ($item.remote -is [System.Collections.IDictionary]) {
-                            foreach ($k in $item.remote.Keys) { $rHash[$k] = $item.remote[$k] }
+                        # グループが変わったら、構成図で保存していた位置を消す
+                        if ($syncHash.Group.ContainsKey($ip) -and $syncHash.Group[$ip] -ne $group) {
+                            $syncHash.X[$ip] = $null
+                            $syncHash.Y[$ip] = $null
                         }
-                        elseif ($null -ne $item.remote.PSObject) {
-                            foreach ($prop in $item.remote.PSObject.Properties) { $rHash[$prop.Name] = $prop.Value }
-                        }
-                        if ($rHash.ContainsKey('password') -and -not [string]::IsNullOrWhiteSpace($rHash['password'])) {
-                            $rHash['password'] = Protect-SecretString ([string]$rHash['password'])
-                        }
-                        if (-not $syncHash.Remote) {
-                            $syncHash.Remote = [hashtable]::Synchronized(@{})
-                        }
-                        $syncHash.Remote[$ip] = $rHash
-                    }
 
-                    if ($enabled) {
-                        Initialize-DeviceLog -ip $ip
+                        $syncHash.Community[$ip] = $comm
+                        $syncHash.DeviceName[$ip] = $name
+                        $syncHash.Group[$ip] = $group
+                        $syncHash.IsMonitored[$ip] = $enabled
+                        $syncHash.Image[$ip] = $image
+                        # 親が変わったら、前の親のポート番号は意味がなくなるので消す (送られてきたときはその値を使う)
+                        $prevParent = if ($syncHash.ConnectedTo.ContainsKey($ip)) { Get-FirstParentIp $syncHash.ConnectedTo[$ip] } else { $null }
+                        $newParent = Get-FirstParentIp $connectedTo
+                        if ($null -ne $itemProps['uplinkPort']) { $syncHash.UplinkPort[$ip] = ([string]$item.uplinkPort).Trim() }
+                        elseif ($prevParent -ne $newParent) { $syncHash.UplinkPort[$ip] = "" }
+                        $syncHash.ConnectedTo[$ip] = $connectedTo
+
+                        $syncHash.SnmpVersion[$ip] = $snmpVersion
+                        $syncHash.SnmpUser[$ip] = $snmpUser
+                        $syncHash.SnmpAuthProto[$ip] = $snmpAuthProto
+                        $syncHash.SnmpAuthPass[$ip] = $snmpAuthPass
+                        $syncHash.SnmpPrivProto[$ip] = $privProto
+                        $syncHash.SnmpPrivPass[$ip] = $privPass
+                        if ($null -ne $item.PSObject.Properties['obrEnabled'] -and $null -ne $item.obrEnabled) { $syncHash.ObrEnabled[$ip] = [bool]$item.obrEnabled }
+                        if ($null -ne $item.PSObject.Properties['obrPassword']) { $syncHash.ObrPassword[$ip] = if ($item.obrPassword) { Protect-SecretString ([string]$item.obrPassword) } else { "" } }
+                        if ($null -ne $item.checkType) { $syncHash.CheckType[$ip] = [string]$item.checkType }
+                        if ($null -ne $item.port) { $syncHash.Port[$ip] = [int]$item.port }
+
+                        if ($null -ne $item.x) { $syncHash.X[$ip] = $item.x }
+                        if ($null -ne $item.y) { $syncHash.Y[$ip] = $item.y }
+
+                        # Ingest remote configuration
+                        # リモート接続の設定は、受け取った形によらず同じ形の表に直し、パスワードは暗号化してから持つ
+                        if ($null -ne $item.remote) {
+                            $rHash = @{}
+                            if ($item.remote -is [System.Collections.IDictionary]) {
+                                foreach ($k in $item.remote.Keys) { $rHash[$k] = $item.remote[$k] }
+                            }
+                            elseif ($null -ne $item.remote.PSObject) {
+                                foreach ($prop in $item.remote.PSObject.Properties) { $rHash[$prop.Name] = $prop.Value }
+                            }
+                            if ($rHash.ContainsKey('password') -and -not [string]::IsNullOrWhiteSpace($rHash['password'])) {
+                                $rHash['password'] = Protect-SecretString ([string]$rHash['password'])
+                            }
+                            if (-not $syncHash.Remote) {
+                                $syncHash.Remote = [hashtable]::Synchronized(@{})
+                            }
+                            $syncHash.Remote[$ip] = $rHash
+                        }
+
+                        # 新しい機器なら一覧に足す (この行の項目をすべて入れ終えてから)
+                        if (-not $devSet.Contains($ip)) {
+                            [void]$devSet.Add($ip)
+                            $devList.Add($ip)
+                            $devicesChanged = $true
+                        }
+
+                        if ($enabled) {
+                            Initialize-DeviceLog -ip $ip
+                        }
+                    }
+                    catch {
+                        $skippedCount++
+                        Write-Host "[一括登録] $ip の行を飛ばしました: $($_.Exception.Message)" -ForegroundColor Yellow
                     }
                 }
+            }
+            if ($devicesChanged) {
+                $syncHash.Devices = $devList.ToArray()
             }
         }
         finally {
@@ -554,7 +600,8 @@ $isNew = $true
         }
         # 全部の行を処理してから 1 回だけ保存する
         Save-DevicesJson
-        Write-JsonResponse $response @{ status = "success" }
+        # skipped: 中身に問題があって登録できなかった行の数 (0 なら全部登録できた)
+        Write-JsonResponse $response @{ status = "success"; skipped = $skippedCount }
     }
     else {
         Write-JsonResponse $response @{ error = "Invalid payload" } 400
@@ -566,7 +613,8 @@ Register-ApiRoute "POST" "/api/device/edit" {
     # 入力: { oldIp, newIp, 変更する項目 }  結果: 成功 { status: "success" } / 不正な IP は 400、変更先の IP が使用中なら 409
     # 送らなくても今の値が残る項目: SNMP・OBR・保守連絡先・種類・URL・監視方式・ポート・リモート設定
     # 送らないと標準値に戻る項目: community・name・group・enabled・image・connectedTo。画面からは必ず送ること
-    # 変更するときの注意: 機器ごとの表を新しく増やしたら、下の「IP アドレスの変更」にも移し替えの処理を足すこと
+    # 変更するときの注意: 機器ごとの表を新しく増やしたら、Server.ps1 の $syncHash.DeviceTableNames に名前を足すこと
+    #   (IP の変更で古い IP の行が消える)。新しい IP へ値を引き継ぐ表なら、下の「IP アドレスの変更」の引き継ぎにも足すこと
     $payload = Read-JsonRequestBody $request
 
     if ($payload.oldIp -and $payload.newIp) {
@@ -595,31 +643,33 @@ Register-ApiRoute "POST" "/api/device/edit" {
         # 送信されなかった項目は既存値を維持する
         # (構成図のリンク追加・削除などは一部の項目だけを送るため、既定値で上書きすると
         #  SNMPv3認証情報・保守連絡先等が消えてしまう)
-        $hasField = { param($n) $null -ne $payload.PSObject.Properties[$n] }
-        $prevValue = { param($table, $default) if ($null -ne $table -and $table.ContainsKey($oldIp)) { $table[$oldIp] } else { $default } }
+        $props = $payload.PSObject.Properties
 
         # SNMPv3 parameters
-        $snmpVersion = if (& $hasField 'snmpVersion') { if ($payload.snmpVersion) { $payload.snmpVersion.Trim() } else { "v2c" } } else { & $prevValue $syncHash.SnmpVersion "v2c" }
-        $snmpUser = if (& $hasField 'snmpUser') { if ($payload.snmpUser) { $payload.snmpUser.Trim() } else { "" } } else { & $prevValue $syncHash.SnmpUser "" }
-        $snmpAuthProto = if (& $hasField 'snmpAuthProto') { if ($payload.snmpAuthProto) { $payload.snmpAuthProto.Trim() } else { "none" } } else { & $prevValue $syncHash.SnmpAuthProto "none" }
-        $snmpAuthPass = if (& $hasField 'snmpAuthPass') { if ($payload.snmpAuthPass) { Unprotect-SecretString ([string]$payload.snmpAuthPass) } else { "" } } else { & $prevValue $syncHash.SnmpAuthPass "" }
-        $snmpPrivProto = if (& $hasField 'snmpPrivProto') { if ($payload.snmpPrivProto) { $payload.snmpPrivProto.Trim() } else { "none" } } else { & $prevValue $syncHash.SnmpPrivProto "none" }
-        $snmpPrivPass = if (& $hasField 'snmpPrivPass') { if ($payload.snmpPrivPass) { Unprotect-SecretString ([string]$payload.snmpPrivPass) } else { "" } } else { & $prevValue $syncHash.SnmpPrivPass "" }
-        $obrEnabledVal = if (& $hasField 'obrEnabled') { [bool]$payload.obrEnabled } else { [bool](& $prevValue $syncHash.ObrEnabled $false) }
-        $obrPasswordVal = if (& $hasField 'obrPassword') { if ($payload.obrPassword) { Protect-SecretString ([string]$payload.obrPassword) } else { "" } } else { & $prevValue $syncHash.ObrPassword "" }
-        $vendorContactVal = if (& $hasField 'vendorContact') { [string]$payload.vendorContact } else { & $prevValue $syncHash.VendorContact "" }
-        $deviceTypeVal = if (& $hasField 'deviceType') { [string]$payload.deviceType } else { & $prevValue $syncHash.DeviceType "network" }
-        $webUrlVal = if (& $hasField 'webUrl') { [string]$payload.webUrl } else { & $prevValue $syncHash.WebUrl "" }
+        $snmpVersion = if ($null -ne $props['snmpVersion']) { if ($payload.snmpVersion) { ([string]$payload.snmpVersion).Trim() } else { "v2c" } } elseif ($syncHash.SnmpVersion.ContainsKey($oldIp)) { $syncHash.SnmpVersion[$oldIp] } else { "v2c" }
+        $snmpUser = if ($null -ne $props['snmpUser']) { if ($payload.snmpUser) { ([string]$payload.snmpUser).Trim() } else { "" } } elseif ($syncHash.SnmpUser.ContainsKey($oldIp)) { $syncHash.SnmpUser[$oldIp] } else { "" }
+        $snmpAuthProto = if ($null -ne $props['snmpAuthProto']) { if ($payload.snmpAuthProto) { ([string]$payload.snmpAuthProto).Trim() } else { "none" } } elseif ($syncHash.SnmpAuthProto.ContainsKey($oldIp)) { $syncHash.SnmpAuthProto[$oldIp] } else { "none" }
+        $snmpAuthPass = if ($null -ne $props['snmpAuthPass']) { if ($payload.snmpAuthPass) { Unprotect-SecretString ([string]$payload.snmpAuthPass) } else { "" } } elseif ($syncHash.SnmpAuthPass.ContainsKey($oldIp)) { $syncHash.SnmpAuthPass[$oldIp] } else { "" }
+        $snmpPrivProto = if ($null -ne $props['snmpPrivProto']) { if ($payload.snmpPrivProto) { ([string]$payload.snmpPrivProto).Trim() } else { "none" } } elseif ($syncHash.SnmpPrivProto.ContainsKey($oldIp)) { $syncHash.SnmpPrivProto[$oldIp] } else { "none" }
+        $snmpPrivPass = if ($null -ne $props['snmpPrivPass']) { if ($payload.snmpPrivPass) { Unprotect-SecretString ([string]$payload.snmpPrivPass) } else { "" } } elseif ($syncHash.SnmpPrivPass.ContainsKey($oldIp)) { $syncHash.SnmpPrivPass[$oldIp] } else { "" }
+        $obrEnabledVal = if ($null -ne $props['obrEnabled']) { [bool]$payload.obrEnabled } elseif ($syncHash.ObrEnabled.ContainsKey($oldIp)) { [bool]$syncHash.ObrEnabled[$oldIp] } else { $false }
+        $obrPasswordVal = if ($null -ne $props['obrPassword']) { if ($payload.obrPassword) { Protect-SecretString ([string]$payload.obrPassword) } else { "" } } elseif ($syncHash.ObrPassword.ContainsKey($oldIp)) { [string]$syncHash.ObrPassword[$oldIp] } else { "" }
+        $vendorContactVal = if ($null -ne $props['vendorContact']) { [string]$payload.vendorContact } elseif ($syncHash.VendorContact.ContainsKey($oldIp)) { [string]$syncHash.VendorContact[$oldIp] } else { "" }
+        $deviceTypeVal = if ($null -ne $props['deviceType']) { [string]$payload.deviceType } elseif ($syncHash.DeviceType.ContainsKey($oldIp)) { [string]$syncHash.DeviceType[$oldIp] } else { "network" }
+        $webUrlVal = if ($null -ne $props['webUrl']) { [string]$payload.webUrl } elseif ($syncHash.WebUrl.ContainsKey($oldIp)) { [string]$syncHash.WebUrl[$oldIp] } else { "" }
         # 監視方式 (ICMP / TCP) とポート: 以前は編集APIで反映されず、画面で変更しても保存されなかった
-        $checkTypeVal = if (& $hasField 'checkType') { if ($payload.checkType) { [string]$payload.checkType } else { "icmp" } } else { & $prevValue $syncHash.CheckType "icmp" }
-        $portVal = if (& $hasField 'port') { [int]$payload.port } else { [int](& $prevValue $syncHash.Port 0) }
+        $checkTypeVal = if ($null -ne $props['checkType']) { if ($payload.checkType) { [string]$payload.checkType } else { "icmp" } } elseif ($syncHash.CheckType.ContainsKey($oldIp)) { [string]$syncHash.CheckType[$oldIp] } else { "icmp" }
+        $portVal = if ($null -ne $props['port']) { [int]$payload.port } elseif ($syncHash.Port.ContainsKey($oldIp)) { [int]$syncHash.Port[$oldIp] } else { 0 }
         # 親のポート (手動の指定): 送られてきたらその値。送られていないときは今の値を保つが、
         # 構成図のリンクの付け替えなどで最初の親が変わったときは、前の親のポート番号なので消す (自動に戻す)
-        $prevFirstParent = @(([string](& $prevValue $syncHash.ConnectedTo "")) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })[0]
-        $newFirstParent = @(([string]$connectedTo) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })[0]
-        $uplinkPortVal = if (& $hasField 'uplinkPort') { ([string]$payload.uplinkPort).Trim() }
+        $prevConn = if ($syncHash.ConnectedTo.ContainsKey($oldIp)) { [string]$syncHash.ConnectedTo[$oldIp] } else { "" }
+        $prevFirstParent = Get-FirstParentIp $prevConn
+        $newFirstParent = Get-FirstParentIp $connectedTo
+
+        $uplinkPortVal = if ($null -ne $props['uplinkPort']) { ([string]$payload.uplinkPort).Trim() }
                          elseif ($prevFirstParent -ne $newFirstParent) { "" }
-                         else { [string](& $prevValue $syncHash.UplinkPort "") }
+                         elseif ($syncHash.UplinkPort.ContainsKey($oldIp)) { [string]$syncHash.UplinkPort[$oldIp] }
+                         else { "" }
 
         [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
         try {
@@ -677,16 +727,35 @@ Register-ApiRoute "POST" "/api/device/edit" {
                             })
                     }
 
-                    # 新しい IP へ引き継ぐもの (構成図の位置・リモート管理の設定) を、古い IP の行を消す前に写す。
+                    # 新しい IP へ引き継ぐものを、古い IP の行を消す前に写す。
+                    #   X / Y / Remote : 構成図の位置と、リモート管理の設定
+                    #   AutoUplinkPort : この機器が「親のどのポートにつながっているか」を自動で見つけた結果
+                    #   PortTraffic / PortNames / SnmpDetail : この機器のポートごとの通信量・ポート名・SNMP の詳細
+                    # なぜ SNMP で取った値も引き継ぐのか: 機器そのものは同じで、IP が変わっただけだから。
+                    #   引き継がないと、SNMP の処理が新しい IP で取り直すまで (監視の間隔によっては何分も)、
+                    #   構成図の線の通信量や SNMP の詳細が消えたままになる。
+                    #   親のポートの自動の割り出しは、親の PortTraffic が無いと動かないので、子の線の通信量にも効く。
                     # ほかの項目は、このあとの共通の処理で、画面から届いた値を新しい IP に入れる
-                    foreach ($carryName in @('X', 'Y', 'Remote')) {
+                    # 変更するときの注意: 表の中身をそのまま写すだけなので、IP を中に持つ値 (下の parent など) は別に直すこと
+                    foreach ($carryName in @('X', 'Y', 'Remote', 'AutoUplinkPort', 'PortTraffic', 'PortNames', 'SnmpDetail')) {
                         $carryTable = $syncHash[$carryName]
                         if ($carryTable -and $carryTable.ContainsKey($oldIp)) { $carryTable[$newIp] = $carryTable[$oldIp] }
                     }
 
-                    # 古い IP の行を消す。監視の状態 (Status / Traffic) は、新しい IP で監視の処理が作り直す
-                    if ($syncHash.Status.ContainsKey($oldIp)) { $syncHash.Status.Remove($oldIp) }
-                    if ($syncHash.Traffic.ContainsKey($oldIp)) { $syncHash.Traffic.Remove($oldIp) }
+                    # 子の機器が「自動で見つけた親のポート」の親を、新しい IP に付け替える。
+                    # 機器そのものは同じなのでポート番号はそのまま使える。付け替えないと、SNMP の処理が
+                    # 親のポートを探し直すまで、構成図の線の通信量が出なくなる。
+                    # キーは Get-SyncTableKeys で写す: SNMP の処理が同時に書き込むので、そのまま順に見ると例外になり、
+                    #   IP の変更が途中 (機器の一覧だけ新しい IP) で止まってしまう
+                    foreach ($childIp in @(Get-SyncTableKeys $syncHash.AutoUplinkPort)) {
+                        $auto = $syncHash.AutoUplinkPort[$childIp]
+                        if ($null -ne $auto -and [string]$auto.parent -eq $oldIp) {
+                            $syncHash.AutoUplinkPort[$childIp] = @{ parent = $newIp; ifIndex = $auto.ifIndex }
+                        }
+                    }
+
+                    # 古い IP の行を、機器ごとの表 ($syncHash.DeviceTableNames) からまとめて消す。
+                    # 監視の状態 (Status / Traffic) や SNMP の詳細は、新しい IP で監視の処理が作り直す
                     Remove-DeviceTableEntries -Ips @($oldIp)
                 }
             }
@@ -752,7 +821,7 @@ Register-ApiRoute "POST" "/api/device/edit" {
             if ($oldIp -ne $newIp) {
                 # (古い IP の行は、上の Remove-DeviceTableEntries で消してある)
                 # 他の機器の接続先 (connectedTo) に旧IPが残っていると構成図のリンクが消えるため新IPへ付け替える
-                foreach ($ctKey in @($syncHash.ConnectedTo.Keys)) {
+                foreach ($ctKey in @(Get-SyncTableKeys $syncHash.ConnectedTo)) {
                     $ctVal = [string]$syncHash.ConnectedTo[$ctKey]
                     if ([string]::IsNullOrWhiteSpace($ctVal)) { continue }
                     $parts = @($ctVal -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
@@ -901,29 +970,10 @@ Register-ApiRoute "POST" "/api/devices/import" {
         if ($validPayload.Count -gt 0) {
             [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
             try {
+                # 機器の一覧と、機器ごとの表 ($syncHash.DeviceTableNames) をすべて空にしてから入れ直す。
+                # 表の名前をここに並べないこと (以前は並べていて、統計や MAC アドレスの記録などが消し漏れていた)
                 $syncHash.Devices = @()
-                $syncHash.Community.Clear()
-                $syncHash.DeviceName.Clear()
-                $syncHash.IsMonitored.Clear()
-                $syncHash.Group.Clear()
-                $syncHash.Image.Clear()
-                $syncHash.ConnectedTo.Clear()
-                $syncHash.X.Clear()
-                $syncHash.Y.Clear()
-                $syncHash.Mac.Clear()
-                $syncHash.SnmpVersion.Clear()
-                $syncHash.SnmpUser.Clear()
-                $syncHash.SnmpAuthProto.Clear()
-                $syncHash.SnmpAuthPass.Clear()
-                $syncHash.SnmpPrivProto.Clear()
-                $syncHash.SnmpPrivPass.Clear()
-                $syncHash.ObrEnabled.Clear(); $syncHash.ObrPassword.Clear(); $syncHash.ObrStatus.Clear()
-                $syncHash.UplinkPort.Clear(); $syncHash.AutoUplinkPort.Clear()
-                if ($syncHash.Remote) { $syncHash.Remote.Clear() }
-                $syncHash.Status.Clear()
-                $syncHash.Traffic.Clear()
-                $syncHash.SnmpDetail.Clear()
-                $syncHash.History.Clear()
+                Clear-DeviceTables
 
                 $newArr = [System.Collections.Generic.List[string]]::new()
                 foreach ($item in $validPayload) {
@@ -1051,7 +1101,7 @@ Register-ApiRoute "POST" "/api/device/upload-image" {
     }
     else {
         $uploadsDir = Join-Path $publicDir "uploads"
-        if (-not (Test-Path $uploadsDir)) { New-Item -ItemType Directory -Path $uploadsDir | Out-Null }
+        if (-not (Test-Path $uploadsDir)) { [System.IO.Directory]::CreateDirectory($uploadsDir) | Out-Null }
 
         # IP やファイル名に「..\」などが入っていても uploads フォルダの外に書き込まないよう、使える文字だけにする
         $safeIp = $ip -replace '[^A-Za-z0-9._-]', '_'
@@ -1064,7 +1114,7 @@ Register-ApiRoute "POST" "/api/device/upload-image" {
         $totalBytes = 0
         $tooLarge = $false
         try {
-            $buffer = New-Object byte[] 64kb
+            $buffer = [byte[]]::new(65536)
             while (($bytesRead = $inputStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
                 $totalBytes += $bytesRead
                 if ($totalBytes -gt $maxUploadBytes) { $tooLarge = $true; break }
@@ -1072,7 +1122,9 @@ Register-ApiRoute "POST" "/api/device/upload-image" {
             }
         }
         finally {
-            $fileStream.Close()
+            if ($null -ne $fileStream) {
+                $fileStream.Dispose()
+            }
         }
 
         if ($tooLarge) {

@@ -68,7 +68,7 @@ if ($Quiet -and [System.IO.File]::Exists($cacheFile)) {
     } catch {}
 }
 
-$utf8Bom = New-Object System.Text.UTF8Encoding($true)
+$utf8Bom = [System.Text.UTF8Encoding]::new($true)
 $fixedCount = 0
 $okCount = 0
 
@@ -102,7 +102,7 @@ foreach ($kv in $targetFileInfos.GetEnumerator()) {
             $hasBom = ($b0 -eq 0xEF -and $b1 -eq 0xBB -and $b2 -eq 0xBF)
         }
     } finally {
-        $fs.Close()
+        $fs.Dispose()
     }
 
     if (-not $hasBom) {
@@ -111,7 +111,7 @@ foreach ($kv in $targetFileInfos.GetEnumerator()) {
             # UTF-8 として正しく読めるかを厳密に確認する。読めない場合は Shift_JIS (CP932) で保存されたファイルとみなす
             # (以前は常に UTF-8 として読んで上書きしていたため、Shift_JIS で保存されたファイルの日本語が
             #  「?」などに置き換わり、元に戻せない形で壊れていた。PowerShell 5.1 も BOM なしは CP932 として読む)
-            $strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
+            $strictUtf8 = [System.Text.UTF8Encoding]::new($false, $true)
             $sourceEncName = "UTF-8"
             try {
                 $text = $strictUtf8.GetString($bytes)

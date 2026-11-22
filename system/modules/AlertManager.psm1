@@ -49,7 +49,7 @@ function Send-WebhookNotification {
     }
 
     # 出来事の種類ごとの絵文字と見出し。種類を増やすときは、下の 2 つの switch の両方に追加する
-    $emoji = switch ($eventType.ToLower()) {
+    $emoji = switch ($eventType) {
         "offline"   { [char]::ConvertFromUtf32(0x1F534) } # 🔴
         "online"    { [char]::ConvertFromUtf32(0x1F7E2) } # 🟢
         "warning"   { [char]::ConvertFromUtf32(0x26A0) }  # ⚠️
@@ -61,7 +61,7 @@ function Send-WebhookNotification {
         default     { [char]::ConvertFromUtf32(0x1F4E2) } # 📢
     }
 
-    $title = switch ($eventType.ToLower()) {
+    $title = switch ($eventType) {
         "offline"   { "【障害発生】機器オフライン検知" }
         "online"    { "【正常復旧】機器オンライン復帰" }
         "warning"   { "【注意・警告】監視閾値超過 / 遅延悪化" }
@@ -164,10 +164,12 @@ function Send-EmailNotification {
             $smtpPass
         }
 
-        $mail = New-Object System.Net.Mail.MailMessage
-        $mail.From = New-Object System.Net.Mail.MailAddress($(if ($from) { $from } else { "monitor@localhost" }))
+        $mail = [System.Net.Mail.MailMessage]::new()
+        $fromAddr = if ($from) { $from } else { "monitor@localhost" }
+        $mail.From = [System.Net.Mail.MailAddress]::new($fromAddr)
         foreach ($addr in ($to -split '[,;]')) {
-            if ($addr.Trim()) { $mail.To.Add($addr.Trim()) }
+            $trimmed = $addr.Trim()
+            if ($trimmed) { $mail.To.Add($trimmed) }
         }
         $mail.Subject = $subject
         $mail.Body = $body
@@ -175,11 +177,11 @@ function Send-EmailNotification {
         $mail.BodyEncoding = [System.Text.Encoding]::UTF8
         $mail.SubjectEncoding = [System.Text.Encoding]::UTF8
 
-        $smtp = New-Object System.Net.Mail.SmtpClient($smtpHost, $smtpPort)
+        $smtp = [System.Net.Mail.SmtpClient]::new($smtpHost, $smtpPort)
         $smtp.EnableSsl = $useSsl
         $smtp.Timeout = 8000
         if (-not [string]::IsNullOrWhiteSpace($smtpUser)) {
-            $smtp.Credentials = New-Object System.Net.NetworkCredential($smtpUser, $actualPass)
+            $smtp.Credentials = [System.Net.NetworkCredential]::new($smtpUser, $actualPass)
         }
         $smtp.Send($mail)
         return $true

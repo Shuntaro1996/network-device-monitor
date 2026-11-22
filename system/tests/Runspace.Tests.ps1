@@ -114,21 +114,21 @@ Describe "2. 全6ヘルパーモジュールのバックグラウンド Runspace
         }
     }
 
-    It "SnmpService.psm1 の関数 (Check-WebAndSslEndpoint, Invoke-SnmpGetUnified等) が Runspace 内で認識されること" {
+    It "SnmpService.psm1 の関数 (Test-WebAndSslEndpoint, Invoke-SnmpGetUnified等) が Runspace 内で認識されること" {
         $dummySync = [hashtable]::Synchronized(@{ PSScriptRoot = $systemDir })
         $rs = New-AppRunspace -syncHash $dummySync -ModulesToImport @("SnmpService")
         try {
             $pipe = $rs.CreatePipeline()
             $pipe.Commands.AddScript("
                 @(
-                    (Get-Command Check-WebAndSslEndpoint -ErrorAction SilentlyContinue).Name,
+                    (Get-Command Test-WebAndSslEndpoint -ErrorAction SilentlyContinue).Name,
                     (Get-Command Invoke-SnmpGetUnified -ErrorAction SilentlyContinue).Name,
                     (Get-Command Invoke-SnmpWalkUnified -ErrorAction SilentlyContinue).Name
                 )
             ")
             $res = $pipe.Invoke()
             $res | Should Not BeNullOrEmpty
-            ($res -contains "Check-WebAndSslEndpoint") | Should Be $true
+            ($res -contains "Test-WebAndSslEndpoint") | Should Be $true
             ($res -contains "Invoke-SnmpGetUnified") | Should Be $true
             ($res -contains "Invoke-SnmpWalkUnified") | Should Be $true
         } finally {
@@ -217,7 +217,7 @@ Describe "2. 全6ヘルパーモジュールのバックグラウンド Runspace
                 @(
                     (Get-Command Get-MimeType -ErrorAction SilentlyContinue).Name,
                     (Get-Command Evaluate-DeviceStatus -ErrorAction SilentlyContinue).Name,
-                    (Get-Command Check-WebAndSslEndpoint -ErrorAction SilentlyContinue).Name,
+                    (Get-Command Test-WebAndSslEndpoint -ErrorAction SilentlyContinue).Name,
                     (Get-Command Clean-IperfLogLines -ErrorAction SilentlyContinue).Name,
                     (Get-Command Send-WebhookNotification -ErrorAction SilentlyContinue).Name,
                     (Get-Command Get-IperfCommandLine -ErrorAction SilentlyContinue).Name
@@ -227,7 +227,7 @@ Describe "2. 全6ヘルパーモジュールのバックグラウンド Runspace
             $res | Should Not BeNullOrEmpty
             ($res -contains "Get-MimeType") | Should Be $true
             ($res -contains "Evaluate-DeviceStatus") | Should Be $true
-            ($res -contains "Check-WebAndSslEndpoint") | Should Be $true
+            ($res -contains "Test-WebAndSslEndpoint") | Should Be $true
             ($res -contains "Clean-IperfLogLines") | Should Be $true
             ($res -contains "Send-WebhookNotification") | Should Be $true
             ($res -contains "Get-IperfCommandLine") | Should Be $true

@@ -1,8 +1,16 @@
 ﻿# ==============================================================================
-# Prerequisites.psm1 - 蜍穂ｽ懊↓蠢・ｦ√↑繧ゅ・縺ｮ遒ｺ隱阪→繧､繝ｳ繧ｹ繝医・繝ｫ
+# Prerequisites.psm1 - 動作に必要なものの確認とインストール
 # ==============================================================================
-# 縲仙・蠢・・髄縺代・邁｡蜊倥↑隗｣隱ｬ縲・# 縺薙・繝・・繝ｫ繧貞虚縺九☆縺ｮ縺ｫ蠢・ｦ√↑繧ゅ・ (PowerShell 縺ｮ繝舌・繧ｸ繝ｧ繝ｳ縲ヾNMP 繝｢繧ｸ繝･繝ｼ繝ｫ縲（perf3 縺ｪ縺ｩ) 縺・# 縺昴ｍ縺｣縺ｦ縺・ｋ縺九ｒ隱ｿ縺ｹ縲∬ｶｳ繧翫↑縺・SNMP 繝｢繧ｸ繝･繝ｼ繝ｫ繧偵う繝ｳ繧ｹ繝医・繝ｫ縺励∪縺吶・# 襍ｷ蜍墓凾縺ｮ遒ｺ隱・(tools\Check-Prerequisites.ps1) 縺ｨ縲∫判髱｢縺ｮ縲後す繧ｹ繝・Β險ｺ譁ｭ縲阪°繧我ｽｿ縺・∪縺吶・#
-# 縲仙､画峩縺吶ｋ縺ｨ縺阪・豕ｨ諢上・# - 繧､繝ｳ繧ｹ繝医・繝ｫ繧定ｨｱ蜿ｯ縺吶ｋ繝｢繧ｸ繝･繝ｼ繝ｫ縺ｯ Install-PrerequisiteModule 縺ｮ荳隕ｧ縺ｧ髯仙ｮ壹＠縺ｦ縺・∪縺吶・#   荳隕ｧ繧貞｢励ｄ縺吶→逕ｻ髱｢縺九ｉ蜈･繧後ｉ繧後ｋ繧ゅ・繧ょ｢励∴繧九・縺ｧ縲∝ｿ・ｦ√↑繧ゅ・縺縺代↓縺励※縺上□縺輔＞縲・# - 繝励Ο繧ｸ繧ｧ繧ｯ繝医・蝣ｴ謇縺ｯ縲√％縺ｮ繝輔ぃ繧､繝ｫ縺・system\modules 縺ｫ縺ゅｋ縺薙→繧貞燕謠舌↓豎ゅａ縺ｦ縺・∪縺吶・# ==============================================================================
+# 【初心者向けの簡単な解説】
+# このツールを動かすのに必要なもの (PowerShell のバージョン、SNMP モジュール、iperf3 など) が
+# そろっているかを調べ、足りない SNMP モジュールをインストールします。
+# 起動時の確認 (tools\Check-Prerequisites.ps1) と、画面の「システム診断」から使います。
+#
+# 【変更するときの注意】
+# - インストールを許可するモジュールは Install-PrerequisiteModule の一覧で限定しています。
+#   一覧を増やすと画面から入れられるものも増えるので、必要なものだけにしてください。
+# - プロジェクトの場所は、このファイルが system\modules にあることを前提に求めています。
+# ==============================================================================
 
 function Test-SystemPrerequisites {
     <#
@@ -30,50 +38,57 @@ function Test-SystemPrerequisites {
 
     # 3. NuGet パッケージプロバイダー (高速ファイルシステム判定優先)
     $hasNuGet = $false
-    foreach ($nuGetDir in @(
-        (Join-Path $env:ProgramFiles "PackageManagement\ProviderAssemblies\nuget"),
-        (Join-Path $env:LOCALAPPDATA "PackageManagement\ProviderAssemblies\nuget")
-    )) {
-        if ($nuGetDir -and [System.IO.Directory]::Exists($nuGetDir)) {
+    $progFiles = $env:ProgramFiles
+    if ($progFiles -and [System.IO.Directory]::Exists([System.IO.Path]::Combine($progFiles, "PackageManagement\ProviderAssemblies\nuget"))) {
+        $hasNuGet = $true
+    } else {
+        $localApp = $env:LOCALAPPDATA
+        if ($localApp -and [System.IO.Directory]::Exists([System.IO.Path]::Combine($localApp, "PackageManagement\ProviderAssemblies\nuget"))) {
             $hasNuGet = $true
-            break
         }
     }
 
     # 高速モジュール探索ヘルパー ($env:PSModulePath のディレクトリ直接検査 + フォールバック)
     $findModuleFast = {
         param([string]$modName)
-        $modPaths = ($env:PSModulePath -split ';') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
-        foreach ($mp in $modPaths) {
-            $modRoot = Join-Path $mp $modName
-            if ([System.IO.Directory]::Exists($modRoot)) {
-                # 1. バージョンサブフォルダ (例: SNMP\1.0.0.1\SNMP.psd1) の高速チェック
-                try {
-                    $subDirs = [System.IO.Directory]::GetDirectories($modRoot)
-                    if ($subDirs -and $subDirs.Length -gt 0) {
-                        for ($i = $subDirs.Length - 1; $i -ge 0; $i--) {
-                            $sd = $subDirs[$i]
-                            $verCandidate = [System.IO.Path]::GetFileName($sd)
-                            $psd1 = Join-Path $sd "$modName.psd1"
-                            $psm1 = Join-Path $sd "$modName.psm1"
-                            if ([System.IO.File]::Exists($psd1)) {
-                                return @{ installed = $true; version = $verCandidate; path = $psd1 }
-                            } elseif ([System.IO.File]::Exists($psm1)) {
-                                return @{ installed = $true; version = $verCandidate; path = $psm1 }
+        $envPaths = $env:PSModulePath
+        if ($envPaths) {
+            foreach ($mp in $envPaths.Split(';')) {
+                if ([string]::IsNullOrWhiteSpace($mp)) { continue }
+                # パスに使えない文字 (" など) が入った項目があると Combine は例外を投げる。
+                # その項目だけ飛ばして、残りの場所の確認と、ほかの診断は続ける
+                $modRoot = $null
+                try { $modRoot = [System.IO.Path]::Combine($mp, $modName) } catch { continue }
+                if ([System.IO.Directory]::Exists($modRoot)) {
+                    # 1. バージョンサブフォルダ (例: SNMP\1.0.0.1\SNMP.psd1) の高速チェック
+                    try {
+                        $subDirs = [System.IO.Directory]::GetDirectories($modRoot)
+                        if ($subDirs -and $subDirs.Length -gt 0) {
+                            for ($i = $subDirs.Length - 1; $i -ge 0; $i--) {
+                                $sd = $subDirs[$i]
+                                $verCandidate = [System.IO.Path]::GetFileName($sd)
+                                $psd1 = [System.IO.Path]::Combine($sd, "$modName.psd1")
+                                if ([System.IO.File]::Exists($psd1)) {
+                                    return @{ installed = $true; version = $verCandidate; path = $psd1 }
+                                }
+                                $psm1 = [System.IO.Path]::Combine($sd, "$modName.psm1")
+                                if ([System.IO.File]::Exists($psm1)) {
+                                    return @{ installed = $true; version = $verCandidate; path = $psm1 }
+                                }
                             }
                         }
-                    }
-                    # 2. 直下に .psd1 / .psm1 がある場合
-                    $directPsd1 = Join-Path $modRoot "$modName.psd1"
-                    if ([System.IO.File]::Exists($directPsd1)) {
-                        $ver = "1.0"
-                        try {
-                            $txt = [System.IO.File]::ReadAllText($directPsd1)
-                            if ($txt -match "ModuleVersion\s*=\s*['`"]([^'`"]+)['`"]") { $ver = $matches[1] }
-                        } catch {}
-                        return @{ installed = $true; version = $ver; path = $directPsd1 }
-                    }
-                } catch {}
+                        # 2. 直下に .psd1 / .psm1 がある場合
+                        $directPsd1 = [System.IO.Path]::Combine($modRoot, "$modName.psd1")
+                        if ([System.IO.File]::Exists($directPsd1)) {
+                            $ver = "1.0"
+                            try {
+                                $txt = [System.IO.File]::ReadAllText($directPsd1)
+                                if ($txt -match "ModuleVersion\s*=\s*['`"]([^'`"]+)['`"]") { $ver = $matches[1] }
+                            } catch {}
+                            return @{ installed = $true; version = $ver; path = $directPsd1 }
+                        }
+                    } catch {}
+                }
             }
         }
         $m = try { Get-Module -ListAvailable -Name $modName -ErrorAction SilentlyContinue | Select-Object -First 1 } catch { $null }
@@ -126,12 +141,16 @@ function Test-SystemPrerequisites {
         } catch {}
     }
     $isPortAvailable = $true
+    $listenerTest = $null
     try {
-        $listenerTest = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback, $port)
+        $listenerTest = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $port)
         $listenerTest.Start()
-        $listenerTest.Stop()
     } catch {
         $isPortAvailable = $false
+    } finally {
+        if ($null -ne $listenerTest) {
+            try { $listenerTest.Stop() } catch {}
+        }
     }
 
     # 総合判定 (SNMP と PowerShell 互換性、Iperf3 が整っていれば OK)

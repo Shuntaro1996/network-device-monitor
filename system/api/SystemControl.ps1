@@ -21,12 +21,19 @@
 Register-ApiRoute "POST" "/api/test-results" {
     # 【画面の自動テストの結果の保存】app.js の自動テストが送った本文を、そのまま system\test_results.json に保存する
     # 入力: 結果の JSON  結果: { status: "success" }
-    $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-    $jsonBody = $reader.ReadToEnd()
-    $testResultsPath = Join-Path $syncHash.PSScriptRoot "test_results.json"
-    $jsonBody | Out-File -FilePath $testResultsPath -Encoding UTF8 -NoNewline:$false
-    Write-Host "Test results received and written to test_results.json" -ForegroundColor Green
-    Write-JsonResponse $response @{ status = "success" }
+    # 本文を読む部品は、失敗しても finally で必ず閉じる
+    $reader = $null
+    try {
+        $reader = [System.IO.StreamReader]::new($request.InputStream, [System.Text.Encoding]::UTF8)
+        $jsonBody = $reader.ReadToEnd()
+        $testResultsPath = Join-Path $syncHash.PSScriptRoot "test_results.json"
+        [System.IO.File]::WriteAllText($testResultsPath, $jsonBody, [System.Text.Encoding]::UTF8)
+        Write-Host "Test results received and written to test_results.json" -ForegroundColor Green
+        Write-JsonResponse $response @{ status = "success" }
+    }
+    finally {
+        if ($null -ne $reader) { $reader.Dispose() }
+    }
 }
 
 Register-ApiRoute "POST" "/api/system/cleanup-reports" {
@@ -35,13 +42,9 @@ Register-ApiRoute "POST" "/api/system/cleanup-reports" {
     # 今のセッションのフォルダは Invoke-PurgeOldReports が残す
     $retDays = $syncHash.LogRetentionDays
     try {
-        $reader = New-Object System.IO.StreamReader($request.InputStream, [System.Text.Encoding]::UTF8)
-        $jsonBody = $reader.ReadToEnd()
-        if (-not [string]::IsNullOrWhiteSpace($jsonBody)) {
-            $payload = $jsonBody | ConvertFrom-Json
-            if ($null -ne $payload.retentionDays) {
-                $retDays = [int]$payload.retentionDays
-            }
+        $payload = Read-JsonRequestBody $request
+        if ($null -ne $payload -and $null -ne $payload.retentionDays) {
+            $retDays = [int]$payload.retentionDays
         }
     }
     catch {}
@@ -121,7 +124,7 @@ Register-ApiRoute "GET" "/api/health" {
         pingAgeSec       = $pingAgeSec
         # 最後にログを保存できてからの秒数 (ドライブの書き込みが止まっていないかの目安)
         diskWriteAgeSec  = if ($syncHash.LastDiskWriteUtc) { [math]::Round(($nowUtc - $syncHash.LastDiskWriteUtc).TotalSeconds, 1) } else { $null }
-sessionDir       = $syncHash.SessionDir
+        sessionDir       = $syncHash.SessionDir
         sessionTimestamp = $syncHash.SessionTimestamp
     }
     $statusCode = if ($isHealthy) { 200 } else { 503 }

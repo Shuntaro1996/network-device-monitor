@@ -191,6 +191,44 @@ catch { Write-Host "[ERROR] Could not prepare the access token: $($_.Exception.M
 
 $rootDir = Split-Path -Parent $PSScriptRoot
 $publicDir = Join-Path $PSScriptRoot "public"
+$publicRootFull = [System.IO.Path]::GetFullPath($publicDir).TrimEnd('\') + '\'
+# 画面のファイル (index.html・app.js・style.css など) を、読み込んだ中身ごと覚えておく入れ物。
+# 目的: 画面を開くたび・数秒ごとの再読み込みのたびに、同じファイルをディスクから読み直さないため。
+# 入れ物の中身: キー = ファイルの完全なパス、値 = { Buffer (中身), ContentType (種類), LastWriteTimeUtc (更新日時) }
+# ファイルが更新されたら、配信のときに更新日時の違いで気づいて読み直す (下の「Static files」の処理)。
+# 覚えておくもの・覚えないもの (メモリを使いすぎないため):
+#   - uploads フォルダ (利用者がアップロードした機器の画像) は覚えない。画像は増え続け、差し替えると古い分が残るため
+#   - 1 つが $staticAssetCacheMaxBytes より大きいファイルも覚えない (毎回ディスクから読んで返す)
+# 変更するときの注意: 覚えないファイルも配信はする。条件は Test-StaticAssetCacheable の 1 か所で決めること。
+$staticAssetCache = [System.Collections.Concurrent.ConcurrentDictionary[string, psobject]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$staticAssetCacheMaxBytes = 4MB
+$uploadsRootFull = [System.IO.Path]::Combine($publicRootFull, "uploads").TrimEnd('\') + '\'
+$notFoundBytes = [System.Text.Encoding]::UTF8.GetBytes("404 Not Found")
+
+# 画面のファイルを入れ物に覚えてよいかを返す。入力: 完全なパスと大きさ (バイト)  結果: $true / $false
+function Test-StaticAssetCacheable {
+    param([string]$FullPath, [long]$Length)
+    if ($FullPath.StartsWith($uploadsRootFull, [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
+    return ($Length -le $staticAssetCacheMaxBytes)
+}
+
+# 起動のときに、public フォルダの直下のファイルを先に読み込んでおく (最初の画面表示を速くするため)。
+# サブフォルダ (uploads・vendor など) は、最初に要求されたときに読む。失敗しても起動は止めない
+if (Test-Path -LiteralPath $publicDir -PathType Container) {
+    try {
+        Get-ChildItem -LiteralPath $publicDir -File | Where-Object { Test-StaticAssetCacheable -FullPath $_.FullName -Length $_.Length } | ForEach-Object {
+            try {
+                $fPath = $_.FullName
+                $ext = [System.IO.Path]::GetExtension($fPath)
+                $staticAssetCache[$fPath] = [pscustomobject]@{
+                    Buffer           = [System.IO.File]::ReadAllBytes($fPath)
+                    ContentType      = Get-MimeType $ext
+                    LastWriteTimeUtc = $_.LastWriteTimeUtc
+                }
+            } catch {}
+        }
+    } catch {}
+}
 # devices.txt is now inside the system folder
 $devicesFileJson = Join-Path $PSScriptRoot "devices.json"
 $devicesFileTxt = Join-Path $PSScriptRoot "devices.txt"
@@ -250,6 +288,111 @@ $syncHash.ObrHistoryQueue = [System.Collections.ArrayList]::Synchronized([System
 # Remote execution settings (SSH/WinRM/Custom)
 $syncHash.Remote = [hashtable]::Synchronized(@{})
 
+# 機器ごとの表 (機器の IP をキーにした表) の名前の一覧。History だけは、この下 (履歴の準備のところ) で作っている。
+# 使う場所 (どれも下の $deviceTableHelpersScript の関数を通す):
+#   - 機器の削除・IP アドレスの変更 (api\Devices.ps1): 古い IP の行をこの一覧の表から消す (Remove-DeviceTableEntries)
+#   - 一覧の取り込み・設定の取り込み (api\Devices.ps1 / api\Settings.ps1): 入れ替える前に全部の表を空にする (Clear-DeviceTables)
+#   - 記録の見守りのループ: 登録されていない IP の行を約 15 秒ごとに消す (Remove-UnregisteredDeviceRows)。
+#     監視の処理が、削除の直前に読んだ機器の一覧で書き戻した行を片付けるため
+# なぜ 1 か所にまとめたか: 以前は削除や取り込みの処理ごとに消す表の一覧を持っていて食い違い、
+#   SNMP の詳細や IP の重なりの記録などが、削除のあとも残っていた
+#   (同じ IP に別の機器を登録すると、前の機器の値が出たり、IP の重なりと誤って知らせたりする)。
+# 変更するときの注意:
+#   - 機器ごとの表を新しく増やしたら、ここに名前を足すこと。tests\BulkAction.Tests.ps1 が、
+#     Server.ps1 で作っている表とこの一覧を比べて、足し忘れを見つける。
+#   - 機器と関係のない表 (iperf の状態など) は入れないこと。登録されていない IP の行として消されてしまう。
+$syncHash.DeviceTableNames = @(
+    'Status', 'Traffic', 'Stats', 'History', 'RecordingState',
+    'Community', 'DeviceName', 'IsMonitored', 'Group', 'Image', 'ConnectedTo', 'X', 'Y', 'Mac',
+    'VendorContact', 'DeviceType', 'WebUrl', 'CheckType', 'Port', 'SslExpiryDays', 'HttpStatus',
+    'SnmpVersion', 'SnmpUser', 'SnmpAuthProto', 'SnmpAuthPass', 'SnmpPrivProto', 'SnmpPrivPass',
+    'SnmpDetail', 'InterfaceErrors', 'IpConflicts', 'LearnedMac',
+    'ObrEnabled', 'ObrPassword', 'ObrStatus', 'Remote',
+    'UplinkPort', 'AutoUplinkPort', 'PortTraffic', 'PortNames'
+)
+
+# 機器ごとの表をまとめて扱う関数。メインの処理 (API) と、記録の見守りのループの両方で使う。
+# なぜ { } で包んで変数に入れているのか: 別スレッド (Runspace) からは、ここで定義した関数が見えない。
+#   同じ文字列を記録の見守りのスクリプトの先頭にも付けて、どちらでも同じ関数を使えるようにするため
+#   ($snmpHelpersScript と同じやり方)。
+# 変更するときの注意: 中では $syncHash だけを使うこと (メインの処理の変数や、ほかの関数は別スレッドから見えない)。
+$deviceTableHelpersScript = {
+    # 表のキーの一覧を、安全に写し取って返す。
+    # なぜ必要か: [hashtable]::Synchronized の表でも、キーを順に見ている最中に別のスレッドが書き込むと
+    #   (同じキーの上書きでも)「コレクションが変更されました」という例外になる。
+    #   表の鍵 (SyncRoot) を取っている間は書き込みが待たされるので、その間に写してしまう。
+    # 入力: $Table = 表 (無いときは $null でもよい)  結果: キーの配列 (表が無ければ空)
+    function Get-SyncTableKeys {
+        param($Table)
+        if ($null -eq $Table) { return @() }
+        [System.Threading.Monitor]::Enter($Table.SyncRoot)
+        try { return @($Table.Keys) }
+        finally { [System.Threading.Monitor]::Exit($Table.SyncRoot) }
+    }
+
+    # 機器ごとの表 ($syncHash.DeviceTableNames) から、指定した IP の行を消す。$syncHash.Devices と接続先 (connectedTo) の参照は変えない
+    # 使う場所: 機器の削除と IP アドレスの変更 (api\Devices.ps1)、下の Remove-UnregisteredDeviceRows
+    # 変更するときの注意: 呼び出す側で $syncHash.DevicesLock を取ってから呼ぶこと (この関数は鍵を取らない)
+    function Remove-DeviceTableEntries {
+        param([string[]]$Ips)
+        foreach ($name in @($syncHash.DeviceTableNames)) {
+            $table = $syncHash[$name]
+            if ($null -eq $table) { continue }   # 古い版の設定から起動したなど、表がまだ作られていないとき
+            foreach ($ip in $Ips) {
+                if ($table.ContainsKey($ip)) { $table.Remove($ip) }
+            }
+        }
+    }
+
+    # 機器ごとの表をすべて空にする。一覧をまるごと入れ替える処理 (取り込み・設定の取り込み) が、入れ替える前に呼ぶ
+    # なぜ全部の表を空にするのか: 同じ IP が入れ替えの前後で残っても、中身は別の機器かもしれない。
+    #   前の機器の MAC アドレスの記録や統計が残ると、IP の重なりと誤って知らせたり、前の機器の値が出たりする。
+    # 例外: 統計 (Stats) だけは空にしない。統計には「障害の通知を送ったか」(OfflineNotified) が入っていて、
+    #   消すと、取り込みの前に止まっていた機器が戻っても復旧の通知が送られなくなるため。
+    #   取り込み後に登録されなかった IP の統計の行は、記録の見守りのループ (Remove-UnregisteredDeviceRows) が片付ける。
+    # 変更するときの注意: 呼び出す側で $syncHash.DevicesLock を取り、このあと必ず機器を登録し直すこと
+    #   (履歴の器は Initialize-DeviceLog が作り直す)。残す表を増やすときは $keepTables に足すこと。
+    function Clear-DeviceTables {
+        $keepTables = @('Stats')
+        foreach ($name in @($syncHash.DeviceTableNames)) {
+            if ($keepTables -contains $name) { continue }
+            $table = $syncHash[$name]
+            if ($null -ne $table) { $table.Clear() }
+        }
+    }
+
+    # 登録されていない IP の行を、機器ごとの表からすべて消す。結果: 消した IP の数
+    # 目的: 削除の処理が表を片付けたあとでも、監視の処理 (Ping・SNMP・MAC アドレスの確認) が、
+    #   削除の直前に読んだ機器の一覧のまま 1 回分の結果を書き戻すことがある。その行を後から片付ける。
+    # なぜ監視の処理の側で鍵を取らないのか: 監視の 1 回分は数秒かかるので、その間ずっと機器の操作を待たせないため。
+    #   代わりに、ここで鍵を取ってから「今の機器の一覧」と比べるので、登録の途中の機器の行を消すことはない。
+    # なぜ大文字と小文字を区別しないのか: 機器ごとの表 (ハッシュテーブル) はキーの大文字と小文字を区別しない。
+    #   ここだけ区別すると、IPv6 のように英字を含むアドレスで、登録されている機器の行を誤って消してしまう。
+    # 変更するときの注意:
+    #   - 呼ぶ間隔を短くしすぎないこと (鍵を取るので、画面からの機器の操作が少し待たされる)。
+    #   - 表のキーは必ず Get-SyncTableKeys で写すこと (ほかのスレッドが同時に書き込むため)。
+    function Remove-UnregisteredDeviceRows {
+        [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
+        try {
+            $registered = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($d in @($syncHash.Devices)) { if ($d) { $null = $registered.Add([string]$d) } }
+            $stale = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($name in @($syncHash.DeviceTableNames)) {
+                foreach ($key in @(Get-SyncTableKeys $syncHash[$name])) {
+                    if (-not $registered.Contains([string]$key)) { $null = $stale.Add([string]$key) }
+                }
+            }
+            if ($stale.Count -gt 0) { Remove-DeviceTableEntries -Ips @($stale) }
+            return $stale.Count
+        }
+        finally {
+            [System.Threading.Monitor]::Exit($syncHash.DevicesLock)
+        }
+    }
+}
+# メインの処理 (API) でも使えるよう、ここで読み込む
+. ([scriptblock]::Create($deviceTableHelpersScript.ToString()))
+
 # Syslog memory buffer (max 500 lines)
 $syncHash.SyslogQueue = [System.Collections.ArrayList]::Synchronized([System.Collections.ArrayList]::new())
 
@@ -297,7 +440,10 @@ $syncHash.SslWarnDays = 30
 $syncHash.UiMode = "detail"
 $syncHash.BwThreshMbps = 10.0
 $syncHash.EnableParentSuppression = $true
-    
+# 構成図のグループの枠を、利用者が手で決めた大きさ (グループ名 → @{ x; y; w; h })。
+# 空なら、すべての枠が「中の機器がちょうど収まる大きさ」に自動で決まる。中身の確かめ方は ConvertTo-GroupFrameTable を参照
+$syncHash.GroupFrames = @{}
+
 # 暗号化パスワードを復号する。別の Windows ユーザー (SYSTEM など) で起動して復号できないときは、暗号化された形のまま残す
 # (空にすると、次の保存でパスワードが消えてしまい、正しいユーザーで起動し直しても戻せなくなるため)
 function Unprotect-SecretOrKeep([string]$cipherText) {
@@ -321,6 +467,48 @@ function Protect-SecretOrKeep([string]$value) {
         try { [System.IO.File]::AppendAllText((Join-Path $PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Could not encrypt a password read from devices.json: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {}
         return $value
     }
+}
+
+# ─────────────────────────────────────────
+# 構成図のグループの枠の大きさ (画面や config.json から来た値) を確かめて、保存してよい形の表にする
+# 目的: 壊れた値や極端な値で、構成図が描けなくなったり、config.json が大きくなりすぎたりするのを防ぐ。
+# 入力: { "グループ名": { x, y, w, h }, ... } の形 (JSON から読んだオブジェクト、またはハッシュテーブル)
+#       x, y は枠の左上の位置、w, h は幅と高さ。どれも構成図の座標 (画面の拡大縮小に関係しない値)
+# 結果: 正しい項目だけを入れたハッシュテーブル。正しくない項目は黙って捨てる (1 つの誤りで全部を失わないため)
+# なぜこの範囲か: 構成図の機器の位置は、ふつう数千の範囲に収まる。100 万を超える値は操作の誤りか壊れた値とみなす。
+#   グループ名は画面で入力できる長さより十分長い 100 文字まで、グループの数は 500 個までとする。
+# 【変更するときの注意】
+# - 画面 (app.js の saveGroupFrames) が送る形と合わせること。項目名を変えるときは両方を直す。
+# ─────────────────────────────────────────
+function ConvertTo-GroupFrameTable($rawFrames) {
+    $result = @{}
+    if ($null -eq $rawFrames) { return $result }
+    # ハッシュテーブルなら Keys、JSON から読んだオブジェクトなら PSObject.Properties で名前を取り出す
+    $entries = if ($rawFrames -is [System.Collections.IDictionary]) {
+        @($rawFrames.Keys | ForEach-Object { @{ Name = [string]$_; Value = $rawFrames[$_] } })
+    }
+    else {
+        @($rawFrames.PSObject.Properties | ForEach-Object { @{ Name = [string]$_.Name; Value = $_.Value } })
+    }
+    foreach ($entry in $entries) {
+        if ($result.Count -ge 500) { break }
+        $name = $entry.Name
+        $frame = $entry.Value
+        if ([string]::IsNullOrEmpty($name) -or $name.Length -gt 100 -or $null -eq $frame) { continue }
+        try {
+            $x = [double]$frame.x; $y = [double]$frame.y; $w = [double]$frame.w; $h = [double]$frame.h
+        }
+        catch { continue }
+        # 数でない値 (NaN・無限大) や、範囲外の値は使わない。幅と高さは 0 より大きいこと
+        $ok = $true
+        foreach ($v in @($x, $y, $w, $h)) {
+            if ([double]::IsNaN($v) -or [double]::IsInfinity($v) -or [math]::Abs($v) -gt 1000000) { $ok = $false }
+        }
+        if (-not $ok -or $w -le 0 -or $h -le 0) { continue }
+        # 小数点以下は 1 けたで十分 (見た目に差が出ない)。config.json を読みやすく保つため丸める
+        $result[$name] = @{ x = [math]::Round($x, 1); y = [math]::Round($y, 1); w = [math]::Round($w, 1); h = [math]::Round($h, 1) }
+    }
+    return $result
 }
 
 # config.json の内容を $syncHash へ反映する (起動時とスナップショット復元時の共通処理)
@@ -363,6 +551,7 @@ if ($null -ne $savedConfig.sslWarnDays) { $syncHash.SslWarnDays = [int]$savedCon
     if ($null -ne $savedConfig.uiMode) { $syncHash.UiMode = [string]$savedConfig.uiMode }
     if ($null -ne $savedConfig.bwThreshMbps) { $syncHash.BwThreshMbps = [double]$savedConfig.bwThreshMbps }
     if ($null -ne $savedConfig.enableParentSuppression) { $syncHash.EnableParentSuppression = [bool]$savedConfig.enableParentSuppression }
+    if ($null -ne $savedConfig.groupFrames) { $syncHash.GroupFrames = ConvertTo-GroupFrameTable $savedConfig.groupFrames }
     if ($null -ne $savedConfig.autoShutdownOnDisconnect) {
         $syncHash.AutoShutdownOnDisconnect = [bool]$savedConfig.autoShutdownOnDisconnect
         # ファイルに書かれていた値を覚えておく (保存のたびに消えないように。環境変数で一時的に変えた値は保存しない)
@@ -447,6 +636,59 @@ $tmpFile = "$configFileJson.$([Guid]::NewGuid().ToString('N')).tmp"
     finally {
         if (Test-Path -LiteralPath $tmpFile) { Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue }
     }
+}
+
+# ─────────────────────────────────────────
+# config.json に書く内容を、動作中の設定 ($syncHash) から作る
+# 目的: 設定の保存 (POST /api/config) と、構成図の枠の大きさの保存 (POST /api/topology/group-frames) の
+#       どちらも、同じ内容で config.json を書くようにする。
+# 入力: なし ($syncHash を読む)  結果: Save-ConfigJsonSafely に渡すハッシュテーブル
+# なぜ 1 か所にまとめるか: config.json は保存のたびに丸ごと書き直す。保存する場所ごとに項目を並べると、
+#   片方に項目を足し忘れたとき、もう片方で保存するたびにその項目がファイルから消えてしまうため。
+# 【変更するときの注意】
+# - 設定の項目を増やすときは、ここ・GET /api/config の応答・起動時の読み込み (Import-ConfigToSyncHash) を合わせて直す。
+# - ここに無い項目は、保存のたびに config.json から消える。
+# ─────────────────────────────────────────
+function New-ConfigSaveObject {
+    $configObj = @{
+        pollInterval             = $syncHash.PollInterval
+        pingDataSize             = $syncHash.PingDataSize
+        loggingEnabled           = $syncHash.LoggingEnabled
+        highFreqTargetIps        = $syncHash.HighFreqTargetIps
+        outageThresh1Ms          = $syncHash.OutageThresh1Ms
+        outageThresh2Ms          = $syncHash.OutageThresh2Ms
+        latencyThreshMs          = $syncHash.LatencyThreshMs
+        latencyWarningMs         = $syncHash.LatencyWarningMs
+        consecutiveFailThresh    = $syncHash.ConsecutiveFailThresh
+        lossWarningThreshPercent = $syncHash.LossWarningThreshPercent
+        jitterWarningThreshMs    = $syncHash.JitterWarningThreshMs
+        logRetentionDays         = $syncHash.LogRetentionDays
+        webhookUrl               = $syncHash.WebhookUrl
+        webhookEnabled           = $syncHash.WebhookEnabled
+        webhookOfflineOnly       = $syncHash.WebhookOfflineOnly
+        soundEnabled             = $syncHash.SoundEnabled
+        soundVolume              = $syncHash.SoundVolume
+        emailEnabled             = $syncHash.EmailEnabled
+        smtpHost                 = $syncHash.SmtpHost
+        smtpPort                 = $syncHash.SmtpPort
+        smtpSsl                  = $syncHash.SmtpSsl
+        smtpUser                 = $syncHash.SmtpUser
+        smtpPass                 = $syncHash.SmtpPass   # 暗号化は Save-ConfigJsonSafely の中で行う
+        smtpFrom                 = $syncHash.SmtpFrom
+        smtpTo                   = $syncHash.SmtpTo
+        syslogEnabled            = $syncHash.SyslogEnabled
+        syslogPort               = $syncHash.SyslogPort
+        trapPort                 = $syncHash.TrapPort
+        sslWarnDays              = $syncHash.SslWarnDays
+        uiMode                   = $syncHash.UiMode
+        bwThreshMbps             = $syncHash.BwThreshMbps
+        enableParentSuppression  = $syncHash.EnableParentSuppression
+        groupFrames              = $syncHash.GroupFrames
+    }
+    # 画面に項目がない無人運用の設定は、config.json に書かれていた値をそのまま保つ
+    # (以前は保存のたびに消え、次の再起動で「ブラウザを閉じたら終了」に戻っていた)
+    if ($null -ne $syncHash.AutoShutdownInConfig) { $configObj.autoShutdownOnDisconnect = $syncHash.AutoShutdownInConfig }
+    return $configObj
 }
 
 # Load Config from file if exists
@@ -648,7 +890,7 @@ function Get-SessionReportArguments {
 }
 
 # Helper: Check HTTP/HTTPS response & SSL Certificate Expiry
-function Check-WebAndSslEndpoint {
+function Test-WebAndSslEndpoint {
     param([string]$url, [int]$timeoutMs = 4000)
     $res = @{
         Success          = $false
@@ -685,7 +927,7 @@ public static class TrustAllCertsPolicy {
         $res.ResponseTimeMs = [int]$sw.ElapsedMilliseconds
 
         if ($url.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase) -and $req.ServicePoint.Certificate) {
-            $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 $req.ServicePoint.Certificate
+            $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($req.ServicePoint.Certificate)
             $exp = $cert.NotAfter
             $remaining = [math]::Floor(($exp - (Get-Date)).TotalDays)
             $res.SslDaysRemaining = [int]$remaining
@@ -1363,8 +1605,7 @@ $pingScript = {
 
         # Initiate asynchronous ping for devices
         $dataSize = if ($syncHash.PingDataSize) { [int]$syncHash.PingDataSize } else { 32 }
-        $pingBuffer = New-Object byte[] $dataSize
-        for ($i = 0; $i -lt $dataSize; $i++) { $pingBuffer[$i] = 0 }
+        $pingBuffer = [byte[]]::new($dataSize)
 
         $tasks = foreach ($ip in $devices) {
             # Disabled by user in configuration
@@ -1420,7 +1661,7 @@ $pingScript = {
                 continue
             }
 
-            $ping = New-Object System.Net.NetworkInformation.Ping
+            $ping = [System.Net.NetworkInformation.Ping]::new()
             try {
                 $task = $ping.SendPingAsync($ip, $pingTimeoutMs, $pingBuffer)
                 [PSCustomObject]@{
@@ -1871,6 +2112,7 @@ $diskWriterScript = {
     $lastObrFlushTime = [DateTime]::Now
     $lastFlushTime = [DateTime]::Now
 $lastCheckpointTime = [DateTime]::Now   # 60秒ごとに Stats を _checkpoint.json へ保存
+    $sjisEncoding = [System.Text.Encoding]::GetEncoding(932)
     while ($syncHash.Running) {
         # Real-time 10-second log flush to disk (reduces disk I/O significantly for up to 50 devices)
         if (([DateTime]::Now - $lastFlushTime).TotalSeconds -ge 10.0) {
@@ -1931,15 +2173,15 @@ $lastCheckpointTime = [DateTime]::Now   # 60秒ごとに Stats を _checkpoint.j
                                     }
                                     Move-Item -Path $csvPath -Destination (Join-Path $syncHash.SessionDir "${safeIp}_1.csv") -Force
                                     $header = "タイムスタンプ,IPアドレス,ステータス,遅延_ms,帯域_Mbps,送信_Mbps,受信_Mbps,瞬断継続_sec,ジッター_ms`r`n"
-                                    [System.IO.File]::WriteAllText($csvPath, $header, [System.Text.Encoding]::GetEncoding(932))
+                                    [System.IO.File]::WriteAllText($csvPath, $header, $sjisEncoding)
                                 }
                             }
                             
                             $contentToAppend = ($linesToSave -join "`r`n") + "`r`n"
-                            [System.IO.File]::AppendAllText($csvPath, $contentToAppend, [System.Text.Encoding]::GetEncoding(932))
+                            [System.IO.File]::AppendAllText($csvPath, $contentToAppend, $sjisEncoding)
                             $writeSuccess = $true
                             # 増える速さを記録の見守りが計算するための累計。ファイルの大きさは世代交代で減るので使えない
-                            $recordingState.BytesWritten = [long]$recordingState.BytesWritten + [System.Text.Encoding]::GetEncoding(932).GetByteCount($contentToAppend)
+                            $recordingState.BytesWritten = [long]$recordingState.BytesWritten + $sjisEncoding.GetByteCount($contentToAppend)
                         }
                         catch {
                             $recordingState.WriteError = $_.Exception.Message
@@ -2092,9 +2334,13 @@ $recordingScript = {
             $loggingOn = $syncHash.LoggingEnabled -ne $false
             $devicesNow = @($syncHash.Devices)
 
-            foreach ($staleKey in @($syncHash.RecordingState.Keys)) {
-                if ($devicesNow -notcontains $staleKey) { $syncHash.RecordingState.Remove($staleKey) }
-            }
+            # 削除された機器の行を、機器ごとの表 (記録の書き込み状況 RecordingState も含む) から片付ける。
+            # 理由は Remove-UnregisteredDeviceRows の説明のとおり。
+            # なぜこのループで行うのか: このループは機器への問い合わせをせず、ほぼ一定の間隔 (約 15 秒) で回る。
+            #   SNMP のループに置くと、監視の間隔や機器の応答の遅さで、片付けの間隔が何分にも延びてしまう。
+            # 失敗しても記録の見守りは続ける (次の回でまた片付ける)
+            try { $null = Remove-UnregisteredDeviceRows }
+            catch { try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Remove-UnregisteredDeviceRows error: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {} }
             foreach ($watchedKey in @($watchStart.Keys)) {
                 if ($devicesNow -notcontains $watchedKey) { $watchStart.Remove($watchedKey) }
             }
@@ -2126,7 +2372,7 @@ $recordingScript = {
             $driveName = ""
             try {
                 $driveName = [System.IO.Path]::GetPathRoot($syncHash.SessionDir)
-                $freeBytes = [long](New-Object System.IO.DriveInfo($driveName)).AvailableFreeSpace
+                $freeBytes = [long]([System.IO.DriveInfo]::new($driveName)).AvailableFreeSpace
             }
             catch {}
 
@@ -2139,7 +2385,7 @@ $recordingScript = {
                 $state = $syncHash.RecordingState[$ip]
                 if ($null -eq $state) { continue }
                 if ($state.DataLost) { $losingIps += $ip }
-                if (-not $byteSamples.ContainsKey($ip)) { $byteSamples[$ip] = New-Object System.Collections.ArrayList }
+                if (-not $byteSamples.ContainsKey($ip)) { $byteSamples[$ip] = [System.Collections.ArrayList]::new() }
                 $samples = $byteSamples[$ip]
                 $null = $samples.Add(@{ At = $now; Bytes = [long]$state.BytesWritten })
                 while ($samples.Count -gt 1 -and ($now - $samples[0].At).TotalMinutes -gt 10) { $samples.RemoveAt(0) }
@@ -2177,7 +2423,9 @@ $recordingScript = {
     }
 }
 $recordingPipeline = $recordingRunspace.CreatePipeline()
-$null = $recordingPipeline.Commands.AddScript($recordingScript)
+# 機器ごとの表の関数 (Remove-UnregisteredDeviceRows など) を、このスレッドでも使えるよう先頭に付ける
+$recordingScriptCombined = [scriptblock]::Create($deviceTableHelpersScript.ToString() + "`n" + $recordingScript.ToString())
+$null = $recordingPipeline.Commands.AddScript($recordingScriptCombined)
 $recordingAsyncResult = $recordingPipeline.InvokeAsync()
 
 # ─────────────────────────────────────────
@@ -2203,7 +2451,7 @@ $snmpScriptBlock = {
     $lastErrors = @{} # Store prev error counts: { ip = { ifIndex = { in=X, out=Y } } }
     $snmpFailedDevices = @{}
     $lastSnmpQueryTime = @{}
-    
+
     while ($syncHash.Running) {
         try {
             if ($syncHash.PollInterval -lt 0) {
@@ -2390,17 +2638,11 @@ $macScriptBlock = {
     # SNMP で機器自身に MAC アドレスを聞く。ARP で分からなかったときの予備で、機器の SNMP の設定をそのまま使う。
     # 読み取る値は機器によって形が違う (0x で始まる 16 進など) ので、中で揃えている。形を増やすときはここに追加する。
     function Get-MacFromSnmp {
-        param([string]$ip, [string]$community)
+        param([string]$ip)
         try {
-            $version = if ($syncHash.SnmpVersion.ContainsKey($ip)) { $syncHash.SnmpVersion[$ip] } else { "v2c" }
-            $user = if ($syncHash.SnmpUser.ContainsKey($ip)) { $syncHash.SnmpUser[$ip] } else { "" }
-            $authProto = if ($syncHash.SnmpAuthProto.ContainsKey($ip)) { $syncHash.SnmpAuthProto[$ip] } else { "none" }
-            $authPass = if ($syncHash.SnmpAuthPass.ContainsKey($ip)) { $syncHash.SnmpAuthPass[$ip] } else { "" }
-            $privProto = if ($syncHash.SnmpPrivProto.ContainsKey($ip)) { $syncHash.SnmpPrivProto[$ip] } else { "none" }
-            $privPass = if ($syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
-
             # OID 1.3.6.1.2.1.2.2.1.6 = ifPhysAddress (MAC of each interface)
-            $data = Invoke-SnmpWalkUnified -IP $ip -Community $community -Version $version -User $user -AuthProto $authProto -AuthPass $authPass -PrivProto $privProto -PrivPass $privPass -OIDStart '1.3.6.1.2.1.2.2.1.6' -TimeOut 2000 -ErrorAction SilentlyContinue
+            # コミュニティ名・SNMPv3 の認証は、Invoke-DeviceWalk が機器の設定から読む
+            $data = Invoke-DeviceWalk -ip $ip -oid '1.3.6.1.2.1.2.2.1.6' -timeout 2000
             foreach ($row in $data) {
                 $raw = [string]$row.Data
                 # Filter out null/loopback (all zeros or empty)
@@ -2535,8 +2777,7 @@ $macScriptBlock = {
                 if (-not [string]::IsNullOrWhiteSpace($existingMac)) { continue }
                 $mac = Get-MacFromArp -ip $ip
                 if ([string]::IsNullOrWhiteSpace($mac)) {
-                    $comm = if ($syncHash.Community.ContainsKey($ip)) { $syncHash.Community[$ip] } else { 'public' }
-                    $mac = Get-MacFromSnmp -ip $ip -community $comm
+                    $mac = Get-MacFromSnmp -ip $ip
                 }
                 if (-not [string]::IsNullOrWhiteSpace($mac) -and $mac -ne $existingMac) {
                     $syncHash.Mac[$ip] = $mac
@@ -2950,14 +3191,14 @@ $syslogScriptBlock = {
         $syncHash.SyslogListenPort = 0
         $syncHash.SyslogListenError = ""
         try {
-            $client = New-Object System.Net.Sockets.UdpClient($wantPort)
+            $client = [System.Net.Sockets.UdpClient]::new($wantPort)
             $syncHash.SyslogListenPort = $wantPort
         }
         catch {
             $firstErr = $_.Exception.InnerException.Message
             if (-not $firstErr) { $firstErr = $_.Exception.Message }
             try {
-                $client = New-Object System.Net.Sockets.UdpClient(1514)
+                $client = [System.Net.Sockets.UdpClient]::new(1514)
                 $syncHash.SyslogListenPort = 1514
                 $syncHash.SyslogListenError = "UDP $wantPort を開けなかったため 1514 で受信しています ($firstErr)"
             }
@@ -2972,7 +3213,7 @@ $syslogScriptBlock = {
     $wantedPort = if ($syncHash.SyslogPort) { [int]$syncHash.SyslogPort } else { 514 }
     $udpClient = & $openSyslogPort $wantedPort
 
-    $remoteEP = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+    $remoteEP = [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Any, 0)
 
     while ($syncHash.Running) {
         # 設定でポート番号が変わったら開き直す (以前は再起動するまで反映されなかった)
@@ -3077,14 +3318,14 @@ $trapScriptBlock = {
         $syncHash.TrapListenPort = 0
         $syncHash.TrapListenError = ""
         try {
-            $client = New-Object System.Net.Sockets.UdpClient($wantPort)
+            $client = [System.Net.Sockets.UdpClient]::new($wantPort)
             $syncHash.TrapListenPort = $wantPort
         }
         catch {
             $firstErr = $_.Exception.InnerException.Message
             if (-not $firstErr) { $firstErr = $_.Exception.Message }
             try {
-                $client = New-Object System.Net.Sockets.UdpClient(1162)
+                $client = [System.Net.Sockets.UdpClient]::new(1162)
                 $syncHash.TrapListenPort = 1162
                 $syncHash.TrapListenError = "UDP $wantPort を開けなかったため 1162 で受信しています。Windows の SNMP Trap サービスなどが使っている可能性があります ($firstErr)"
             }
@@ -3117,7 +3358,7 @@ $trapScriptBlock = {
 
     $wantedPort = if ($syncHash.TrapPort) { [int]$syncHash.TrapPort } else { 162 }
     $udpClient = & $openTrapPort $wantedPort
-    $remoteEP = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+    $remoteEP = [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Any, 0)
     $v3NoticeTimes = @{}   # 同じ機器からの v3 の案内は 1 分に 1 回までにする
 
     while ($syncHash.Running) {
@@ -3323,19 +3564,23 @@ $obrAsyncResult = $obrPipeline.InvokeAsync()
 # 2.95 Shared RunspacePool for Async HTTP Tasks (Runspace-safe replacement for ThreadPool)
 # ─────────────────────────────────────────
 $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
-$iss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry("syncHash", $syncHash, $null)))
-$iss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry("ReportsDir", $ReportsDir, $null)))
-$iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry("Write-JsonResponse", ${function:Write-JsonResponse}.ToString())))
-$iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry("Invoke-SnmpGetUnified", ${function:Invoke-SnmpGetUnified}.ToString())))
-$iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry("Invoke-SnmpWalkUnified", ${function:Invoke-SnmpWalkUnified}.ToString())))
+$iss.Variables.Add(([System.Management.Automation.Runspaces.SessionStateVariableEntry]::new("syncHash", $syncHash, $null)))
+$iss.Variables.Add(([System.Management.Automation.Runspaces.SessionStateVariableEntry]::new("ReportsDir", $ReportsDir, $null)))
+$iss.Commands.Add(([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new("Write-JsonResponse", ${function:Write-JsonResponse}.ToString())))
+$iss.Commands.Add(([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new("Invoke-SnmpGetUnified", ${function:Invoke-SnmpGetUnified}.ToString())))
+$iss.Commands.Add(([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new("Invoke-SnmpWalkUnified", ${function:Invoke-SnmpWalkUnified}.ToString())))
 # Webhook / メール送信関数は AlertManager.psm1 から読み込む
 $iss.ImportPSModule(@((Join-Path $PSScriptRoot "modules\AlertManager.psm1")))
-$iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry("Log-Audit", ${function:Log-Audit}.ToString())))
-$iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry("Check-WebAndSslEndpoint", ${function:Check-WebAndSslEndpoint}.ToString())))
+$iss.Commands.Add(([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new("Log-Audit", ${function:Log-Audit}.ToString())))
+$iss.Commands.Add(([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new("Test-WebAndSslEndpoint", ${function:Test-WebAndSslEndpoint}.ToString())))
 # Log-Audit は内部で AppLog\Log-Audit を呼ぶため、別スレッド側にも Common.psm1 (AppLog.psm1 などをまとめて読み込む入口) を読み込む
 # (読み込まないと「モジュール 'Common' を読み込めません」で失敗し、リモート操作などで操作履歴が残らず、
 #  エラー処理でも同じ失敗が起きて画面へ結果が返らずタイムアウトしていた)
 $iss.ImportPSModule(@((Join-Path $PSScriptRoot "modules\Common.psm1")))
+# 上で写した SNMP の問い合わせ (Invoke-SnmpGetUnified など) は、中で SNMPv3 の暗号化の部品を選ぶ
+# New-SnmpV3PrivacyProvider を呼ぶ。この関数は SnmpService.psm1 にしかなく、Common.psm1 には含まれない。
+# 読み込まないと、別スレッドで動く SNMPv3 の機器の問い合わせ (機器の詳細の SNMP 情報など) が「関数が見つからない」で失敗する
+$iss.ImportPSModule(@((Join-Path $PSScriptRoot "modules\SnmpService.psm1")))
 
 $asyncWorkerPool = [runspacefactory]::CreateRunspacePool(1, 10, $iss, $Host)
 $asyncWorkerPool.ThreadOptions = "ReuseThread"
@@ -3372,7 +3617,7 @@ function Start-BackgroundScript {
 # ─────────────────────────────────────────
 # 3. HTTP Server – non-blocking with async GetContext
 # ─────────────────────────────────────────
-$listener = New-Object System.Net.HttpListener
+$listener = [System.Net.HttpListener]::new()
 $listener.Prefixes.Add("http://localhost:$port/")
 try {
     $listener.Start()
@@ -3638,21 +3883,70 @@ try {
 
             # public フォルダの外を指すパスは拒否する
             # (以前は "/..%5c..%5cconfig.json" のような URL で public の外のファイル (設定ファイル等) を読み出せた)
-            $publicRootFull = [System.IO.Path]::GetFullPath($publicDir).TrimEnd('\') + '\'
             $isInsidePublic = $false
-            try { $isInsidePublic = ([System.IO.Path]::GetFullPath($filePath)).StartsWith($publicRootFull, [System.StringComparison]::OrdinalIgnoreCase) } catch { $isInsidePublic = $false }
-
-            if ($isInsidePublic -and (Test-Path -LiteralPath $filePath -PathType Leaf)) {
-                $ext = [System.IO.Path]::GetExtension($filePath)
-                $response.ContentType = Get-MimeType $ext
-                $response.StatusCode = 200
-                [byte[]]$buffer = [System.IO.File]::ReadAllBytes($filePath)
-                try { $response.ContentLength64 = $buffer.Length; $response.OutputStream.Write($buffer, 0, $buffer.Length) } catch {}
+            $resolvedPath = ""
+            try {
+                $resolvedPath = [System.IO.Path]::GetFullPath($filePath)
+                $isInsidePublic = $resolvedPath.StartsWith($publicRootFull, [System.StringComparison]::OrdinalIgnoreCase)
+            } catch {
+                $isInsidePublic = $false
             }
-            else {
+
+            if ($isInsidePublic) {
+                $cached = $null
+                $hasCached = $staticAssetCache.TryGetValue($resolvedPath, [ref]$cached)
+                # 更新日時を調べられないとき (アクセス権がない・パスの形が特殊など) は例外になる。
+                # この部分は受付のループの try の中で catch が無く、例外がそのまま出るとサーバーが止まってしまうので、
+                # ここで受け止めて「見つからない」(404) として扱う
+                $currentWriteTime = $null
+                try { $currentWriteTime = [System.IO.File]::GetLastWriteTimeUtc($resolvedPath) } catch { $cached = $null; $hasCached = $false }
+
+                # まだ覚えていないか、ファイルが更新されていたら、ディスクから読み直す
+                # (更新日時は 1 回の問い合わせで分かるので、毎回中身を読むより軽い)
+                if ($null -eq $currentWriteTime) {
+                    # 上で更新日時を調べられなかった。中身も配信しない (下の 404 へ進む)
+                }
+                elseif (-not $hasCached -or $cached.LastWriteTimeUtc -ne $currentWriteTime) {
+                    if ([System.IO.File]::Exists($resolvedPath)) {
+                        try {
+                            $ext = [System.IO.Path]::GetExtension($resolvedPath)
+                            $cached = [pscustomobject]@{
+                                Buffer           = [System.IO.File]::ReadAllBytes($resolvedPath)
+                                ContentType      = Get-MimeType $ext
+                                LastWriteTimeUtc = $currentWriteTime
+                            }
+                            # 覚えてよいファイルだけ入れ物に入れる。覚えないファイル (アップロードした画像・大きいファイル) も、
+                            # 今回読んだ中身で応答はする。以前に覚えていた古い中身が残らないよう、外しておく
+                            if (Test-StaticAssetCacheable -FullPath $resolvedPath -Length $cached.Buffer.Length) {
+                                $staticAssetCache[$resolvedPath] = $cached
+                            }
+                            elseif ($hasCached) {
+                                $null = $staticAssetCache.TryRemove($resolvedPath, [ref]$null)
+                            }
+                        } catch {
+                            $cached = $null
+                        }
+                    } else {
+                        # ファイルが消されていたら、覚えていた中身も捨てる (消したファイルを配信し続けないため)
+                        if ($hasCached) {
+                            $null = $staticAssetCache.TryRemove($resolvedPath, [ref]$null)
+                        }
+                        $cached = $null
+                    }
+                }
+
+                if ($null -ne $cached) {
+                    $response.ContentType = $cached.ContentType
+                    $response.StatusCode = 200
+                    $buffer = $cached.Buffer
+                    try { $response.ContentLength64 = $buffer.Length; $response.OutputStream.Write($buffer, 0, $buffer.Length) } catch {}
+                } else {
+                    $response.StatusCode = 404
+                    try { $response.ContentLength64 = $notFoundBytes.Length; $response.OutputStream.Write($notFoundBytes, 0, $notFoundBytes.Length) } catch {}
+                }
+            } else {
                 $response.StatusCode = 404
-                $buffer = [System.Text.Encoding]::UTF8.GetBytes("404 Not Found")
-                try { $response.ContentLength64 = $buffer.Length; $response.OutputStream.Write($buffer, 0, $buffer.Length) } catch {}
+                try { $response.ContentLength64 = $notFoundBytes.Length; $response.OutputStream.Write($notFoundBytes, 0, $notFoundBytes.Length) } catch {}
             }
             try { $response.Close() } catch {}
         }
@@ -3684,6 +3978,7 @@ finally {
     # Save remaining history and append summary block for each device
 $devices = $syncHash.Devices
     if ($syncHash.LoggingEnabled -ne $false -and $null -ne $devices) {
+        $sjisEncoding = [System.Text.Encoding]::GetEncoding(932)
         foreach ($ip in $devices) {
             $safeIp = $ip -replace '[\\/:*?"<>|]', '_'
             $csvPath = Join-Path $syncHash.SessionDir "${safeIp}.csv"
@@ -3717,7 +4012,7 @@ $devices = $syncHash.Devices
             if (-not (Test-Path $csvPath)) {
                 $header = "タイムスタンプ,IPアドレス,ステータス,遅延_ms,帯域_Mbps,送信_Mbps,受信_Mbps,瞬断継続_sec,ジッター_ms`r`n"
                 try {
-                    [System.IO.File]::WriteAllText($csvPath, $header, [System.Text.Encoding]::GetEncoding(932))
+                    [System.IO.File]::WriteAllText($csvPath, $header, $sjisEncoding)
                 }
                 catch {
                     Write-Host "Error creating CSV file on exit: $($_.Exception.Message)" -ForegroundColor Red
@@ -3727,7 +4022,7 @@ $devices = $syncHash.Devices
             if ($linesToSave.Count -gt 0) {
                 $contentToAppend = ($linesToSave -join "`r`n") + "`r`n"
                 try {
-                    [System.IO.File]::AppendAllText($csvPath, $contentToAppend, [System.Text.Encoding]::GetEncoding(932))
+                    [System.IO.File]::AppendAllText($csvPath, $contentToAppend, $sjisEncoding)
                 }
                 catch {}
             }
@@ -3814,7 +4109,7 @@ $devices = $syncHash.Devices
 
                 $summaryBlock = ($lines -join "`r`n") + "`r`n"
                 try {
-                    [System.IO.File]::AppendAllText($csvPath, $summaryBlock, [System.Text.Encoding]::GetEncoding(932))
+                    [System.IO.File]::AppendAllText($csvPath, $summaryBlock, $sjisEncoding)
                     Write-Host "Appended final summary for $ip to $csvPath" -ForegroundColor Cyan
                 }
                 catch {}

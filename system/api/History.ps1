@@ -77,32 +77,82 @@ Register-ApiRoute "GET" "/api/history" {
                     $fsHist.Dispose()
                 }
             }
-            $tailLines = [System.Collections.Generic.List[string]]::new(1001)
-            if ($null -ne $headerLine) { $tailLines.Add($headerLine) }
-            foreach ($dl in $dataLines) { $tailLines.Add($dl) }
-            $rawRows = if ($tailLines.Count -gt 1) { @($tailLines | ConvertFrom-Csv) } else { @() }
-            # CSV の見出しは英語の場合と日本語の場合があるので、どちらからでも読み、両方の名前で返す
-            $normalizedData = foreach ($r in $rawRows) {
-                $ts = if ($r.Timestamp) { $r.Timestamp } elseif ($r.'タイムスタンプ') { $r.'タイムスタンプ' } else { "" }
-                $lat = if ($null -ne $r.Latency_ms -and $r.Latency_ms -ne "") { $r.Latency_ms } elseif ($null -ne $r.'遅延_ms' -and $r.'遅延_ms' -ne "") { $r.'遅延_ms' } else { "0" }
-                $tx = if ($null -ne $r.Tx_Mbps -and $r.Tx_Mbps -ne "") { $r.Tx_Mbps } elseif ($null -ne $r.'送信_Mbps' -and $r.'送信_Mbps' -ne "") { $r.'送信_Mbps' } else { "0" }
-                $rx = if ($null -ne $r.Rx_Mbps -and $r.Rx_Mbps -ne "") { $r.Rx_Mbps } elseif ($null -ne $r.'受信_Mbps' -and $r.'受信_Mbps' -ne "") { $r.'受信_Mbps' } else { "0" }
-                
-                [PSCustomObject]@{
-                    Timestamp  = $ts
-                    'タイムスタンプ'  = $ts
-                    IP         = if ($r.IP) { $r.IP } elseif ($r.'IPアドレス') { $r.'IPアドレス' } else { "" }
-                    Status     = if ($r.Status) { $r.Status } elseif ($r.'ステータス') { $r.'ステータス' } else { "" }
-                    Latency_ms = $lat
-                    '遅延_ms'    = $lat
-                    Tx_Mbps    = $tx
-                    '送信_Mbps'  = $tx
-                    Rx_Mbps    = $rx
-                    '受信_Mbps'  = $rx
-                    Jitter_ms  = if ($null -ne $r.Jitter_ms -and $r.Jitter_ms -ne "") { $r.Jitter_ms } elseif ($null -ne $r.'ジッター_ms' -and $r.'ジッター_ms' -ne "") { $r.'ジッター_ms' } else { "0" }
+            # CSV の見出しの行から、項目ごとの「何列目か」を調べる。見出しは英語の場合と日本語の場合があるので、どちらでも探す。
+            # 見出しが無い・見つからない項目は、サーバーが書く CSV の標準の並び
+            # (タイムスタンプ,IPアドレス,ステータス,遅延_ms,帯域_Mbps,送信_Mbps,受信_Mbps,瞬断継続_sec,ジッター_ms) の列を使う。
+            # 変更するときの注意: Server.ps1 で CSV の列を増やす・並べ替えるときは、下の標準の列番号も合わせること。
+            $idxTs = -1; $idxIp = -1; $idxStatus = -1; $idxLat = -1; $idxTx = -1; $idxRx = -1; $idxJitter = -1
+            if ($null -ne $headerLine) {
+                $hCols = $headerLine.Split(',')
+                for ($c = 0; $c -lt $hCols.Length; $c++) {
+                    $col = $hCols[$c].Trim().Trim('"').Trim("'")
+                    switch ($col) {
+                        'Timestamp'      { $idxTs = $c; break }
+                        'タイムスタンプ' { $idxTs = $c; break }
+                        'IP'             { $idxIp = $c; break }
+                        'IPアドレス'     { $idxIp = $c; break }
+                        'Status'         { $idxStatus = $c; break }
+                        'ステータス'     { $idxStatus = $c; break }
+                        'Latency_ms'     { $idxLat = $c; break }
+                        '遅延_ms'        { $idxLat = $c; break }
+                        'Tx_Mbps'        { $idxTx = $c; break }
+                        '送信_Mbps'      { $idxTx = $c; break }
+                        'Rx_Mbps'        { $idxRx = $c; break }
+                        '受信_Mbps'      { $idxRx = $c; break }
+                        'Jitter_ms'      { $idxJitter = $c; break }
+                        'ジッター_ms'    { $idxJitter = $c; break }
+                    }
                 }
             }
-            Write-JsonResponse $response @{ status = "success"; data = $normalizedData }
+            if ($idxTs -lt 0) { $idxTs = 0 }
+            if ($idxIp -lt 0) { $idxIp = 1 }
+            if ($idxStatus -lt 0) { $idxStatus = 2 }
+            if ($idxLat -lt 0) { $idxLat = 3 }
+            if ($idxTx -lt 0) { $idxTx = 5 }
+            if ($idxRx -lt 0) { $idxRx = 6 }
+            if ($idxJitter -lt 0) { $idxJitter = 8 }
+
+            # 1 行ずつ「,」で分けて、画面に返す形 (英語と日本語の両方の名前) を直接作る。
+            # なぜ ConvertFrom-Csv を使わないのか: 最大 1000 行を数秒ごとに読むので、CSV を一度オブジェクトにしてから
+            #   作り直すと遅い。サーバーが書く値には「,」が入らないので、単純に分けても読める。
+            # 変更するときの注意: 「,」を含む値 (機器名など) を CSV に足すなら、この読み方では列がずれるので
+            #   ConvertFrom-Csv か Microsoft.VisualBasic.FileIO.TextFieldParser に戻すこと。
+            $normalizedData = [System.Collections.Generic.List[PSCustomObject]]::new($dataLines.Count)
+            foreach ($dl in $dataLines) {
+                $parts = $dl.Split(',')
+                $pCount = $parts.Length
+                
+                $ts = if ($idxTs -ge 0 -and $idxTs -lt $pCount) { $parts[$idxTs].Trim().Trim('"') } else { "" }
+                $ipVal = if ($idxIp -ge 0 -and $idxIp -lt $pCount) { $parts[$idxIp].Trim().Trim('"') } else { "" }
+                $stVal = if ($idxStatus -ge 0 -and $idxStatus -lt $pCount) { $parts[$idxStatus].Trim().Trim('"') } else { "" }
+                
+                $latRaw = if ($idxLat -ge 0 -and $idxLat -lt $pCount) { $parts[$idxLat].Trim().Trim('"') } else { "" }
+                $lat = if ($latRaw -ne "") { $latRaw } else { "0" }
+                
+                $txRaw = if ($idxTx -ge 0 -and $idxTx -lt $pCount) { $parts[$idxTx].Trim().Trim('"') } else { "" }
+                $tx = if ($txRaw -ne "") { $txRaw } else { "0" }
+                
+                $rxRaw = if ($idxRx -ge 0 -and $idxRx -lt $pCount) { $parts[$idxRx].Trim().Trim('"') } else { "" }
+                $rx = if ($rxRaw -ne "") { $rxRaw } else { "0" }
+                
+                $jitRaw = if ($idxJitter -ge 0 -and $idxJitter -lt $pCount) { $parts[$idxJitter].Trim().Trim('"') } else { "" }
+                $jit = if ($jitRaw -ne "") { $jitRaw } else { "0" }
+
+                $normalizedData.Add([PSCustomObject]@{
+                    Timestamp      = $ts
+                    'タイムスタンプ' = $ts
+                    IP             = $ipVal
+                    Status         = $stVal
+                    Latency_ms     = $lat
+                    '遅延_ms'       = $lat
+                    Tx_Mbps        = $tx
+                    '送信_Mbps'     = $tx
+                    Rx_Mbps        = $rx
+                    '受信_Mbps'     = $rx
+                    Jitter_ms      = $jit
+                })
+            }
+            Write-JsonResponse $response @{ status = "success"; data = $normalizedData.ToArray() }
         }
         catch {
             Write-JsonResponse $response @{ error = "Failed to read history data" } 500
@@ -180,9 +230,15 @@ Register-ApiRoute "GET" "/api/audit-logs" {
     $lines = @()
     if (Test-Path $auditFile) {
         try {
+            # 最後の 200 行だけを写してから逆順にする (Select-Object -Last より速い)
             $all = [System.IO.File]::ReadAllLines($auditFile, [System.Text.Encoding]::UTF8)
-            $lines = @($all | Select-Object -Last 200)
-            [Array]::Reverse($lines)
+            $count = $all.Length
+            if ($count -gt 0) {
+                $take = [math]::Min(200, $count)
+                $lines = [string[]]::new($take)
+                [Array]::Copy($all, $count - $take, $lines, 0, $take)
+                [Array]::Reverse($lines)
+            }
         }
         catch {}
     }

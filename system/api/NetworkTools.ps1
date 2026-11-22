@@ -73,12 +73,13 @@ Register-ApiRoute "GET" "/api/mtr" {
         # tracert の出力は日本語の Windows では Shift_JIS なので、そのように読む
         $mtrTaskScript = {
             param($tIp, $sync)
+            $proc = $null
             try {
                 $sync.MtrState.Output += "> Starting MTR Route Diagnostics for: $tIp`n"
                 $sync.MtrState.Output += "> Waiting for responses from routers... (Max 30 hops)`n`n"
                 
                 # Using tracert -d (no DNS) for speed
-                $pInfo = New-Object System.Diagnostics.ProcessStartInfo
+                $pInfo = [System.Diagnostics.ProcessStartInfo]::new()
                 $pInfo.FileName = "tracert.exe"
                 $pInfo.Arguments = "-d -h 30 -w 500 $tIp"
                 $pInfo.StandardOutputEncoding = [System.Text.Encoding]::GetEncoding(932)
@@ -88,7 +89,7 @@ Register-ApiRoute "GET" "/api/mtr" {
                 $pInfo.UseShellExecute = $false
                 $pInfo.CreateNoWindow = $true
                 
-                $proc = New-Object System.Diagnostics.Process
+                $proc = [System.Diagnostics.Process]::new()
                 $proc.StartInfo = $pInfo
                 $null = $proc.Start()
                 $sync.MtrState.Process = $proc   # save ref for stop API
@@ -112,8 +113,13 @@ Register-ApiRoute "GET" "/api/mtr" {
                 $sync.MtrState.Output += "Error during MTR: $($_.Exception.Message)"
             }
             finally {
-                $sync.MtrState.Running = $false
+                # 先に共有の参照 ($sync.MtrState.Process) を外してから、プロセスの部品を片付ける (Dispose)。
+                # 順番が逆だと、その間に「停止」の API が片付け済みのプロセスを止めようとして例外になり、500 で失敗する
                 $sync.MtrState.Process = $null
+                $sync.MtrState.Running = $false
+                if ($null -ne $proc) {
+                    try { $proc.Dispose() } catch { }
+                }
                 $sync.MtrState.StopRequested = $false
             }
         }
@@ -164,19 +170,26 @@ Register-ApiRoute "GET" "/api/scan" {
 
             Start-BackgroundScript -ArgumentList @($respRef, $base, $startNum, $endNum, $modulesDir) -ScriptBlock {
                 param($respRef, $base, $startNum, $endNum, $moduleFolder)
+                # 下の finally で Ping の後片付けをするため、失敗しても参照できるよう先に用意しておく
+                $pingTasks = $null
                 try {
                     $activeIps = [System.Collections.Generic.List[string]]::new()
                     $ttlByIp = @{}
                     # 全アドレスへ同時に Ping を送り、1.5 秒で打ち切る。1 台ずつだと、応答の無いアドレスの分だけ待ち時間が積み重なるため
-                    $pingTasks = @()
+                    $rangeCount = ($endNum - $startNum) + 1
+                    if ($rangeCount -lt 0) { $rangeCount = 0 }
+                    $pingTasks = [System.Collections.Generic.List[hashtable]]::new($rangeCount)
+                    $taskArr = [System.Threading.Tasks.Task[]]::new($rangeCount)
                     for ($i = $startNum; $i -le $endNum; $i++) {
                         $target = "$base.$i"
-                        $p = New-Object System.Net.NetworkInformation.Ping
-                        $pingTasks += @{ IP = $target; Ping = $p; Task = $p.SendPingAsync($target, 400) }
+                        $p = [System.Net.NetworkInformation.Ping]::new()
+                        $pTask = $p.SendPingAsync($target, 400)
+                        $idx = $i - $startNum
+                        $taskArr[$idx] = $pTask
+                        $pingTasks.Add(@{ IP = $target; Ping = $p; Task = $pTask })
                     }
                     try {
-                        $taskArr = [System.Threading.Tasks.Task[]]($pingTasks | ForEach-Object { $_.Task })
-                        if ($taskArr.Count -gt 0) {
+                        if ($taskArr.Length -gt 0) {
                             $null = [System.Threading.Tasks.Task]::WaitAll($taskArr, 1500)
                         }
                     }
@@ -189,7 +202,7 @@ Register-ApiRoute "GET" "/api/scan" {
                             }
                         }
                         catch {}
-                        try { $pt.Ping.Dispose() } catch {}
+                        try { if ($null -ne $pt.Ping) { $pt.Ping.Dispose() } } catch {}
                     }
 
                     # 見つかった機器の情報を集める。情報が取れなくても IP アドレスの一覧は返せるよう、それぞれの失敗では止めない
@@ -202,34 +215,48 @@ Register-ApiRoute "GET" "/api/scan" {
                     $macByIp = @{}
                     try { $macByIp = ConvertFrom-ArpTable -ArpOutput (& arp.exe -a | Out-String) } catch {}
                     # DNS は応答が遅いことがあるので、全台を同時に問い合わせて 1.5 秒で打ち切る
-                    $dnsTasks = @{}
+                    $dnsTasks = [System.Collections.Generic.List[System.Threading.Tasks.Task]]::new()
+                    $dnsTaskByIp = @{}
                     foreach ($scanIp in $ipList) {
-                        try { $dnsTasks[$scanIp] = [System.Net.Dns]::GetHostEntryAsync($scanIp) } catch {}
+                        try {
+                            $dTask = [System.Net.Dns]::GetHostEntryAsync($scanIp)
+                            $dnsTasks.Add($dTask)
+                            $dnsTaskByIp[$scanIp] = $dTask
+                        } catch {}
                     }
                     try {
-                        if ($dnsTasks.Count -gt 0) { $null = [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($dnsTasks.Values), 1500) }
+                        if ($dnsTasks.Count -gt 0) { $null = [System.Threading.Tasks.Task]::WaitAll($dnsTasks.ToArray(), 1500) }
                     } catch {}
 
-                    $hosts = foreach ($scanIp in $ipList) {
+                    $hosts = [System.Collections.Generic.List[hashtable]]::new($ipList.Length)
+                    foreach ($scanIp in $ipList) {
                         $dnsName = ""
                         try {
-                            $dnsTask = $dnsTasks[$scanIp]
-                            if ($dnsTask -and $dnsTask.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion -and $dnsTask.Result.HostName -ne $scanIp) { $dnsName = $dnsTask.Result.HostName }
+                            $dnsTask = $dnsTaskByIp[$scanIp]
+                            if ($null -ne $dnsTask -and $dnsTask.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion -and $dnsTask.Result.HostName -ne $scanIp) { $dnsName = $dnsTask.Result.HostName }
                         } catch {}
                         $snmp = $snmpInfo[$scanIp]
                         $description = if ($snmp) { $snmp.Description } else { "" }
-                        @{
+                        $hosts.Add(@{
                             ip   = $scanIp
                             name = if ($snmp -and $snmp.Name) { $snmp.Name } else { $dnsName }
                             mac  = if ($macByIp.ContainsKey($scanIp)) { $macByIp[$scanIp] } else { "" }
                             kind = Get-ScanDeviceHint -SnmpDescription $description -Ttl $ttlByIp[$scanIp]
-                        }
+                        })
                     }
 
-                    Write-JsonResponse $respRef @{ activeIps = $ipList; hosts = @($hosts) }
+                    Write-JsonResponse $respRef @{ activeIps = $ipList; hosts = $hosts.ToArray() }
                 }
                 catch {
                     Write-JsonResponse $respRef @{ error = "Scan failed: $($_.Exception.Message)" } 500
+                }
+                finally {
+                    # 途中で失敗しても、Ping の部品 (中で通信の口を持っている) を必ず閉じる。2 回閉じても問題はない
+                    if ($null -ne $pingTasks) {
+                        foreach ($pt in $pingTasks) {
+                            try { if ($null -ne $pt.Ping) { $pt.Ping.Dispose() } } catch {}
+                        }
+                    }
                 }
             }
             continue
@@ -287,7 +314,7 @@ Register-ApiRoute "GET" "/api/traceroute" {
                 }
 
                 Write-JsonResponse $respRef @{ hops = $hops.ToArray(); reached = $reached }
-}
+            }
             catch {
                 Write-JsonResponse $respRef @{ error = "Traceroute failed: $($_.Exception.Message)" } 500
             }
@@ -300,14 +327,14 @@ Register-ApiRoute "GET" "/api/traceroute" {
 }
 
 Register-ApiRoute "GET" "/api/web-check" {
-    # 【Web サイトと SSL 証明書の確認】入力: ?url=確認先  結果: Check-WebAndSslEndpoint の内容 / url が無いとき 400
+    # 【Web サイトと SSL 証明書の確認】入力: ?url=確認先  結果: Test-WebAndSslEndpoint の内容 / url が無いとき 400
     $targetUrl = $request.QueryString["url"]
     if ($targetUrl) {
         # 応答の遅いURLだと最大4秒待つため、HTTP受付ループを止めないよう別スレッドで実行
         Start-BackgroundScript -ArgumentList @($response, $targetUrl) -ScriptBlock {
             param($response, $targetUrl)
             try {
-                $res = Check-WebAndSslEndpoint -url $targetUrl
+                $res = Test-WebAndSslEndpoint -url $targetUrl
                 Write-JsonResponse $response $res
             }
             catch {

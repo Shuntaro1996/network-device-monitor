@@ -470,6 +470,15 @@ ContentsStart("Connecting Wireless LAN Access Point Information");
         $r.Bssid | Should Be "AA:BB:CC:DD:EE:FF"
     }
 
+    # ページでは SSID の中の「"」が「\"」と書かれる。以前は「"」で読み取りが途中で切れ、OBR の状態が「見つからない」になっていた
+    It 'エスケープした二重引用符 (\") を含む SSID でも読み取れること' {
+        $r = ConvertFrom-ObrStatusHtml -Html 'var stainfo = {ssid:"AP\"Q\"(AA:BB:CC:DD:EE:FF)",chan:"36",signal:-55,txbitrate:"866 Mbit/s"};'
+        $r.Found | Should Be $true
+        $r.Ssid | Should Be 'AP\"Q\"'
+        $r.Bssid | Should Be "AA:BB:CC:DD:EE:FF"
+        $r.SignalDbm | Should Be -55
+    }
+
     It "無線状態の履歴を CSV に追記でき、SSID の数式は実行されない形で保存されること" {
         $dir = Join-Path ([System.IO.Path]::GetTempPath()) "NDM_ObrHistory_$(Get-Random)"
         New-Item -ItemType Directory -Path $dir -Force | Out-Null

@@ -278,7 +278,7 @@ flowchart LR
 | `group` | `string` | `""` | No | 所属グループ名（トポロジー図で同一グループの背景円を描画） |
 | `enabled` | `boolean` | `true` | No | 監視有効フラグ（`false` の場合は監視一時停止） |
 | `image` | `string` | `""` | No | アイコン種別（`router`, `switch`, `server`, `pc`, `printer`, `ap`, `camera`, `power`, `bridge`, またはアップロード画像URL） |
-| `connectedTo` | `string` | `""` | No | 親ノードのIPアドレス（カンマ区切りで複数指定可能）。トポロジー図でエッジを結ぶ |
+| `connectedTo` | `string` | `""` | No | 親ノードのIPアドレス（カンマ区切りで複数指定可能）。トポロジー図でエッジを結ぶ（通信は両方向のため、エッジに矢印は付けない） |
 | `uplinkPort` | `string` | `""` | No | 最初の親ノードの、この機器がつながっているポートの番号（ifIndex）。画面で手動で選んだときだけ入る。空は自動（親の MAC アドレス表から探す）。最初の親が変わると空に戻す（§3.7.1） |
 | `x`, `y` | `number` | `null` | No | トポロジー図上の固定座標（ドラッグ配置保存時） |
 | `mac` | `string` | `""` | No | 機器のMACアドレス |
@@ -687,12 +687,12 @@ Ping監視Runspace（`$pingScript`）内で、約10秒周期でOSの近隣キャ
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/devices` | 登録機器一覧（`devices.json`）の取得 | スナップショット読込 |
 | `POST`| `/api/device` | 単一機器の新規追加 | `DevicesLock` 排他制御 |
-| `POST`| `/api/devices/bulk` | 複数機器の一括追加・更新（送られた項目だけ更新し、省略した項目は登録済みの値を保つ。CSV インポートも使用） | `DevicesLock` 排他制御 |
+| `POST`| `/api/devices/bulk` | 複数機器の一括追加・更新（送られた項目だけ更新し、省略した項目は登録済みの値を保つ。中身に問題がある行は飛ばし、その数を結果の `skipped` で返す。CSV インポートも使用） | `DevicesLock` 排他制御 |
 | `POST`| `/api/device/edit` | 機器設定の編集（IP変更、アイコン、接続先等） | `DevicesLock` 排他制御 |
 | `POST`| `/api/device/toggle` | 単一機器の監視有効/無効の切り替え | `DevicesLock` 排他制御 |
 | `POST`| `/api/device/upload-image` | 機器アイコン用画像のアップロード（png/jpg/gif/webp/bmp/ico のみ・10MB まで。ファイル名は `X-File-Name` に URL エンコードして渡す） | ファイル保存 (`public/uploads`) |
 | `POST`| `/api/devices/delete` | 機器の削除および関連履歴CSVのクリーンアップ | `DevicesLock` 排他制御 |
-| `POST`| `/api/devices/reorder` | 機器の並び順（表示順序）の保存 | `DevicesLock` 排他制御 |
+| `POST`| `/api/devices/reorder` | 機器の並び順（表示順序）の保存。管理画面の行のドラッグと「グループ内を並べ替え」（名前順・種類順・IP アドレス順。`app.js` の `sortDevicesWithinGroups`）の両方がこれで保存する。グループの並び順と所属グループは変えずに送る | `DevicesLock` 排他制御 |
 | `POST`| `/api/devices/positions`| トポロジー図上の座標（x, y）の一括保存 | `DevicesLock` 排他制御 |
 | `POST`| `/api/devices/bulk-action`| 選択機器の一括操作（`action`: `pause`・`disable` / `resume`・`enable` / `delete` / `change-group`。知らない名前は 400） | `DevicesLock` 排他制御 |
 | `GET` | `/api/reports/compare` | 期間の比較。`fromA` / `toA` / `fromB` / `toB`（`yyyy-MM-dd`）の 2 つの期間について、各監視記録の `_checkpoint.json` を機器ごとに集計して返す。日付が不正なときは 400 | 別スレッドで集計（`PeriodCompare.psm1`） |
@@ -723,6 +723,7 @@ Ping監視Runspace（`$pingScript`）内で、約10秒周期でOSの近隣キャ
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/config` | 現在のシステム設定取得 | 即時応答 |
 | `POST`| `/api/config` | システム設定の更新（周期、閾値、通知先等） | 即時反映 & JSON保存 |
+| `POST`| `/api/topology/group-frames` | 構成図のグループの枠を手で決めた大きさの保存。本文は `{ frames: { "グループ名": { x, y, w, h } } }` で、届いた一覧で丸ごと置き換える（空の `{}` ですべて自動の大きさに戻る）。値は `ConvertTo-GroupFrameTable` で確かめ、正しくない項目は捨てる。`frames` が無いと `400`、保存の失敗は `500` | 即時反映 & config.json の `groupFrames` に保存 |
 | `GET` | `/api/config/export` | 設定＋機器情報のフルバックアップJSON生成・ダウンロード | 即時ダウンロード |
 | `POST`| `/api/config/import` | バックアップJSONからの完全リストア | `DevicesLock` 排他制御 |
 | `GET` | `/api/snapshots/list` | 自動/手動作成された機器構成スナップショット一覧 | 即時応答 |
@@ -763,6 +764,7 @@ Ping監視Runspace（`$pingScript`）内で、約10秒周期でOSの近隣キャ
 | `POST`| `/api/system/install-module` | 不足モジュール（`SNMP` のみ）の自動インストール実行 |
 | `POST`| `/api/system/cleanup-reports` | 指定日数を超えた古いレポート・ログの一括パージ |
 | `GET` | `/api/syslog` | 受信済み Syslog イベント一覧取得（リングバッファ最大500件） |
+| `GET` | `/api/ntp/status` | この PC の NTP サーバー（Windows Time サービス）の状態。`NtpServer.psm1` の `Get-NtpServerStatus` を別スレッドで実行し、`active`（サービスが動作中・`NtpServer` の `Enabled` = 1・ファイアウォールの許可ありの 3 つがそろう）、`ntpServerEnabled`、`announceFlags`、`serviceStatus`、`serviceStartType`、`firewallRule`、`source`・`lastSync`（`w32tm /query /status` の 7・8 行目。言語に左右されないよう順番で読む）、`addresses`（127.x と 169.254.x を除く IPv4）を返す。読むだけで、設定は変えない（変更は管理者として実行する `tools\Set-NtpServer.ps1` だけ） |
 | `POST`| `/api/syslog/clear` | 受信済み Syslog の一覧のクリア |
 | `GET` | `/api/ip-conflicts` | 検出中のIPアドレス競合（MACアドレス不一致・急変）情報一覧取得 |
 | `GET` | `/api/audit-logs` | 操作監査ログ（`audit.log`）の取得 |
@@ -789,12 +791,14 @@ Ping監視Runspace（`$pingScript`）内で、約10秒周期でOSの近隣キャ
   * グループ別タブ切り替え、機器ステータスカード一覧、ヒートマップタイムライン、Chart.js 遅延推移グラフ、サマリー統計。
 * **システムトポロジー画面 (`view-topology`)**:
   * Vis-network による Packet Tracer 風グラフィカル結線図、ドラッグ＆ドロップ接続、右クリックコンテキストメニュー、機器詳細編集モーダル。
+  * **グループの枠**: ふだんは中の機器がちょうど収まる大きさ（自動の枠）。枠の端（上下左右・四隅、画面上で 8px の幅）をドラッグすると大きさを変えられ、`config.json` の `groupFrames`（`/api/topology/group-frames`）に保存する。描く枠は「手で決めた枠」と「自動の枠」の両方を囲む最小の長方形なので、自動の枠より小さくはならず、機器を枠の外へ動かすとその分だけ広がる。[Alt] でのグループの移動では枠も一緒に動く。「階層ツリー整列」ですべての枠を自動の大きさに戻す。計算は `app.js` の `computeGroupRects`。
 * **IPerf3 計測画面 (`view-iperf`)**:
   * サーバー/クライアント切り替え、リアルタイム折れ線グラフ、コンソールリアルタイムストリーミング出力、設定プリセット。
 * **Syslog / 監査ログ画面 (`view-syslog`)**:
   * ファシリティ/セベリティ色分けテーブル、リアルタイム受信、フィルタリング検索。
 * **機器・システム管理画面 (`view-manage`)**:
   * 機器一覧テーブル、CSV/JSON一括インポート・エクスポート、監視パラメータ設定、通知先設定。
+  * **グループ内の並べ替え**: 一覧の上のボタンで、グループの中の機器を名前順（`Intl.Collator('ja', { numeric: true })`。漢字は読みではなく文字コードの順になる）・種類順（`DEVICE_TYPE_SORT_ORDER`: cloud → router/switch → bridge → ap → server → camera → decoder → controller → pc → その他、同じ種類は名前順）・IP アドレス順（4 つの数を順に比較）に並べ替え、確認のあと登録順として保存する（表示だけの切り替えではない）。行のドラッグでの並べ替えも引き続き使える。
 * **文字の大きさ (読みやすさ)**: 基準の文字は 17px（`html { font-size: 106.25% }`）。文字と余白は主に `rem` で書くので、基準を変えると全体のつり合いを保ったまま大きさが変わる。補足の文字も 0.72rem（約 12px）未満にはしない（`style.css` の末尾「読みやすさの調整」）。グラフの目盛りと凡例は 11〜12px。機器の詳細の画面は最大幅 1120px で、タブは折り返して全部を表示する。
 
 ---
@@ -824,7 +828,7 @@ flowchart TD
 
 1. **動的 SVG ノード生成 (`createNodeSvg`)**:
    各ノードは HTML5 インライン SVG として動的にレンダリングされます。機器種別アイコン、生存状態カラーリング（緑：正常 / 黄：高遅延・注意 / 赤：オフライン / 灰：停止中）、通信量バッジ（Tx/Rx Mbps）、遅延バッジが単一のSVG画像としてVis-networkに提供されます。
-   通信量の文字は 10.5、線の真ん中の数字は 13px。線の数字は親のポートの値（`uplink`、§3.7.1）を優先し、なければ子の機器（`from`）の Tx / Rx を使う。親の機器全体の値では補わない（全ポートの合計で、線 1 本の量ではないため）。カード・ノード・線の数字は `formatTrafficRate` / `formatMbps` で同じ桁に丸める。
+   通信量の文字は 10.5。線の真ん中の数字は、機器の名前・応答時間と同じ大きさに見えるよう 20px（SVG の font-size 11 × 描画の横幅 220 / SVG の横幅 120。`app.js` の `badgeFontPx`）で、札の高さと余白も文字に合わせて決める。線の数字は親のポートの値（`uplink`、§3.7.1）を優先し、なければ子の機器（`from`）の Tx / Rx を使う。親の機器全体の値では補わない（全ポートの合計で、線 1 本の量ではないため）。カード・ノード・線の数字は `formatTrafficRate` / `formatMbps` で同じ桁に丸める。
 2. **Cisco Packet Tracer 風 グループ背景円**:
    Vis-network の `beforeDrawing` イベントフックを使用し、同一 `group` に属するノード群の重心座標 $(c_x, c_y)$ と最大半径 $R$ をリアルタイム計算して、半透明のカラーサークルとグループラベルを描画します。
 3. **差分レンダリングキャッシュ**:
@@ -1065,6 +1069,12 @@ NetworkDeviceMonitor/
     │   ├── Monitor-SingleDevice.ps1 # 1 台分の監視ウィンドウ
     │   ├── Stop-All.bat            # 監視ウィンドウを一括終了 (同じフォルダに .stop_signal を置く)
     │   ├── Service-Setup.bat       # 自動起動の登録
+    │   ├── Enable-NtpServer.bat / Disable-NtpServer.bat # この PC を NTP サーバーにする / やめる (Shift_JIS)
+    │   ├── Set-NtpServer.ps1       # 上の 2 つの本体 (管理者として起動し直し、変える内容を表示して確認してから変える)
+    │   │                           #   有効: W32Time の NtpServer の Enabled=1・AnnounceFlags=5 (閉じたネットワークでも自分の時計で配る)・
+    │   │                           #         LocalClockDispersion=0 (自分の時計で配るとき誤差の見込みを 0 秒と伝え、ntpd / chrony 系の機器に断られないように。初期値 10 秒)・
+    │   │                           #         サービスを自動起動・ファイアウォールで UDP 123 の受信を LocalSubnet だけ許可 (全プロファイル)
+    │   │                           #   やめる: system\backups\ntp_server_backup.json に残した元の値に戻す (無ければ Windows の初期値)
     │   └── Start-BandwidthServer.ps1 # 帯域計測の受け側を起動
     ├── docs/                 # 資料
     │   ├── SPECIFICATION.md        # システム完全技術仕様書 (本書)

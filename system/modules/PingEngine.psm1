@@ -12,6 +12,11 @@
 # - 判定を変えると、画面の色と通知の両方が変わります。テストは tests/Monitor.Tests.ps1 の 2 と 7 です。
 # ==============================================================================
 
+$script:ArpLineRegex = [System.Text.RegularExpressions.Regex]::new(
+    '^\s*(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})\s',
+    [System.Text.RegularExpressions.RegexOptions]::Multiline
+)
+
 function Test-TcpPortEndpoint {
     <#
     .SYNOPSIS
@@ -44,7 +49,8 @@ function Test-TcpPortEndpoint {
 
     # TcpClient の Connect は相手が応答しないと長く待つので、BeginConnect と WaitOne で待ち時間を TimeoutMs に抑える
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $client = New-Object System.Net.Sockets.TcpClient
+    $client = [System.Net.Sockets.TcpClient]::new()
+    $asyncResult = $null
     try {
         $asyncResult = $client.BeginConnect($IP, $Port, $null, $null)
         $waitSuccess = $asyncResult.AsyncWaitHandle.WaitOne($TimeoutMs, $false)
@@ -62,7 +68,13 @@ function Test-TcpPortEndpoint {
         $sw.Stop()
         $res.Error = $_.Exception.Message
     } finally {
-        try { $client.Close(); $client.Dispose() } catch {}
+        if ($null -ne $asyncResult -and $null -ne $asyncResult.AsyncWaitHandle) {
+            try { $asyncResult.AsyncWaitHandle.Dispose() } catch {}
+        }
+        if ($null -ne $client) {
+            try { $client.Close() } catch {}
+            try { $client.Dispose() } catch {}
+        }
     }
     return $res
 }
@@ -101,23 +113,14 @@ function Evaluate-DeviceStatus {
     if (-not $isSuccess) {
         if ($consecutiveFails -ge $consecutiveFailThresh) {
             return "Failed"   # 重大障害 (Critical)
-        } else {
-            return "Warning"  # 単発パケロス / 初期瞬断 (Warning)
         }
+        return "Warning"      # 単発パケロス / 初期瞬断 (Warning)
     }
 
-    # 応答成功時: 遅延が警告閾値を超過していれば Warning
-    if ($latencyWarningMs -gt 0 -and $latencyMs -gt $latencyWarningMs) {
-        return "Warning"
-    }
-
-    # パケット損失率が警告閾値を超過していれば Warning（回線品質劣化）
-    if ($lossWarningThreshPercent -gt 0 -and $packetLossRate -ge $lossWarningThreshPercent) {
-        return "Warning"
-    }
-
-    # ジッターが警告閾値を超過していれば Warning（パケット揺らぎ・輻輳検知）
-    if ($jitterWarningThreshMs -gt 0 -and $jitterMs -ge $jitterWarningThreshMs) {
+    # 応答成功時: 遅延・損失率・ジッターのいずれかが警告閾値を超過していれば Warning
+    if (($latencyWarningMs -gt 0 -and $latencyMs -gt $latencyWarningMs) -or
+        ($lossWarningThreshPercent -gt 0 -and $packetLossRate -ge $lossWarningThreshPercent) -or
+        ($jitterWarningThreshMs -gt 0 -and $jitterMs -ge $jitterWarningThreshMs)) {
         return "Warning"
     }
 
@@ -140,8 +143,11 @@ function ConvertFrom-ArpTable {
     param([string]$ArpOutput)
 
     $table = @{}
-    foreach ($match in [regex]::Matches([string]$ArpOutput, '(?m)^\s*(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})\s')) {
-        $table[$match.Groups[1].Value] = $match.Groups[2].Value.ToLower()
+    if ([string]::IsNullOrWhiteSpace($ArpOutput)) { return $table }
+
+    $matches = $script:ArpLineRegex.Matches($ArpOutput)
+    foreach ($m in $matches) {
+        $table[$m.Groups[1].Value] = $m.Groups[2].Value.ToLowerInvariant()
     }
     return $table
 }

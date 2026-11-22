@@ -32,8 +32,12 @@ function Initialize-SnmpLibrary {
 }
 
 # ── 2. Web / SSL証明書チェック ─────────────────────────────────────────────
+# 名前の注意: 以前は Check-WebAndSslEndpoint という名前だった。「Check」は PowerShell が決めている動詞の一覧
+# (Get-Verb で見られる) に無いので、このモジュールを読み込むたびに「承認されていない動詞」の警告が画面に出ていた。
+# 別スレッド群への読み込み ($iss.ImportPSModule) には警告を止める指定 (-DisableNameChecking) が無いため、
+# 一覧にある動詞「Test」(確かめる) に名前を変えた。関数を足すときも、Get-Verb にある動詞を使うこと
 
-function Check-WebAndSslEndpoint {
+function Test-WebAndSslEndpoint {
     <#
     .SYNOPSIS
         URL に接続して、応答と SSL 証明書の残り日数を確認します。
@@ -243,18 +247,18 @@ function Invoke-SnmpGetUnified {
             $response = [Lextm.SharpSnmpLib.Messaging.SnmpMessageExtension]::GetResponse($request, $Timeout, $endpoint, $registry)
             $resVars = [Lextm.SharpSnmpLib.Messaging.SnmpMessageExtension]::Variables($response)
             
-            $result = @()
+            $result = [System.Collections.Generic.List[PSCustomObject]]::new()
             foreach ($v in $resVars) {
-                $result += New-Object PSObject -Property @{
-                    OID = $v.Id.ToString()
+                $result.Add([PSCustomObject]@{
+                    OID  = $v.Id.ToString()
                     Data = $v.Data.ToString()
-                }
+                })
             }
-            return $result
+            return $result.ToArray()
         } else {
-            $variableList = New-Object Collections.Generic.List[Lextm.SharpSnmpLib.Variable]
+            $variableList = [System.Collections.Generic.List[Lextm.SharpSnmpLib.Variable]]::new()
             foreach ($oid in $Oids) {
-                $variableList.Add($(New-Object Lextm.SharpSnmpLib.ObjectIdentifier $oid))
+                $variableList.Add([Lextm.SharpSnmpLib.Variable]::new([Lextm.SharpSnmpLib.ObjectIdentifier]::new($oid)))
             }
             $versionEnum = if ($Version -eq "V1" -or $Version -eq "v1") { [Lextm.SharpSnmpLib.VersionCode]::V1 } else { [Lextm.SharpSnmpLib.VersionCode]::V2 }
             $message = [Lextm.SharpSnmpLib.Messaging.Messenger]::Get(
@@ -264,14 +268,14 @@ function Invoke-SnmpGetUnified {
                 $variableList, 
                 $Timeout
             )
-            $result = @()
+            $result = [System.Collections.Generic.List[PSCustomObject]]::new()
             foreach ($v in $message) {
-                $result += New-Object PSObject -Property @{
-                    OID = $v.Id.ToString()
+                $result.Add([PSCustomObject]@{
+                    OID  = $v.Id.ToString()
                     Data = $v.Data.ToString()
-                }
+                })
             }
-            return $result
+            return $result.ToArray()
         }
     } catch {
         return @()
@@ -286,6 +290,13 @@ function Invoke-SnmpWalkUnified {
         OID と Data を持つオブジェクトの配列。失敗すると空の配列を返し、例外にはしません。
     .NOTES
         引数と認証の扱いは Invoke-SnmpGetUnified と同じです。v3 の設定を直すときは両方を直してください。
+        【返し方の注意 (Get と Walk の両方)】結果は「return $result.ToArray()」で、1 行ずつ返す形にしています。
+        「return ,$result.ToArray()」(先頭にカンマ) に変えないでください。カンマを付けると配列がまるごと 1 個として返り、
+        呼び出し側の @(...) が「全部の行をまとめた 1 件」になります。すると foreach で 1 行ずつ読めず、
+        $row.Data が全部の値をつなげた文字列になって、通信量・MAC アドレス・隣接機器などの読み取りが壊れます
+        (Server.ps1 の Invoke-DeviceWalk は @(...) で受けています)。
+        Server.ps1 の $snmpHelpersScript にも同じ名前の関数があり、今はそちらが使われています。
+        2 つの返し方をそろえておかないと、片方を消してまとめたときに壊れます。
     #>
     param(
         [string]$IP,
@@ -311,7 +322,6 @@ function Invoke-SnmpWalkUnified {
         $endpoint = New-Object System.Net.IPEndPoint $ipAddr, $Port
         $rootOid = New-Object Lextm.SharpSnmpLib.ObjectIdentifier $OIDStart
         
-        $result = @()
         if ($Version -eq "v3") {
             $discovery = New-Object Lextm.SharpSnmpLib.Messaging.Discovery 1, 1, 1024
             $report = [Lextm.SharpSnmpLib.Messaging.SnmpMessageExtension]::GetResponse($discovery, $Timeout, $endpoint)
@@ -342,14 +352,16 @@ function Invoke-SnmpWalkUnified {
                 $report
             ) | Out-Null
 
+            $result = [System.Collections.Generic.List[PSCustomObject]]::new()
             foreach ($v in $vList) {
-                $result += New-Object PSObject -Property @{
-                    OID = $v.Id.ToString()
+                $result.Add([PSCustomObject]@{
+                    OID  = $v.Id.ToString()
                     Data = $v.Data.ToString()
-                }
+                })
             }
+            return $result.ToArray()
         } else {
-            $vList = New-Object Collections.Generic.List[Lextm.SharpSnmpLib.Variable]
+            $vList = [System.Collections.Generic.List[Lextm.SharpSnmpLib.Variable]]::new()
             $versionEnum = if ($Version -eq "V1" -or $Version -eq "v1") { [Lextm.SharpSnmpLib.VersionCode]::V1 } else { [Lextm.SharpSnmpLib.VersionCode]::V2 }
             [Lextm.SharpSnmpLib.Messaging.Messenger]::Walk(
                 $versionEnum,
@@ -361,14 +373,15 @@ function Invoke-SnmpWalkUnified {
                 [Lextm.SharpSnmpLib.Messaging.WalkMode]::WithinSubtree
             ) | Out-Null
 
+            $result = [System.Collections.Generic.List[PSCustomObject]]::new()
             foreach ($v in $vList) {
-                $result += New-Object PSObject -Property @{
-                    OID = $v.Id.ToString()
+                $result.Add([PSCustomObject]@{
+                    OID  = $v.Id.ToString()
                     Data = $v.Data.ToString()
-                }
+                })
             }
+            return $result.ToArray()
         }
-        return $result
     } catch {
         return @()
     }
@@ -587,17 +600,19 @@ function Get-SnmpSystemInfoBulk {
     $results = @{}
     if (-not $Ips -or $Ips.Count -eq 0) { return $results }
 
-    # BER 形式 (種類・長さ・中身) の 1 要素を作る。ここで作るデータは短いので、長さは 1 バイトで足りる
-    $ber = { param([int]$tag, [byte[]]$value) ,[byte[]](@($tag, $value.Length) + $value) }
-    $sysDescrOid = [byte[]](0x2B, 6, 1, 2, 1, 1, 1, 0)   # 1.3.6.1.2.1.1.1.0
-    $sysNameOid = [byte[]](0x2B, 6, 1, 2, 1, 1, 5, 0)    # 1.3.6.1.2.1.1.5.0
-    $bindOf = { param([byte[]]$oid) & $ber 0x30 ([byte[]]((& $ber 0x06 $oid) + (& $ber 0x05 ([byte[]]@())))) }
-    $bindList = [byte[]]((& $bindOf $sysDescrOid) + (& $bindOf $sysNameOid))
-    $zero = & $ber 0x02 ([byte[]](0))
-    $pdu = & $ber 0xA0 ([byte[]]((& $ber 0x02 ([byte[]](1))) + $zero + $zero + (& $ber 0x30 $bindList)))
-    $packet = & $ber 0x30 ([byte[]]((& $ber 0x02 ([byte[]](1))) + (& $ber 0x04 ([System.Text.Encoding]::ASCII.GetBytes($Community))) + $pdu))
+    # BER 形式 (種類・長さ・中身) の 1 要素を作る。インライン展開でスクリプトブロック呼び出しオーバーヘッドを排除
+    $commBytes = [System.Text.Encoding]::ASCII.GetBytes($Community)
+    $bindList = [byte[]]@(
+        0x30, 12, 0x06, 8, 0x2B, 6, 1, 2, 1, 1, 1, 0, 0x05, 0,  # 1.3.6.1.2.1.1.1.0 (sysDescr)
+        0x30, 12, 0x06, 8, 0x2B, 6, 1, 2, 1, 1, 5, 0, 0x05, 0   # 1.3.6.1.2.1.1.5.0 (sysName)
+    )
+    $pduPayload = [byte[]](@(0x02, 1, 1, 0x02, 1, 0, 0x02, 1, 0, 0x30, $bindList.Length) + $bindList)
+    $pdu = [byte[]](@(0xA0, $pduPayload.Length) + $pduPayload)
+    $commTlv = [byte[]](@(0x04, $commBytes.Length) + $commBytes)
+    $msgPayload = [byte[]](@(0x02, 1, 1) + $commTlv + $pdu)
+    $packet = [byte[]](@(0x30, $msgPayload.Length) + $msgPayload)
 
-    $client = New-Object System.Net.Sockets.UdpClient(0)
+    $client = [System.Net.Sockets.UdpClient]::new(0)
     try {
         foreach ($ip in $Ips) {
             try { $null = $client.Send($packet, $packet.Length, $ip, $Port) } catch {}
@@ -708,34 +723,49 @@ function Get-PortRateMap {
     if ($Seconds -le 0 -or $null -eq $PrevIn -or $null -eq $PrevOut -or $null -eq $CurIn -or $null -eq $CurOut) { return $null }
 
     $wrap = 4294967296.0
-    # 1 ポート分の「今回 - 前回」。前回の値がないポート (途中で増えたポートなど) は $null を返し、計算に入れない
-    $deltaOf = {
-        param($cur, $prev, $key)
-        if (-not $prev.ContainsKey($key)) { return $null }
-        $d = [double]$cur[$key] - [double]$prev[$key]
-        if ($d -lt 0) { $d += $wrap }
-        if ($d -lt 0 -or $d -gt $wrap) { $d = 0 }
-        return $d
-    }
-    $toMbps = { param($bytes) [math]::Round(($bytes * 8) / $Seconds / 1000000, 2) }
+    $sec = [double]$Seconds
+    $factor = 8.0 / $sec / 1000000.0
 
-    $dIn = @{}; $sumIn = 0.0
+    # 1 ポート分の「今回 - 前回」をインライン計算。前回の値がないポートは除外
+    $dIn = @{}
+    $sumIn = 0.0
     foreach ($k in $CurIn.Keys) {
-        $d = & $deltaOf $CurIn $PrevIn $k
-        if ($null -ne $d) { $dIn[[string]$k] = $d; $sumIn += $d }
+        if ($PrevIn.ContainsKey($k)) {
+            $d = [double]$CurIn[$k] - [double]$PrevIn[$k]
+            if ($d -lt 0.0) { $d += $wrap }
+            if ($d -lt 0.0 -or $d -gt $wrap) { $d = 0.0 }
+            $dIn[[string]$k] = $d
+            $sumIn += $d
+        }
     }
-    $dOut = @{}; $sumOut = 0.0
+
+    $dOut = @{}
+    $sumOut = 0.0
     foreach ($k in $CurOut.Keys) {
-        $d = & $deltaOf $CurOut $PrevOut $k
-        if ($null -ne $d) { $dOut[[string]$k] = $d; $sumOut += $d }
+        if ($PrevOut.ContainsKey($k)) {
+            $d = [double]$CurOut[$k] - [double]$PrevOut[$k]
+            if ($d -lt 0.0) { $d += $wrap }
+            if ($d -lt 0.0 -or $d -gt $wrap) { $d = 0.0 }
+            $dOut[[string]$k] = $d
+            $sumOut += $d
+        }
     }
 
     # 「受信 (In)」は機器がそのポートで受け取った量、「送信 (Out)」はそのポートから出した量
     $ports = @{}
     foreach ($k in $dIn.Keys) {
-        if ($dOut.ContainsKey($k)) { $ports[$k] = @{ tx = (& $toMbps $dOut[$k]); rx = (& $toMbps $dIn[$k]) } }
+        if ($dOut.ContainsKey($k)) {
+            $ports[$k] = @{
+                tx = [math]::Round([double]$dOut[$k] * $factor, 2)
+                rx = [math]::Round([double]$dIn[$k] * $factor, 2)
+            }
+        }
     }
-    return @{ tx = (& $toMbps $sumOut); rx = (& $toMbps $sumIn); ports = $ports }
+    return @{
+        tx    = [math]::Round($sumOut * $factor, 2)
+        rx    = [math]::Round($sumIn * $factor, 2)
+        ports = $ports
+    }
 }
 
 function ConvertTo-MacKey {
@@ -863,4 +893,4 @@ function Get-UplinkTraffic {
     }
 }
 
-Export-ModuleMember -Function Initialize-SnmpLibrary, New-SnmpV3PrivacyProvider, Check-WebAndSslEndpoint, Invoke-SnmpGetUnified, Invoke-SnmpWalkUnified, Get-SnmpSystemInfoBulk, ConvertFrom-SnmpTrapPacket, Get-SnmpTrapDisplay, Get-PortRateMap, ConvertTo-MacKey, Get-FdbPortMap, Get-UplinkTraffic
+Export-ModuleMember -Function Initialize-SnmpLibrary, New-SnmpV3PrivacyProvider, Test-WebAndSslEndpoint, Invoke-SnmpGetUnified, Invoke-SnmpWalkUnified, Get-SnmpSystemInfoBulk, ConvertFrom-SnmpTrapPacket, Get-SnmpTrapDisplay, Get-PortRateMap, ConvertTo-MacKey, Get-FdbPortMap, Get-UplinkTraffic

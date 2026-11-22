@@ -1,14 +1,22 @@
 ﻿# ==============================================================================
-# AccessGuard.psm1 - 蜿励￠莉倥￠縺ｦ繧医＞逶ｸ謇九°縺ｩ縺・°縺ｮ蛻､螳・# ==============================================================================
-# 縲仙・蠢・・髄縺代・邁｡蜊倥↑隗｣隱ｬ縲・# 逶｣隕悶し繝ｼ繝舌・縺ｫ螻翫＞縺滄壻ｿ｡繧偵∝・逅・☆繧句燕縺ｫ縲悟女縺台ｻ倥￠縺ｦ繧医＞逶ｸ謇九°縲阪〒謖ｯ繧雁・縺代ｋ縺溘ａ縺ｮ蛻､螳壹ｒ髮・ａ縺ｦ縺・∪縺吶・#   1. 謗･邯壼・縺後％縺ｮPC閾ｪ霄ｫ縺・(Test-ClientAddressAllowed)
-#   2. 蛻･縺ｮWeb繧ｵ繧､繝医°繧芽｣上〒蜻ｼ縺ｰ繧後※縺・↑縺・° (Test-ApiRequestAllowed)
-#   3. 蜷郁ｨ闡峨′豁｣縺励＞縺・(Get-AppAuthToken / Test-AuthTokenValid)
-#   4. Syslog / SNMP Trap 縺ｮ騾∽ｿ｡蜈・′逋ｻ骭ｲ貂医∩縺ｮ讖溷勣縺・(Test-LogSourceAllowed)
+# AccessGuard.psm1 - 受け付けてよい相手かどうかの判定
+# ==============================================================================
+# 【初心者向けの簡単な解説】
+# 監視サーバーに届いた通信を、処理する前に「受け付けてよい相手か」で振り分けるための判定を集めています。
+#   1. 接続元がこのPC自身か (Test-ClientAddressAllowed)
+#   2. 別のWebサイトから裏で呼ばれていないか (Test-ApiRequestAllowed)
+#   3. 合言葉が正しいか (Get-AppAuthToken / Test-AuthTokenValid)
+#   4. Syslog / SNMP Trap の送信元が登録済みの機器か (Test-LogSourceAllowed)
 #
-# 縲舌％縺ｮ繝｢繧ｸ繝･繝ｼ繝ｫ縺ｮ遽・峇縲・# 縺ｩ繧後ｂ縲悟､繧貞女縺大叙縺｣縺ｦ縲・壹＠縺ｦ繧医＞縺九ｒ霑斐☆縲阪□縺代〒縺吶ょｿ懃ｭ斐ｒ霑斐＠縺溘ｊ縲∬ｨ倬鹸繧呈嶌縺・◆繧翫・縺励∪縺帙ｓ縲・# 螳滄圀縺ｫ諡貞凄縺吶ｋ蜃ｦ逅・・ Server.ps1 縺ｮ蜿嶺ｻ倥・繝ｫ繝ｼ繝励↓縺ゅｊ縺ｾ縺吶・#
-# 縲仙､画峩縺吶ｋ縺ｨ縺阪・豕ｨ諢上・# - 蛻､螳壹ｒ繧・ｋ繧√ｋ縺ｨ縲√⊇縺九・PC繧・挨縺ｮ繧ｵ繧､繝医°繧画桃菴懊〒縺阪ｋ繧医≧縺ｫ縺ｪ繧翫∪縺吶・claude/CLAUDE.md 縺ｮ
-#   縲後そ繧ｭ繝･繝ｪ繝・ぅ荳翫・蜑肴署縲阪ｒ遒ｺ隱阪＠縺ｦ縺九ｉ螟画峩縺励※縺上□縺輔＞縲・# - 繝・せ繝医・ tests/Auth.Tests.ps1縲》ests/LogSource.Tests.ps1縲》ests/Monitor.Tests.ps1 縺ｧ縺吶・# ==============================================================================
-
+# 【このモジュールの範囲】
+# どれも「値を受け取って、通してよいかを返す」だけです。応答を返したり、記録を書いたりはしません。
+# 実際に拒否する処理は Server.ps1 の受付のループにあります。
+#
+# 【変更するときの注意】
+# - 判定をゆるめると、ほかのPCや別のサイトから操作できるようになります。claude/CLAUDE.md の
+#   「セキュリティ上の前提」を確認してから変更してください。
+# - テストは tests/Auth.Tests.ps1、tests/LogSource.Tests.ps1、tests/Monitor.Tests.ps1 です。
+# ==============================================================================
 function Test-ApiRequestAllowed {
     <#
     .SYNOPSIS
@@ -35,10 +43,11 @@ function Test-ApiRequestAllowed {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($Origin)) {
-        $allowed = @("http://localhost:$Port", "http://127.0.0.1:$Port", "http://[::1]:$Port")
         $normalized = $Origin.Trim().TrimEnd('/')
-        foreach ($a in $allowed) {
-            if ([string]::Equals($normalized, $a, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+        if ([string]::Equals($normalized, "http://localhost:$Port", [System.StringComparison]::OrdinalIgnoreCase) -or
+            [string]::Equals($normalized, "http://127.0.0.1:$Port", [System.StringComparison]::OrdinalIgnoreCase) -or
+            [string]::Equals($normalized, "http://[::1]:$Port", [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $true
         }
         return $false
     }
@@ -95,11 +104,11 @@ function Get-AppAuthToken {
 
     $dir = Split-Path -Parent $Path
     if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
-    $bytes = New-Object byte[] 32
+    $bytes = [byte[]]::new(32)
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-    $token = (($bytes | ForEach-Object { $_.ToString("x2") }) -join "")
-    [System.IO.File]::WriteAllText($Path, $token, (New-Object System.Text.UTF8Encoding($false)))
+    $token = [System.BitConverter]::ToString($bytes).Replace("-", "").ToLowerInvariant()
+    [System.IO.File]::WriteAllText($Path, $token, [System.Text.UTF8Encoding]::new($false))
     # Watchdog とサーバーがほぼ同時に作ったときに食い違わないよう、保存された内容を読み直して返す
     return (& $readToken)
 }

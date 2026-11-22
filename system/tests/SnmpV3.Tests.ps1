@@ -98,4 +98,45 @@ Describe "SNMPv3 の暗号化の処理が 1 か所にまとまっていること
         $server = Get-ServerSourceText -SystemDir $systemDir
         $server | Should Match '\$snmpHelpersScript = \{[^\}]*?Import-Module[^\r\n]*SnmpService\.psm1'
     }
+
+    # 「return ,配列」(先頭にカンマ) で返すと、呼び出し側の @(...) が「全部の行をまとめた 1 件」になり、
+    # foreach で 1 行ずつ読めなくなる (以前、最適化の作業でこの形に変わっていた)。
+    # 実機が無くても、返し方の形だけはソースで確かめられる
+    It "SnmpService.psm1 の Get と Walk が、結果を 1 行ずつ返す形 (先頭にカンマを付けない) であること" {
+        $service = [System.IO.File]::ReadAllText((Join-Path $systemDir "modules\SnmpService.psm1"), [System.Text.Encoding]::UTF8)
+        # 行の先頭の return だけを見る (説明のコメントに、使ってはいけない書き方として同じ文字が書いてあるため)
+        $service | Should Not Match '(?m)^\s*return\s*,\s*\$result'
+    }
+
+    # 別スレッドで実際に動くのは、Server.ps1 の $snmpHelpersScript にある同じ名前の関数 (モジュールの関数より優先される)。
+    # モジュールだけを確かめても、こちらが「return ,配列」に変わると気付けないので、こちらも確かめる。
+    # 取り出し方: Server.ps1 を実行せずに構文として読み、2 つの関数の本体の文字だけを見る
+    It "Server.ps1 の SNMP の問い合わせ (別スレッドで動く写し) も、結果を 1 行ずつ返す形であること" {
+        $tokens = $null; $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $systemDir "Server.ps1"), [ref]$tokens, [ref]$errors)
+        $funcs = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Invoke-SnmpGetUnified', 'Invoke-SnmpWalkUnified') }, $true))
+        $funcs.Count | Should Be 2
+        foreach ($f in $funcs) {
+            $f.Extent.Text | Should Not Match '(?m)^\s*return\s*,'
+            # SNMPv3 の暗号化は、共通の関数で選ぶこと (この関数は SnmpService.psm1 にある)
+            $f.Extent.Text | Should Match 'New-SnmpV3PrivacyProvider'
+        }
+    }
+
+    # 上の写しが呼ぶ New-SnmpV3PrivacyProvider は SnmpService.psm1 にしかない。時間のかかる API の処理を動かす
+    # スレッド群 ($asyncWorkerPool) にも読み込まないと、機器の詳細の SNMP 情報などが SNMPv3 の機器で失敗する
+    It "時間のかかる処理のスレッド群が、SnmpService.psm1 を読み込むこと" {
+        $serverOnly = [System.IO.File]::ReadAllText((Join-Path $systemDir "Server.ps1"), [System.Text.Encoding]::UTF8)
+        $serverOnly | Should Match '\$iss\.ImportPSModule\([^\r\n]*SnmpService\.psm1'
+    }
+
+    # 返し方の違いがどう効くかを、小さな関数で確かめる (Invoke-DeviceWalk と同じ @(...) で受ける)
+    It "1 行ずつ返す形なら、@(...) で受けたときに行の数がそのまま数えられること" {
+        $rows = { $r = [System.Collections.Generic.List[PSCustomObject]]::new(); $r.Add([PSCustomObject]@{ OID = '1'; Data = 'a' }); $r.Add([PSCustomObject]@{ OID = '2'; Data = 'b' }); return $r.ToArray() }
+        $wrapped = { $r = [System.Collections.Generic.List[PSCustomObject]]::new(); $r.Add([PSCustomObject]@{ OID = '1'; Data = 'a' }); $r.Add([PSCustomObject]@{ OID = '2'; Data = 'b' }); return , $r.ToArray() }
+        @(& $rows).Count | Should Be 2
+        @(& $rows)[0].Data | Should Be 'a'
+        # カンマを付けると 1 件になってしまう (これを防ぐのが上のテスト)
+        @(& $wrapped).Count | Should Be 1
+    }
 }

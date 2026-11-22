@@ -25,13 +25,15 @@
 # - iperf3 のオプションの安全確認 (ConvertTo-SafeIperfOptions) は IperfRunner.psm1 へ移しました。
 # ==============================================================================
 
-foreach ($moduleName in @("Secrets", "AccessGuard", "AppLog", "HttpResponse", "ConfigStore", "Prerequisites", "AppRunspace")) {
+$coreModules = @("Secrets", "AccessGuard", "AppLog", "HttpResponse", "ConfigStore", "Prerequisites", "AppRunspace")
+foreach ($moduleName in $coreModules) {
     # -Force: テストで Common.psm1 を読み込み直したときに、分けたモジュールも最新の中身で読み込み直すため
     # 1 つ読み込めなくても残りは読み込み、どれが読めなかったかを警告で知らせる。
     # (失敗で繰り返しを止めると後ろのモジュールまで読まれず、呼び出し側は -ErrorAction SilentlyContinue で
     #  読み込むことが多いので、ずっと後で「関数が見つからない」となり原因が分からなくなるため。警告はその設定でも表示される)
     try {
-        Import-Module (Join-Path $PSScriptRoot "$moduleName.psm1") -Global -Force -DisableNameChecking -ErrorAction Stop
+        $modulePath = [System.IO.Path]::Combine($PSScriptRoot, "$moduleName.psm1")
+        Import-Module -Name $modulePath -Global -Force -DisableNameChecking -ErrorAction Stop
     }
     catch {
         Write-Warning "Common.psm1: $moduleName.psm1 を読み込めませんでした: $($_.Exception.Message)"

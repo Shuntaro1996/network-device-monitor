@@ -28,7 +28,7 @@ function Read-JsonRequestBody {
         本文は 1 回しか読めないので、同じ要求で 2 回呼ばないでください。
     #>
     param([Parameter(Mandatory = $true)]$Request)
-    $reader = New-Object System.IO.StreamReader($Request.InputStream, [System.Text.Encoding]::UTF8)
+    $reader = [System.IO.StreamReader]::new($Request.InputStream, [System.Text.Encoding]::UTF8)
     $body = $reader.ReadToEnd()
     return , ($body | ConvertFrom-Json)
 }
@@ -66,7 +66,7 @@ function Get-MimeType {
     # 文字コードも HTTP ヘッダーで明示する (index.html は冒頭の長い解説コメントにより <meta charset> が
     # 先頭 1024 バイトより後ろにあり、ブラウザによっては文字コードの推定や再読み込みが起きていたため)
     param([string]$ext)
-    switch ($ext.ToLower()) {
+    switch ($ext) {
         ".html" { "text/html; charset=utf-8" }
         ".css"  { "text/css; charset=utf-8" }
         ".js"   { "application/javascript; charset=utf-8" }

@@ -128,19 +128,28 @@ function Get-PeriodComparison {
     )
     $a = Get-PeriodStats -ReportsDirectory $ReportsDirectory -From $FromA -To $ToA
     $b = Get-PeriodStats -ReportsDirectory $ReportsDirectory -From $FromB -To $ToB
-    $rows = @()
-    foreach ($ip in @(@($a.devices.Keys) + @($b.devices.Keys) | Sort-Object -Unique)) {
-        $rows += @{
+
+    $ipSet = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    if ($null -ne $a.devices) {
+        foreach ($ip in $a.devices.Keys) { [void]$ipSet.Add($ip) }
+    }
+    if ($null -ne $b.devices) {
+        foreach ($ip in $b.devices.Keys) { [void]$ipSet.Add($ip) }
+    }
+
+    $rows = [System.Collections.Generic.List[object]]::new($ipSet.Count)
+    foreach ($ip in $ipSet) {
+        $rows.Add(@{
             ip   = $ip
             name = if ($DeviceNames.ContainsKey($ip)) { $DeviceNames[$ip] } else { $ip }
-            a    = $a.devices[$ip]
-            b    = $b.devices[$ip]
-        }
+            a    = if ($null -ne $a.devices) { $a.devices[$ip] } else { $null }
+            b    = if ($null -ne $b.devices) { $b.devices[$ip] } else { $null }
+        })
     }
     return @{
         periodA = @{ from = $a.from; to = $a.to; sessions = $a.sessions; skipped = $a.skipped }
         periodB = @{ from = $b.from; to = $b.to; sessions = $b.sessions; skipped = $b.skipped }
-        devices = $rows
+        devices = $rows.ToArray()
     }
 }
 

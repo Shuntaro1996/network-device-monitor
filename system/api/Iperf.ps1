@@ -239,48 +239,79 @@ Register-ApiRoute "GET" "/api/iperf" {
                     # バイトオフセット追跡によるリアルタイム追尾ループ
                     # どこまで読んだかを覚えておき、ファイルが増えた分だけを読む。計測中も出力を少しずつ画面へ出すため
                     [long]$byteOffset = 0
-                    while (-not $proc.HasExited) {
-                        Start-Sleep -Milliseconds 200
-                        try {
-                            $fs = New-Object System.IO.FileStream(
-                                $tmpLiveLog,
-                                [System.IO.FileMode]::Open,
-                                [System.IO.FileAccess]::Read,
-                                [System.IO.FileShare]::ReadWrite)
-                            $fileLen = $fs.Length
-                            if ($fileLen -gt $byteOffset) {
-                                $null = $fs.Seek($byteOffset, [System.IO.SeekOrigin]::Begin)
-                                $readLen = [int]($fileLen - $byteOffset)
-                                $buf = New-Object byte[] $readLen
-                                $read = $fs.Read($buf, 0, $readLen)
-                                $byteOffset += $read
-                                Write-IperfChunk ([System.Text.Encoding]::UTF8.GetString($buf, 0, $read))
-                            }
-                            $fs.Close()
+                    $liveFs = $null
+                    try {
+                        if (Test-Path $tmpLiveLog) {
+                            try {
+                                $liveFs = [System.IO.FileStream]::new(
+                                    $tmpLiveLog,
+                                    [System.IO.FileMode]::Open,
+                                    [System.IO.FileAccess]::Read,
+                                    [System.IO.FileShare]::ReadWrite)
+                            } catch {}
                         }
-                        catch { try { $fs.Close() } catch {} }
-                    }
+                        while (-not $proc.HasExited) {
+                            Start-Sleep -Milliseconds 200
+                            if ($null -eq $liveFs) {
+                                if (Test-Path $tmpLiveLog) {
+                                    try {
+                                        $liveFs = [System.IO.FileStream]::new(
+                                            $tmpLiveLog,
+                                            [System.IO.FileMode]::Open,
+                                            [System.IO.FileAccess]::Read,
+                                            [System.IO.FileShare]::ReadWrite)
+                                    } catch {}
+                                }
+                                if ($null -eq $liveFs) { continue }
+                            }
+                            try {
+                                $fileLen = $liveFs.Length
+                                if ($fileLen -gt $byteOffset) {
+                                    $null = $liveFs.Seek($byteOffset, [System.IO.SeekOrigin]::Begin)
+                                    $readLen = [int]($fileLen - $byteOffset)
+                                    $buf = [byte[]]::new($readLen)
+                                    $read = $liveFs.Read($buf, 0, $readLen)
+                                    if ($read -gt 0) {
+                                        $byteOffset += $read
+                                        Write-IperfChunk ([System.Text.Encoding]::UTF8.GetString($buf, 0, $read))
+                                    }
+                                }
+                            }
+                            catch {}
+                        }
 
-                    # プロセス終了後の残りデータをフラッシュ
-                    Start-Sleep -Milliseconds 300
-                    if (Test-Path $tmpLiveLog) {
-                        try {
-                            $fs = New-Object System.IO.FileStream(
-                                $tmpLiveLog,
-                                [System.IO.FileMode]::Open,
-                                [System.IO.FileAccess]::Read,
-                                [System.IO.FileShare]::ReadWrite)
-                            $fileLen = $fs.Length
-                            if ($fileLen -gt $byteOffset) {
-                                $null = $fs.Seek($byteOffset, [System.IO.SeekOrigin]::Begin)
-                                $readLen = [int]($fileLen - $byteOffset)
-                                $buf = New-Object byte[] $readLen
-                                $read = $fs.Read($buf, 0, $readLen)
-                                Write-IperfChunk ([System.Text.Encoding]::UTF8.GetString($buf, 0, $read))
-                            }
-                            $fs.Close()
+                        # プロセス終了後の残りデータをフラッシュ
+                        Start-Sleep -Milliseconds 300
+                        if ($null -eq $liveFs -and (Test-Path $tmpLiveLog)) {
+                            try {
+                                $liveFs = [System.IO.FileStream]::new(
+                                    $tmpLiveLog,
+                                    [System.IO.FileMode]::Open,
+                                    [System.IO.FileAccess]::Read,
+                                    [System.IO.FileShare]::ReadWrite)
+                            } catch {}
                         }
-                        catch { try { $fs.Close() } catch {} }
+                        if ($null -ne $liveFs) {
+                            try {
+                                $fileLen = $liveFs.Length
+                                if ($fileLen -gt $byteOffset) {
+                                    $null = $liveFs.Seek($byteOffset, [System.IO.SeekOrigin]::Begin)
+                                    $readLen = [int]($fileLen - $byteOffset)
+                                    $buf = [byte[]]::new($readLen)
+                                    $read = $liveFs.Read($buf, 0, $readLen)
+                                    if ($read -gt 0) {
+                                        Write-IperfChunk ([System.Text.Encoding]::UTF8.GetString($buf, 0, $read))
+                                    }
+                                }
+                            }
+                            catch {}
+                        }
+                    }
+                    finally {
+                        if ($null -ne $liveFs) {
+                            try { $liveFs.Dispose() } catch {}
+                            $liveFs = $null
+                        }
                     }
                     # 最後の行が改行で終わっていなくても書き出す
                     Write-IperfChunk "`n"
@@ -667,11 +698,17 @@ Register-ApiRoute "POST" "/api/iperf/server/start" {
     }
 
     $bodyStr = ""
-    try {
-        $reader = New-Object System.IO.StreamReader($request.InputStream, $request.ContentEncoding)
-        $bodyStr = $reader.ReadToEnd()
+    if ($null -ne $request.InputStream) {
+        $reader = $null
+        try {
+            $reader = [System.IO.StreamReader]::new($request.InputStream, $request.ContentEncoding)
+            $bodyStr = $reader.ReadToEnd()
+        }
+        catch {}
+        finally {
+            if ($null -ne $reader) { $reader.Dispose() }
+        }
     }
-    catch {}
 
     # 注意: $port は監視画面のHTTPポート (8081) を保持するスクリプト全体の変数のため別名にする
     # (以前は $port = 5201 で上書きし、iperf3 サーバー起動後は画面からの操作が「外部サイトからの要求」として拒否されていた)
@@ -749,68 +786,98 @@ Register-ApiRoute "POST" "/api/iperf/server/start" {
                 }
 
                 [long]$byteOffset = 0
-                # /api/iperf/server/stop が Running を false にするか、iperf3 が終わるまで、増えた出力を読み続ける
-                while (-not $proc.HasExited -and $sync.IperfServerState.Running) {
-                    Start-Sleep -Milliseconds 300
-                    if (-not (Test-Path $tmpLiveLog)) { continue }
-                    try {
-                        $fs = New-Object System.IO.FileStream(
-                            $tmpLiveLog,
-                            [System.IO.FileMode]::Open,
-                            [System.IO.FileAccess]::Read,
-                            [System.IO.FileShare]::ReadWrite)
-                        $fileLen = $fs.Length
-                        if ($fileLen -gt $byteOffset) {
-                            $null = $fs.Seek($byteOffset, [System.IO.SeekOrigin]::Begin)
-                            $readLen = [int]($fileLen - $byteOffset)
-                            $buf = New-Object byte[] $readLen
-                            $read = $fs.Read($buf, 0, $readLen)
-                            $byteOffset += $read
-                            $chunk = [System.Text.Encoding]::UTF8.GetString($buf, 0, $read)
-                            foreach ($ln in ($chunk -split "`n")) {
-                                $trimmed = $ln.TrimEnd("`r")
-                                if ($trimmed) {
-                                    $nowTs = Get-Date -Format "HH:mm:ss"
-                                    $fl = "[$nowTs] $trimmed"
-                                    $sync.IperfServerState.Output += $fl + "`n"
-                                    Write-ServerLog $fl
+                $liveFs = $null
+                try {
+                    if (Test-Path $tmpLiveLog) {
+                        try {
+                            $liveFs = [System.IO.FileStream]::new(
+                                $tmpLiveLog,
+                                [System.IO.FileMode]::Open,
+                                [System.IO.FileAccess]::Read,
+                                [System.IO.FileShare]::ReadWrite)
+                        } catch {}
+                    }
+                    # /api/iperf/server/stop が Running を false にするか、iperf3 が終わるまで、増えた出力を読み続ける
+                    while (-not $proc.HasExited -and $sync.IperfServerState.Running) {
+                        Start-Sleep -Milliseconds 300
+                        if ($null -eq $liveFs) {
+                            if (Test-Path $tmpLiveLog) {
+                                try {
+                                    $liveFs = [System.IO.FileStream]::new(
+                                        $tmpLiveLog,
+                                        [System.IO.FileMode]::Open,
+                                        [System.IO.FileAccess]::Read,
+                                        [System.IO.FileShare]::ReadWrite)
+                                } catch {}
+                            }
+                            if ($null -eq $liveFs) { continue }
+                        }
+                        try {
+                            $fileLen = $liveFs.Length
+                            if ($fileLen -gt $byteOffset) {
+                                $null = $liveFs.Seek($byteOffset, [System.IO.SeekOrigin]::Begin)
+                                $readLen = [int]($fileLen - $byteOffset)
+                                $buf = [byte[]]::new($readLen)
+                                $read = $liveFs.Read($buf, 0, $readLen)
+                                if ($read -gt 0) {
+                                    $byteOffset += $read
+                                    $chunk = [System.Text.Encoding]::UTF8.GetString($buf, 0, $read)
+                                    foreach ($ln in ($chunk -split "`n")) {
+                                        $trimmed = $ln.TrimEnd("`r")
+                                        if ($trimmed) {
+                                            $nowTs = Get-Date -Format "HH:mm:ss"
+                                            $fl = "[$nowTs] $trimmed"
+                                            $sync.IperfServerState.Output += $fl + "`n"
+                                            Write-ServerLog $fl
+                                        }
+                                    }
                                 }
                             }
                         }
-                        $fs.Close()
+                        catch {}
                     }
-                    catch { try { $fs.Close() } catch {} }
-                }
 
-                # 残りデータの吸い出し
-                Start-Sleep -Milliseconds 200
-                if (Test-Path $tmpLiveLog) {
-                    try {
-                        $fs = New-Object System.IO.FileStream(
-                            $tmpLiveLog,
-                            [System.IO.FileMode]::Open,
-                            [System.IO.FileAccess]::Read,
-                            [System.IO.FileShare]::ReadWrite)
-                        $fileLen = $fs.Length
-                        if ($fileLen -gt $byteOffset) {
-                            $null = $fs.Seek($byteOffset, [System.IO.SeekOrigin]::Begin)
-                            $readLen = [int]($fileLen - $byteOffset)
-                            $buf = New-Object byte[] $readLen
-                            $read = $fs.Read($buf, 0, $readLen)
-                            $chunk = [System.Text.Encoding]::UTF8.GetString($buf, 0, $read)
-                            foreach ($ln in ($chunk -split "`n")) {
-                                $trimmed = $ln.TrimEnd("`r")
-                                if ($trimmed) {
-                                    $nowTs = Get-Date -Format "HH:mm:ss"
-                                    $fl = "[$nowTs] $trimmed"
-                                    $sync.IperfServerState.Output += $fl + "`n"
-                                    Write-ServerLog $fl
+                    # 残りデータの吸い出し
+                    Start-Sleep -Milliseconds 200
+                    if ($null -eq $liveFs -and (Test-Path $tmpLiveLog)) {
+                        try {
+                            $liveFs = [System.IO.FileStream]::new(
+                                $tmpLiveLog,
+                                [System.IO.FileMode]::Open,
+                                [System.IO.FileAccess]::Read,
+                                [System.IO.FileShare]::ReadWrite)
+                        } catch {}
+                    }
+                    if ($null -ne $liveFs) {
+                        try {
+                            $fileLen = $liveFs.Length
+                            if ($fileLen -gt $byteOffset) {
+                                $null = $liveFs.Seek($byteOffset, [System.IO.SeekOrigin]::Begin)
+                                $readLen = [int]($fileLen - $byteOffset)
+                                $buf = [byte[]]::new($readLen)
+                                $read = $liveFs.Read($buf, 0, $readLen)
+                                if ($read -gt 0) {
+                                    $chunk = [System.Text.Encoding]::UTF8.GetString($buf, 0, $read)
+                                    foreach ($ln in ($chunk -split "`n")) {
+                                        $trimmed = $ln.TrimEnd("`r")
+                                        if ($trimmed) {
+                                            $nowTs = Get-Date -Format "HH:mm:ss"
+                                            $fl = "[$nowTs] $trimmed"
+                                            $sync.IperfServerState.Output += $fl + "`n"
+                                            Write-ServerLog $fl
+                                        }
+                                    }
                                 }
                             }
                         }
-                        $fs.Close()
+                        catch {}
                     }
-                    catch { try { $fs.Close() } catch {} }
+                }
+                finally {
+                    if ($null -ne $liveFs) {
+                        try { $liveFs.Dispose() } catch {}
+                        $liveFs = $null
+                    }
                 }
 
                 if (-not $proc.HasExited) {

@@ -112,7 +112,7 @@ Register-ApiRoute "GET" "/api/device/snmp-details" {
                         # Interfaces Table
                         # ポートの一覧: まず番号の一覧を読み、番号ごとに名前・状態・速度などを 1 つずつ問い合わせる
                         $ifIndexes = Invoke-SnmpWalk -IP $ipRef -Community $community -OID "1.3.6.1.2.1.2.2.1.1" -Version V2 -TimeOut 1000 -ErrorAction SilentlyContinue
-                        $ifTable = @()
+                        $ifTable = [System.Collections.Generic.List[hashtable]]::new()
                         foreach ($row in $ifIndexes) {
                             $idx = $row.Data
                             if ($idx) {
@@ -142,7 +142,7 @@ Register-ApiRoute "GET" "/api/device/snmp-details" {
                                     $currentBw = "Tx: $($syncHash.Traffic[$ipRef].tx) / Rx: $($syncHash.Traffic[$ipRef].rx) Mbps"
                                 }
                                 
-                                $ifTable += @{
+                                $ifTable.Add(@{
                                     index       = $idx
                                     name        = if ($ifName -and $ifName -ne "Null") { $ifName } else { $ifDesc }
                                     adminStatus = if ($admin -eq "1") { "up" } else { "down" }
@@ -153,14 +153,14 @@ Register-ApiRoute "GET" "/api/device/snmp-details" {
                                     inErrors    = $inErrors
                                     outErrors   = $outErrors
                                     bandwidth   = $currentBw
-                                }
+                                })
                             }
                         }
                         
                         # Routing Table
                         # 経路表 (宛先ごとに、次にどこへ渡すかの一覧)。type と proto は番号で届くので、読める名前に直す
                         $routeRows = Invoke-SnmpWalk -IP $ipRef -Community $community -OID ".1.3.6.1.2.1.4.21.1.1" -Version V2 -TimeOut 1000 -ErrorAction SilentlyContinue
-                        $routingTable = @()
+                        $routingTable = [System.Collections.Generic.List[hashtable]]::new()
                         foreach ($rRow in $routeRows) {
                             $dest = $rRow.Data
                             if ($dest -and $dest -ne "Null") {
@@ -196,21 +196,21 @@ Register-ApiRoute "GET" "/api/device/snmp-details" {
                                     default { "static" }
                                 }
                                 
-                                $routingTable += @{
+                                $routingTable.Add(@{
                                     destination = $dest
                                     nextHop     = $nextHop
                                     mask        = $mask
                                     interface   = $ifIndex
                                     type        = $typeStr
                                     proto       = $protoStr
-                                }
+                                })
                             }
                         }
                         
                         # ARP Table
                         # ARP 表 (IP アドレスと MAC アドレスの対応表)。OID の末尾が「ポート番号.IP アドレス」になっているので、そこからポートを取り出す
                         $arpRows = Invoke-SnmpWalk -IP $ipRef -Community $community -OID ".1.3.6.1.2.1.4.22.1.3" -Version V2 -TimeOut 1000 -ErrorAction SilentlyContinue
-                        $arpTable = @()
+                        $arpTable = [System.Collections.Generic.List[hashtable]]::new()
                         foreach ($aRow in $arpRows) {
                             $netAddr = $aRow.Data
                             if ($netAddr -and $netAddr -ne "Null") {
@@ -218,11 +218,11 @@ Register-ApiRoute "GET" "/api/device/snmp-details" {
                                 if ($instance) {
                                     $physAddr = (Invoke-SnmpGet -IP $ipRef -Community $community -OID ".1.3.6.1.2.1.4.22.1.2.$instance" -Version V2 -TimeOut 500 -ErrorAction SilentlyContinue).Data
                                     $ifIdx = $instance -replace '\..*$', ''
-                                    $arpTable += @{
+                                    $arpTable.Add(@{
                                         interface  = $ifIdx
                                         ipAddress  = $netAddr
                                         macAddress = $physAddr
-                                    }
+                                    })
                                 }
                             }
                         }
@@ -230,7 +230,7 @@ Register-ApiRoute "GET" "/api/device/snmp-details" {
                         # TCP Connections
                         # TCP の接続一覧。OID の末尾が「自分の IP (4 つ).自分のポート.相手の IP (4 つ).相手のポート」の 10 個の数になっている
                         $tcpRows = Invoke-SnmpWalk -IP $ipRef -Community $community -OID ".1.3.6.1.2.1.6.13.1.1" -Version V2 -TimeOut 1000 -ErrorAction SilentlyContinue
-                        $tcpConnections = @()
+                        $tcpConnections = [System.Collections.Generic.List[hashtable]]::new()
                         foreach ($tRow in $tcpRows) {
                             $instance = $tRow.Oid -replace '^.*\.1\.3\.6\.1\.2\.1\.6\.13\.1\.1\.', ''
                             if ($instance) {
@@ -257,11 +257,11 @@ Register-ApiRoute "GET" "/api/device/snmp-details" {
                                         default { "UNKNOWN" }
                                     }
                                     
-                                    $tcpConnections += @{
+                                    $tcpConnections.Add(@{
                                         localAddress  = "$($localIp):$($localPort)"
                                         remoteAddress = "$($remIp):$($remPort)"
                                         state         = $stateStr
-                                    }
+                                    })
                                 }
                             }
                         }
@@ -345,7 +345,7 @@ Register-ApiRoute "GET" "/api/device/snmp-details" {
                         # エラー数と破棄数は、監視の処理が集めた値で上書きする。集めた値が無いポートは 0 にする
                         # (上のポート一覧で読んだ inErrors / outErrors は、ここで置き換わる)
                         $ifErrors = if ($syncHash.InterfaceErrors.ContainsKey($ipRef)) { $syncHash.InterfaceErrors[$ipRef] } else { @{} }
-                        $enhancedInterfaces = foreach ($iface in $ifTable) {
+                        foreach ($iface in $ifTable) {
                             $idx = [string]$iface.index
                             if ($ifErrors.ContainsKey($idx)) {
                                 $err = $ifErrors[$idx]
@@ -364,17 +364,16 @@ Register-ApiRoute "GET" "/api/device/snmp-details" {
                                 $iface.deltaInErrors = 0; $iface.deltaOutErrors = 0
                                 $iface.deltaInDiscards = 0; $iface.deltaOutDiscards = 0
                             }
-                            $iface
                         }
 
                         $snmpData = @{
                             sysName    = $sysName
                             sysDescr   = $sysDescr
                             sysUpTime  = $uptimeStr
-                            interfaces = $enhancedInterfaces
-                            routes     = $routingTable
-                            arp        = $arpTable
-                            tcp        = $tcpConnections
+                            interfaces = $ifTable.ToArray()
+                            routes     = $routingTable.ToArray()
+                            arp        = $arpTable.ToArray()
+                            tcp        = $tcpConnections.ToArray()
                             cpu        = $cpuLoad
                             ramUsed    = $ramUsed
                             ramTotal   = $ramTotal

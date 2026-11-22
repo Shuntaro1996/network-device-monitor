@@ -42,8 +42,15 @@ function Find-Iperf3 {
     )
     foreach ($c in $candidates) {
         try {
-            $out = & $c --version 2>&1
-            if ($LASTEXITCODE -eq 0 -or ($out -join "") -match "iperf") { return $c }
+            if ($c -eq "iperf3") {
+                if (Get-Command "iperf3" -ErrorAction SilentlyContinue) {
+                    $out = & $c --version 2>&1
+                    if ($LASTEXITCODE -eq 0 -or ($out -join "") -match "iperf") { return $c }
+                }
+            } elseif ([System.IO.File]::Exists($c)) {
+                $out = & $c --version 2>&1
+                if ($LASTEXITCODE -eq 0 -or ($out -join "") -match "iperf") { return $c }
+            }
         } catch {}
     }
     return $null

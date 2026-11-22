@@ -83,48 +83,48 @@ function Get-RecordingIssues {
         [string[]]$WriteFailedIps = @(),
         [string[]]$StaleIps = @()
     )
-    $issues = @()
+    $issues = [System.Collections.Generic.List[object]]::new(4)
 
     if (-not $LoggingEnabled) {
-        $issues += @{
+        $issues.Add(@{
             kind     = "logging-off"
             severity = "info"
             message  = "記録の設定がオフのため、監視データをファイルに残していません。残す場合は、システム設定で記録をオンにしてください。"
             notify   = $false
-        }
+        })
     }
 
     if (@($WriteFailedIps).Count -gt 0) {
-        $issues += @{
+        $issues.Add(@{
             kind     = "write-failed"
             severity = "critical"
             message  = "記録ファイルに書き込めません（$(Format-DeviceList $WriteFailedIps)）。ファイルを開いているソフトや、ドライブの状態を確認してください。書き込めるまではメモリに一時保管しますが、1 台あたり 5000 件を超えると古い分から失われます。"
             notify   = $true
-        }
+        })
     }
 
     if (@($StaleIps).Count -gt 0) {
-        $issues += @{
+        $issues.Add(@{
             kind     = "not-updating"
             severity = "critical"
             message  = "記録ファイルが更新されていません（$(Format-DeviceList $StaleIps)）。監視を再起動しても直らないときは、system\debug.log を確認してください。"
             notify   = $true
-        }
+        })
     }
 
     if ($null -ne $FreeBytes -and $FreeBytes -lt $script:DiskWarningBytes) {
         $isCritical = $FreeBytes -lt $script:DiskCriticalBytes
         $freeText = if ($FreeBytes -ge 1GB) { "$([math]::Round($FreeBytes / 1GB, 1)) GB" } else { "$([math]::Round($FreeBytes / 1MB)) MB" }
-        $issues += @{
+        $issues.Add(@{
             kind     = "disk-low"
             severity = if ($isCritical) { "critical" } else { "warning" }
             message  = "記録先のドライブ（$DriveName）の空き容量が少なくなっています（残り $freeText）。不要なファイルを消すか、古い記録を別の場所へ移してください。空きがなくなると記録できなくなります。"
             notify   = $true
-        }
+        })
     }
 
     # 先頭の「,」は配列を配列のまま返すための書き方 (付けないと 1 件のとき配列でなくなる)
-    return , $issues
+    return , $issues.ToArray()
 }
 
 function Get-IssueNotificationChanges {
@@ -147,16 +147,21 @@ function Get-IssueNotificationChanges {
         [object[]]$Issues = @()
     )
     $next = @{}
-    $newIssues = @()
+    $newIssues = [System.Collections.Generic.List[object]]::new()
     foreach ($issue in @($Issues)) {
         if (-not $issue.notify) { continue }
         $next[$issue.kind] = $issue.severity
         $isNew = -not $Notified.ContainsKey($issue.kind)
         $isWorse = (-not $isNew) -and $Notified[$issue.kind] -ne "critical" -and $issue.severity -eq "critical"
-        if ($isNew -or $isWorse) { $newIssues += $issue }
+        if ($isNew -or $isWorse) { $newIssues.Add($issue) }
     }
-    $recovered = @($Notified.Keys | Where-Object { -not $next.ContainsKey($_) -and $script:NoRecoveryNoticeKinds -notcontains $_ })
-    return @{ New = $newIssues; Recovered = $recovered; Notified = $next }
+    $recovered = [System.Collections.Generic.List[object]]::new()
+    foreach ($kind in $Notified.Keys) {
+        if (-not $next.ContainsKey($kind) -and $script:NoRecoveryNoticeKinds -notcontains $kind) {
+            $recovered.Add($kind)
+        }
+    }
+    return @{ New = $newIssues.ToArray(); Recovered = $recovered.ToArray(); Notified = $next }
 }
 
 function Get-RecordingRecoveredMessage {
@@ -232,14 +237,14 @@ function Get-RetentionExpiries {
         [string]$ActiveSessionDir = ""
     )
     if ($RetentionDays -le 0 -or -not (Test-Path -LiteralPath $ReportsDirectory)) { return @() }
-    $items = @()
+    $items = [System.Collections.Generic.List[object]]::new()
     foreach ($dir in @(Get-ChildItem -LiteralPath $ReportsDirectory -Directory -ErrorAction SilentlyContinue)) {
         if ($dir.Name -in @("device_logs", "Configs")) { continue }
         if ($ActiveSessionDir -and $dir.FullName -eq $ActiveSessionDir) { continue }
         $folderDate = [datetime]::MinValue
         $isDateName = [DateTime]::TryParseExact($dir.Name, "yyyyMMdd_HHmmss", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$folderDate)
         $baseDate = if ($isDateName) { $folderDate } else { $dir.LastWriteTime }
-        $items += [pscustomobject]@{ Name = $dir.Name; ExpiresAt = $baseDate.AddDays($RetentionDays) }
+        $items.Add([pscustomobject]@{ Name = $dir.Name; ExpiresAt = $baseDate.AddDays($RetentionDays) })
     }
     return @($items | Sort-Object ExpiresAt)
 }
@@ -282,27 +287,27 @@ function Get-DataLossIssues {
         [int]$RetentionDays = 0,
         [datetime]$Now = (Get-Date)
     )
-    $issues = @()
+    $issues = [System.Collections.Generic.List[object]]::new(3)
 
     if (@($LosingIps).Count -gt 0) {
-        $issues += @{
+        $issues.Add(@{
             kind     = "data-losing"
             severity = "critical"
             message  = "古い記録が消え始めています（$(Format-DeviceList $LosingIps)）。1 台あたりの記録は約 110MB までです。残したい記録は、Reports フォルダからコピーしてください。"
             notify   = $true
-        }
+        })
     }
 
     $soon = @(@($CsvLimits) | Where-Object { $null -ne $_ -and $LosingIps -notcontains $_.Ip -and $_.Seconds -le $script:CsvLimitWarningSeconds } | Sort-Object Seconds)
     if ($soon.Count -gt 0) {
         $ips = @($soon | ForEach-Object { $_.Ip })
-        $issues += @{
+        $issues.Add(@{
             kind      = "data-limit"
             severity  = "warning"
             hoursLeft = [math]::Round($soon[0].Seconds / 3600, 1)
             message   = "あと$(Format-HoursLeft $soon[0].Seconds)で、古い記録が消え始めます（$(Format-DeviceList $ips)）。1 台あたりの記録は約 110MB までです。監視の間隔を広げるか、残したい記録を Reports フォルダからコピーしてください。"
             notify    = $true
-        }
+        })
     }
 
     $expiring = @(@($RetentionItems) | Where-Object { $null -ne $_ -and ($_.ExpiresAt - $Now).TotalSeconds -le $script:RetentionWarningSeconds })
@@ -310,16 +315,16 @@ function Get-DataLossIssues {
         $first = $expiring[0]
         $secondsLeft = [math]::Max(0, ($first.ExpiresAt - $Now).TotalSeconds)
         $others = if ($expiring.Count -gt 1) { " ほか $($expiring.Count - 1) 件" } else { "" }
-        $issues += @{
+        $issues.Add(@{
             kind      = "retention"
             severity  = "warning"
             hoursLeft = [math]::Round($secondsLeft / 3600, 1)
             message   = "あと$(Format-HoursLeft $secondsLeft)で保存期間（$RetentionDays 日）を過ぎ、過去の記録 $($first.Name)$others が削除されます。残したい場合は、システム設定の「ログ保守」で日数を延ばすか、Reports フォルダからコピーしてください。"
             notify    = $true
-        }
+        })
     }
 
-    return , $issues
+    return , $issues.ToArray()
 }
 
 Export-ModuleMember -Function Format-DeviceList, Get-RecordingStaleSeconds, Get-RecordingIssues, Get-IssueNotificationChanges, Get-RecordingRecoveredMessage, Get-CsvDataLossSeconds, Get-RetentionExpiries, Format-HoursLeft, Get-DataLossIssues

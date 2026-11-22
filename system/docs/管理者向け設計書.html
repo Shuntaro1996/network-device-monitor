@@ -119,9 +119,9 @@ li { margin: 4px 0; }
 </details></nav>
 <main>
 <h2 id="sec-1">1. システム概要</h2>
-<p>本システムは <strong>PowerShell 5.1 / 7+ 製のマルチスレッド非同期 HTTP バックエンド</strong> と、ブラウザ上で動作する <strong>Vanilla JS + Vis-Network + Chart.js 製の軽量SPAフロントエンド</strong> で構成された、エージェントレス型のネットワーク監視・診断基盤です。</p>
-<h3>核心機能</h3>
-<ul><li><strong>デュアルレート死活監視 (Ping)</strong>: 最重要機器（最大2台）を 0.1秒、他機器を 5.0秒で並行高精度監視。</li><li><strong>通信品質解析</strong>: パケットロス率 (%)、ジッター (ms)、最大瞬断時間 (ms)、閾値別瞬断回数のリアルタイム算出。</li><li><strong>稼働ヒートマップ</strong>: 直近サンプリングの到達品質をカラーバーで時系列表示。</li><li><strong>外部 Webhook &amp; Web Audio 通知</strong>: Slack/Teams/Discord 等への非同期 POST およびブラウザ上での音波合成アラート。</li><li><strong>動的トポロジー可視化</strong>: 機器間リンクの障害・遅延ステータスに応じた動的カラーチェンジ。</li><li><strong>設定バックアップ &amp; リストア</strong>: 監視設定・機器情報を1つの JSON でエクスポート/インポート。</li><li><strong>自動ログローテーション &amp; パージ</strong>: 保持日数を超過した過去ログの自動削除。</li></ul>
+<p><strong>PowerShell 5.1 / 7+ 製の HTTP サーバー</strong>（複数の処理を並行して動かす）と、ブラウザで動く <strong>素の JavaScript + Vis-Network + Chart.js の画面</strong> でできた監視・診断ツールです。監視される機器にソフトを入れる必要はありません。</p>
+<h3>主な機能</h3>
+<ul><li><strong>2 段階の間隔での死活監視 (Ping)</strong>: 最重要の機器（最大 2 台）を 0.1 秒、他を 5.0 秒で並行して監視。</li><li><strong>通信品質の計算</strong>: パケットロス率 (%)、ジッター (ms)、最大瞬断時間 (ms)、閾値ごとの瞬断回数。</li><li><strong>稼働タイムライン</strong>: 直近の到達の状態を色の帯で時間順に表示。</li><li><strong>通知</strong>: Slack / Teams / Discord などへの Webhook 送信と、ブラウザで作る警告音。</li><li><strong>構成図</strong>: 機器間の線の色を、障害・遅延の状態に合わせて変更。</li><li><strong>バックアップと復元</strong>: 設定と機器情報を 1 つの JSON で書き出し・読み込み。</li><li><strong>古いログの自動削除</strong>: 保持日数を過ぎたログを削除。</li></ul>
 <h2 id="sec-2">2. ファイル・ディレクトリ構成</h2>
 <pre><code>NetworkDeviceMonitor/
 ├── Start-Monitor.bat              # 起動スクリプト（管理者不要）
@@ -151,25 +151,25 @@ li { margin: 4px 0; }
     ├── devices.example.json       # devices.json の形式の見本
     ├── config.json                # システム全体設定（自動保存・Git の管理対象外）
     ├── modules/                   # 機能ごとのモジュール
-    ├── tests/                     # 自動テスト（Run-Tests.bat / Run-InCopy.ps1）
+    ├── tests/                   # 自動テスト（Run-Tests.bat / Run-InCopy.ps1）
     ├── iperf3.18_64/              # Iperf3バイナリ（同梱）
     └── public/                    # フロントエンド静的アセット
-        ├── index.html             # メインUI（日本語化・グラスモーフィズム）
+        ├── index.html             # メインUI
         ├── third-party-notices.html # 同梱ソフトウェアのライセンス表記
         ├── app.js                 # UIロジック・Web Audio・Chart制御・API通信
-        ├── style.css              # レスポンシブスタイルシート（デイ/ナイト対応）
+        ├── style.css              # スタイルシート（デイ/ナイト対応）
         ├── chart.js               # Chart.js
         └── vis-network.min.js     # Vis-Network</code></pre>
 <h2 id="sec-3">3. 動作要件と前提条件</h2>
-<div class="table-wrap"><table><thead><tr><th>項目</th><th>要件</th></tr></thead><tbody><tr><td><strong>OS</strong></td><td>Windows 10 / 11 / Windows Server 2016 以降</td></tr><tr><td><strong>PowerShell</strong></td><td>Windows PowerShell 5.1 または PowerShell 7+</td></tr><tr><td><strong>ブラウザ</strong></td><td>Google Chrome / Microsoft Edge / Mozilla Firefox（最新版）</td></tr><tr><td><strong>通信ポート</strong></td><td>TCP <code>8081</code>（HTTP API・Web画面用）</td></tr><tr><td><strong>ネットワーク</strong></td><td>監視対象機器への ICMP Echo（Ping）疎通</td></tr><tr><td><strong>SNMP (任意)</strong></td><td>対象機器で SNMP v2c または v3 が有効であること</td></tr><tr><td><strong>SNMPモジュール</strong></td><td><code>Install-Module SNMP -Scope CurrentUser -Force</code> でインストール推奨</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>項目</th><th>要件</th></tr></thead><tbody><tr><td><strong>OS</strong></td><td>Windows 10 / 11 / Windows Server 2016 以降</td></tr><tr><td><strong>PowerShell</strong></td><td>Windows PowerShell 5.1 または PowerShell 7+</td></tr><tr><td><strong>ブラウザ</strong></td><td>Google Chrome / Microsoft Edge / Mozilla Firefox（最新版）</td></tr><tr><td><strong>通信ポート</strong></td><td>TCP <code>8081</code>（HTTP API・Web画面用）</td></tr><tr><td><strong>ネットワーク</strong></td><td>監視対象の機器に Ping（ICMP Echo）が届くこと</td></tr><tr><td><strong>SNMP (任意)</strong></td><td>対象の機器で SNMP v2c または v3 が有効なこと</td></tr><tr><td><strong>SNMPモジュール</strong></td><td><code>Install-Module SNMP -Scope CurrentUser -Force</code> でのインストールを推奨</td></tr></tbody></table></div>
 <h2 id="sec-4">4. 起動・停止手順</h2>
 <h3>起動</h3>
-<p><code>Start-Monitor.bat</code> をダブルクリックします。内部では <code>system/Watchdog.ps1 -RunPreflight -LaunchBrowser</code> が事前検査のあと <code>system/Server.ps1</code> を起動し、動作を見守ります。<br>サーバー初期化後、自動的にブラウザで <code>http://localhost:8081</code> が開きます。</p>
+<p><code>Start-Monitor.bat</code> をダブルクリックします。<code>system/Watchdog.ps1 -RunPreflight -LaunchBrowser</code> が事前検査のあと <code>system/Server.ps1</code> を起動して見守り、ブラウザで <code>http://localhost:8081</code> を開きます。</p>
 <h3>停止</h3>
-<p>画面の <strong>「監視終了＆報告書」</strong> ボタンを押すか、PowerShell のウィンドウで Enter キーを押します。<code>system/tools/Stop-All.bat</code> は機器ごとの監視ウィンドウ（<code>Launcher.ps1</code>）用で、メインの監視画面には影響しません。<br>停止時に全監視機器の直近サマリー（到達率・パケロス率・ジッター・最大瞬断時間）が CSV に追記され、ポート・Runspace が安全に解放されます。</p>
+<p>画面の <strong>「監視終了＆報告書」</strong> を押すか、PowerShell のウィンドウで Enter キーを押します。停止のとき、全機器の直近のまとめ（到達率・パケロス率・ジッター・最大瞬断時間）を CSV に追記し、ポートと Runspace を解放します。<br><code>system/tools/Stop-All.bat</code> は機器ごとの監視ウィンドウ（<code>Launcher.ps1</code>）用で、メインの監視画面には影響しません。</p>
 <h2 id="sec-5">5. 設定ファイル仕様（config.json / devices.json）</h2>
 <h3><code>system/config.json</code></h3>
-<p>システム全体の監視・通知・保守パラメータ。UI設定からの変更が即座に同期・保存されます。</p>
+<p>監視・通知・保守の設定です。画面で変更すると、すぐに保存されます。</p>
 <pre><code>{
   "pollInterval": 1000,
   "pingDataSize": 1,
@@ -185,7 +185,7 @@ li { margin: 4px 0; }
   "soundEnabled": true,
   "soundVolume": 0.5
 }</code></pre>
-<div class="table-wrap"><table><thead><tr><th>キー</th><th>型</th><th>初期値</th><th>説明</th></tr></thead><tbody><tr><td><code>pollInterval</code></td><td>int</td><td><code>1000</code></td><td>通常監視のポーリング間隔 (ms)。<code>100</code> でデュアルレートモード発動</td></tr><tr><td><code>pingDataSize</code></td><td>int</td><td><code>1</code></td><td>ICMP Echo ペイロードサイズ (bytes)</td></tr><tr><td><code>loggingEnabled</code></td><td>bool</td><td><code>true</code></td><td>CSV ログ記録の有効/無効</td></tr><tr><td><code>highFreqTargetIps</code></td><td>string</td><td><code>&quot;&quot;</code></td><td>0.1s 超高頻度監視の対象IP（カンマ区切り、最大2台）</td></tr><tr><td><code>outageThresh1Ms</code></td><td>int</td><td><code>600</code></td><td>瞬断判定閾値① (ms)。これ以上の瞬断回数をカウント</td></tr><tr><td><code>outageThresh2Ms</code></td><td>int</td><td><code>5000</code></td><td>瞬断判定閾値② (ms)。これ以上の瞬断回数をカウント</td></tr><tr><td><code>latencyThreshMs</code></td><td>int</td><td><code>100</code></td><td>遅延アラート警告閾値 (ms)</td></tr><tr><td><code>logRetentionDays</code></td><td>int</td><td><code>30</code></td><td>ログ保持日数。この日数を超えた古いセッションを自動パージ</td></tr><tr><td><code>webhookUrl</code></td><td>string</td><td><code>&quot;&quot;</code></td><td>外部通知先 Webhook URL</td></tr><tr><td><code>webhookEnabled</code></td><td>bool</td><td><code>false</code></td><td>Webhook 自動送信の有効/無効</td></tr><tr><td><code>webhookOfflineOnly</code></td><td>bool</td><td><code>true</code></td><td>オフライン/復旧時のみ通知（高遅延時は除外）</td></tr><tr><td><code>soundEnabled</code></td><td>bool</td><td><code>true</code></td><td>ブラウザ音声アラートの有効/無効</td></tr><tr><td><code>soundVolume</code></td><td>float</td><td><code>0.5</code></td><td>音声アラート音量 (0.0 〜 1.0)</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>キー</th><th>型</th><th>初期値</th><th>説明</th></tr></thead><tbody><tr><td><code>pollInterval</code></td><td>int</td><td><code>1000</code></td><td>監視の間隔 (ms)。<code>100</code> で 0.1 秒 / 5.0 秒の 2 段階監視になる</td></tr><tr><td><code>pingDataSize</code></td><td>int</td><td><code>1</code></td><td>Ping で送るデータの大きさ (bytes)</td></tr><tr><td><code>loggingEnabled</code></td><td>bool</td><td><code>true</code></td><td>CSV ログ記録の有効/無効</td></tr><tr><td><code>highFreqTargetIps</code></td><td>string</td><td><code>&quot;&quot;</code></td><td>0.1 秒監視の対象 IP（カンマ区切り、最大 2 台）</td></tr><tr><td><code>outageThresh1Ms</code></td><td>int</td><td><code>600</code></td><td>瞬断の閾値① (ms)。これ以上の瞬断の回数を数える</td></tr><tr><td><code>outageThresh2Ms</code></td><td>int</td><td><code>5000</code></td><td>瞬断の閾値② (ms)。これ以上の瞬断の回数を数える</td></tr><tr><td><code>latencyThreshMs</code></td><td>int</td><td><code>100</code></td><td>遅延の警告の閾値 (ms)</td></tr><tr><td><code>logRetentionDays</code></td><td>int</td><td><code>30</code></td><td>ログの保持日数。過ぎた古いセッションを自動で削除</td></tr><tr><td><code>webhookUrl</code></td><td>string</td><td><code>&quot;&quot;</code></td><td>通知先の Webhook URL</td></tr><tr><td><code>webhookEnabled</code></td><td>bool</td><td><code>false</code></td><td>Webhook 送信の有効/無効</td></tr><tr><td><code>webhookOfflineOnly</code></td><td>bool</td><td><code>true</code></td><td>オフライン/復旧のときだけ通知（高遅延は除く）</td></tr><tr><td><code>soundEnabled</code></td><td>bool</td><td><code>true</code></td><td>ブラウザの警告音の有効/無効</td></tr><tr><td><code>soundVolume</code></td><td>float</td><td><code>0.5</code></td><td>警告音の音量 (0.0 〜 1.0)</td></tr></tbody></table></div>
 <h2 id="sec-6">6. アーキテクチャとスレッドモデル</h2>
 <pre><code>┌────────────────────────────────────────────────────────────────────────┐
 │ Server.ps1 (メインプロセス)                                            │
@@ -216,22 +216,22 @@ li { margin: 4px 0; }
                       │ ・Chart.js       │
                       └──────────────────┘</code></pre>
 <h2 id="sec-7">7. 監視エンジンの詳細仕様</h2>
-<h3>① デュアルレート監視アーキテクチャ</h3>
-<ul><li><code>pollInterval &lt;= 100</code>（0.1秒超高頻度モード）設定時：<ul><li><code>highFreqTargetIps</code> に指定された<strong>最大2台の機器は 0.1秒（100ms）間隔</strong>で超高精度Pingを実行。</li><li><strong>その他の監視機器は 5.0秒間隔</strong> でバックグラウンド監視を継続（PC負荷を最小限に抑制）。</li></ul></li><li><strong>ディスクIO最適化（10秒バッファリング）</strong>:<ul><li>超高頻度監視時でもディスク書き込みは内部キューにバッファリングし、10秒周期またはセッション終了時に一括フラッシュすることでストレージ負荷を低減。</li></ul></li></ul>
+<h3>① 2 段階の間隔での監視（デュアルレート）</h3>
+<ul><li><code>pollInterval &lt;= 100</code> のとき、<code>highFreqTargetIps</code> の<strong>最大 2 台を 0.1 秒（100ms）間隔</strong>、<strong>他の機器を 5.0 秒間隔</strong>で監視します（PC の負荷を抑えるため）。</li><li><strong>ディスクへの書き込みは 10 秒ごと</strong>: 0.1 秒監視でも、記録は内部にためておき、10 秒ごとまたはセッション終了時にまとめて書きます。</li></ul>
 <h3>② SNMP エンジン</h3>
-<ul><li><code>SharpSnmpLib</code> を用いて、非同期に各機器の MIB-II（RFC 1213）および IF-MIB をポーリング。</li><li>送信レート（Tx Mbps）、受信レート（Rx Mbps）、エラーパケット数（InErrors / OutErrors）、破棄パケット数を取得。</li></ul>
+<ul><li><code>SharpSnmpLib</code> を使い、各機器の MIB-II（RFC 1213）と IF-MIB を並行して読み取ります。</li><li>取得する値: 送信レート（Tx Mbps）、受信レート（Rx Mbps）、エラーパケット数（InErrors / OutErrors）、破棄パケット数。</li></ul>
 <h2 id="sec-8">8. 通信品質アルゴリズム（パケロス・ジッター・瞬断）</h2>
 <h3>① パケットロス率 (%)</h3>
-<ul><li>直近 30 サンプリングの成否履歴（<code>RecentResults</code>）を保持。</li></ul>
+<p>直近 30 回の成否の履歴（<code>RecentResults</code>）から計算します。</p>
 <pre><code>パケットロス率 (%) = 失敗した回数 ÷ 確認した回数 × 100</code></pre>
 <h3>② ジッター</h3>
-<ul><li>直近 30 回の応答遅延について、隣り合う値の差の絶対値を平均して算出します：</li></ul>
+<p>直近 30 回の応答遅延について、隣り合う値の差の絶対値を平均します。</p>
 <pre><code>ジッター = 隣り合う遅延の差の絶対値の合計 ÷ (遅延の数 - 1)</code></pre>
 <h3>③ 瞬断最大時間 &amp; 閾値カウント</h3>
-<ul><li>連続オフライン期間の経過時間を秒単位（0.1s精度）でトラッキング。</li><li>機器がオンラインに復帰した瞬間に、その停止時間が <code>outageThresh1Ms</code>（例: 600ms）または <code>outageThresh2Ms</code>（例: 5000ms）を超えていた場合に該当カウンターをインクリメント。</li></ul>
+<ul><li>応答がない状態が続いた時間を、0.1 秒の精度で測ります。</li><li>機器がオンラインに戻ったとき、止まっていた時間が <code>outageThresh1Ms</code>（例: 600ms）または <code>outageThresh2Ms</code>（例: 5000ms）以上なら、それぞれの回数を 1 増やします。</li></ul>
 <h2 id="sec-9">9. 外部通知 &amp; Web Audio 設計</h2>
 <h3>① Webhook 送信（<code>Send-WebhookNotification</code>）</h3>
-<ul><li>機器のオフライン検知、復旧検知、およびテスト送信時に非同期で JSON POST を実行：</li></ul>
+<p>機器のオフライン検知、復旧検知、テスト送信のとき、監視を止めずに次の JSON を POST します。</p>
 <pre><code>{
   "text": "🔴 **機器オフライン検知**\n・対象機器: コアスイッチ (192.168.10.1)\n・発生時刻: 2026-08-17 19:30:00\n・詳細: 連続タイムアウト発生",
   "content": "🔴 **機器オフライン検知**...",
@@ -243,22 +243,23 @@ li { margin: 4px 0; }
   "timestamp": "2026-08-17 19:30:00",
   "details": "連続タイムアウト発生"
 }</code></pre>
-<h3>② Web Audio API 音声合成エンジン（外部音声ファイル不要）</h3>
-<ul><li>ブラウザの <code>AudioContext</code> を使用し、オシレーター（発振器）と GainNode で警告音を直接生成：<ul><li><strong>障害時（Error）</strong>: 880Hz → 440Hz → 880Hz の鋸歯状波（Sawtooth）高低ビープ音。</li><li><strong>警告時（Warning）</strong>: 587.33Hz → 880Hz の正弦波（Sine）ソフトチャイム。</li></ul></li></ul>
+<h3>② Web Audio API による警告音（音声ファイル不要）</h3>
+<p>ブラウザの <code>AudioContext</code> で、発振器（オシレーター）と GainNode を使って音を作ります。</p>
+<ul><li><strong>障害（Error）</strong>: 880Hz → 440Hz → 880Hz の鋸歯状波（Sawtooth）の高低ビープ音。</li><li><strong>警告（Warning）</strong>: 587.33Hz → 880Hz の正弦波（Sine）のチャイム。</li></ul>
 <h2 id="sec-10">10. バックアップ・リストア &amp; ログ保守仕様</h2>
-<h3>① 完全バックアップ &amp; リストア</h3>
-<ul><li>**エクスポート (<code>GET /api/config/export</code>)**:<ul><li><code>devices.json</code> の全内容（IP、名前、グループ、座標、SNMP情報）と <code>config.json</code> の全パラメータを統合した JSON を生成・ダウンロード。</li></ul></li><li>**インポート (<code>POST /api/config/import</code>)**:<ul><li>アップロードされた JSON を検証後、<code>devices.json</code> および <code>config.json</code> にアトミック反映し、監視状態を即時リロード。</li></ul></li></ul>
-<h3>② ログ自動パージ（<code>Purge-OldReports</code>）</h3>
-<ul><li>サーバー起動時および定期サイクルにおいて、<code>Reports/</code> 直下のセッションフォルダー名（<code>yyyyMMdd_HHmmss</code>）を検証。</li><li><code>logRetentionDays</code>（デフォルト: 30日）を超過したフォルダーを再帰的に自動安全削除。<code>device_logs</code> と <code>Configs</code> は対象外。</li></ul>
+<h3>① バックアップと復元</h3>
+<ul><li><strong>エクスポート（<code>GET /api/config/export</code>）</strong>: <code>devices.json</code> の全内容（IP、名前、グループ、座標、SNMP 情報）と <code>config.json</code> の全設定を 1 つの JSON にまとめてダウンロードします。</li><li><strong>インポート（<code>POST /api/config/import</code>）</strong>: アップロードされた JSON を検証してから <code>devices.json</code> と <code>config.json</code> に反映し、監視の状態をすぐに読み込み直します。</li></ul>
+<h3>② 古いログの自動削除（<code>Invoke-PurgeOldReports</code>）</h3>
+<ul><li>サーバーの起動時と定期的に、<code>Reports/</code> 直下のセッションフォルダー（名前が <code>yyyyMMdd_HHmmss</code>）を調べます。</li><li><code>logRetentionDays</code>（標準 30 日）を過ぎたフォルダーを中身ごと削除します。<code>device_logs</code> と <code>Configs</code> は対象外です。</li></ul>
 <h2 id="sec-11">11. REST API エンドポイント一覧</h2>
-<div class="table-wrap"><table><thead><tr><th>メソッド</th><th>パス</th><th>説明</th></tr></thead><tbody><tr><td><code>GET</code></td><td><code>/api/status</code></td><td>全デバイスの最新ステータス（Ping、遅延、パケロス率、ジッター、Tx/Rx、瞬断時間）</td></tr><tr><td><code>GET</code></td><td><code>/api/health</code></td><td>サーバーの稼働確認（Watchdog が使用）</td></tr><tr><td><code>GET</code></td><td><code>/api/devices</code></td><td>登録デバイス一覧の取得（トポロジーの接続・座標情報を含む）</td></tr><tr><td><code>POST</code></td><td><code>/api/device</code></td><td>デバイスの追加</td></tr><tr><td><code>POST</code></td><td><code>/api/device/edit</code></td><td>デバイスの編集（IP アドレスの変更を含む）</td></tr><tr><td><code>POST</code></td><td><code>/api/devices/delete</code></td><td>デバイスの削除</td></tr><tr><td><code>POST</code></td><td><code>/api/devices/positions</code></td><td>トポロジーの座標の保存</td></tr><tr><td><code>POST</code></td><td><code>/api/device/toggle</code></td><td>指定IPの監視一時停止/再開切り替え</td></tr><tr><td><code>GET</code></td><td><code>/api/config</code></td><td>システム設定（監視間隔、Pingサイズ、閾値、通知設定等）の取得</td></tr><tr><td><code>POST</code></td><td><code>/api/config</code></td><td>システム設定の更新・保存</td></tr><tr><td><code>GET</code></td><td><code>/api/config/export</code></td><td>機器・システム設定の完全バックアップ JSON ダウンロード</td></tr><tr><td><code>POST</code></td><td><code>/api/config/import</code></td><td>バックアップ JSON のアップロード・復元適用</td></tr><tr><td><code>POST</code></td><td><code>/api/webhook/test</code></td><td>Webhook URL のテスト通知送信</td></tr><tr><td><code>POST</code></td><td><code>/api/email/test</code></td><td>メール設定のテスト送信</td></tr><tr><td><code>GET</code></td><td><code>/api/iperf</code></td><td>Iperf3 計測の開始（<code>ip</code> を指定）、状態取得（<code>action=status</code>）、停止（<code>action=stop</code>）</td></tr><tr><td><code>GET</code></td><td><code>/api/iperf/remote-log</code></td><td>UDP 計測で受け取ったサーバー側のログのダウンロード</td></tr><tr><td><code>GET</code></td><td><code>/api/mtr</code></td><td>MTR 経路診断の開始・結果取得</td></tr><tr><td><code>GET</code></td><td><code>/api/traceroute</code></td><td>このPCから機器までの経路トレース</td></tr><tr><td><code>POST</code></td><td><code>/api/device/remote-exec</code></td><td>登録機器へのリモートコマンド実行・再起動</td></tr><tr><td><code>POST</code></td><td><code>/api/device/fetch-log</code></td><td>機器ログの遠隔取得</td></tr><tr><td><code>GET</code></td><td><code>/api/scan</code></td><td>IP アドレスの範囲のスキャン（応答した機器の IP、名前、機器番号、種類の説明）</td></tr><tr><td><code>GET</code></td><td><code>/api/syslog</code></td><td>受信した Syslog / SNMP Trap の一覧</td></tr><tr><td><code>GET</code></td><td><code>/api/obr/history</code></td><td>OBR の無線履歴（グラフの点と出来事の一覧）</td></tr><tr><td><code>GET</code></td><td><code>/api/reports/export</code></td><td>点検報告書（HTML）の取得</td></tr><tr><td><code>POST</code></td><td><code>/api/shutdown</code></td><td>監視の終了（POST のみ）</td></tr></tbody></table></div>
-<p>主なものだけを載せています。全エンドポイントの詳細は <code>system/docs/SPECIFICATION.md</code> を参照してください。</p>
+<div class="table-wrap"><table><thead><tr><th>メソッド</th><th>パス</th><th>説明</th></tr></thead><tbody><tr><td><code>GET</code></td><td><code>/api/status</code></td><td>全デバイスの最新の状態（Ping、遅延、パケロス率、ジッター、Tx/Rx、瞬断時間）</td></tr><tr><td><code>GET</code></td><td><code>/api/health</code></td><td>サーバーの稼働確認（Watchdog が使用）</td></tr><tr><td><code>GET</code></td><td><code>/api/devices</code></td><td>登録デバイスの一覧（構成図の接続・座標を含む）</td></tr><tr><td><code>POST</code></td><td><code>/api/device</code></td><td>デバイスの追加</td></tr><tr><td><code>POST</code></td><td><code>/api/device/edit</code></td><td>デバイスの編集（IP アドレスの変更を含む）</td></tr><tr><td><code>POST</code></td><td><code>/api/devices/delete</code></td><td>デバイスの削除</td></tr><tr><td><code>POST</code></td><td><code>/api/devices/positions</code></td><td>構成図の座標の保存</td></tr><tr><td><code>POST</code></td><td><code>/api/device/toggle</code></td><td>指定 IP の監視の一時停止/再開</td></tr><tr><td><code>GET</code></td><td><code>/api/config</code></td><td>システム設定（監視間隔、Ping サイズ、閾値、通知など）の取得</td></tr><tr><td><code>POST</code></td><td><code>/api/config</code></td><td>システム設定の更新・保存</td></tr><tr><td><code>GET</code></td><td><code>/api/config/export</code></td><td>機器と設定のバックアップ JSON のダウンロード</td></tr><tr><td><code>POST</code></td><td><code>/api/config/import</code></td><td>バックアップ JSON のアップロードと復元</td></tr><tr><td><code>POST</code></td><td><code>/api/webhook/test</code></td><td>Webhook のテスト送信</td></tr><tr><td><code>POST</code></td><td><code>/api/email/test</code></td><td>メール設定のテスト送信</td></tr><tr><td><code>GET</code></td><td><code>/api/iperf</code></td><td>Iperf3 計測の開始（<code>ip</code> を指定）、状態取得（<code>action=status</code>）、停止（<code>action=stop</code>）</td></tr><tr><td><code>GET</code></td><td><code>/api/iperf/remote-log</code></td><td>UDP 計測で受け取ったサーバー側のログのダウンロード</td></tr><tr><td><code>GET</code></td><td><code>/api/mtr</code></td><td>MTR 経路診断の開始・結果取得</td></tr><tr><td><code>GET</code></td><td><code>/api/traceroute</code></td><td>このPCから機器までの経路トレース</td></tr><tr><td><code>POST</code></td><td><code>/api/device/remote-exec</code></td><td>登録機器へのリモートコマンド実行・再起動</td></tr><tr><td><code>POST</code></td><td><code>/api/device/fetch-log</code></td><td>機器ログの遠隔取得</td></tr><tr><td><code>GET</code></td><td><code>/api/scan</code></td><td>IP アドレスの範囲のスキャン（応答した機器の IP、名前、機器番号、種類の説明）</td></tr><tr><td><code>GET</code></td><td><code>/api/syslog</code></td><td>受信した Syslog / SNMP Trap の一覧</td></tr><tr><td><code>GET</code></td><td><code>/api/obr/history</code></td><td>OBR の無線履歴（グラフの点と出来事の一覧）</td></tr><tr><td><code>GET</code></td><td><code>/api/reports/export</code></td><td>点検報告書（HTML）の取得</td></tr><tr><td><code>POST</code></td><td><code>/api/shutdown</code></td><td>監視の終了（POST のみ）</td></tr></tbody></table></div>
+<p>主なものだけです。全エンドポイントは <code>system/docs/SPECIFICATION.md</code> を参照してください。</p>
 <h2 id="sec-12">12. セキュリティ &amp; 入力サニタイズ仕様</h2>
-<ul><li><strong>接続元の制限</strong>: このPC以外からの接続は、画面も API もすべて <code>403</code> で拒否します。</li><li><strong>合言葉による認証</strong>: <code>/api/health</code> 以外は、合言葉のない要求を <code>401</code> で拒否します。合言葉は <code>%LOCALAPPDATA%\NetworkDeviceMonitor\auth_token.txt</code> に自動で作り、<code>Start-Monitor.bat</code> がブラウザに渡します。同じPCの他の Windows ユーザーからの操作を防げます。同じユーザーで動くプログラムと管理者は防げません。</li><li><strong>外部サイトからの呼び出し拒否</strong>: <code>Origin</code> / <code>Sec-Fetch-Site</code> を確認し、監視画面以外からの API 呼び出しを <code>403</code> で拒否します。別サイトの画面への埋め込みも禁止しています。</li><li><strong>IPアドレス検証</strong>: 機器の登録と編集では、各数字が 0〜255 の範囲であることを正規表現で確かめます。</li><li><strong>Iperf3 オプションサニタイズ</strong>: 英数字・ハイフン・スペース以外の特殊記号（<code>;</code>, <code>&amp;</code>, <code>|</code>, `<code> </code> `<code> 等）を完全除去し、コマンドインジェクションを遮断。PC 内のファイルを読み書きするオプション（</code>-F<code> / </code>--logfile` など）も取り除きます。</li><li><strong>アトミックファイル書き込み</strong>: 設定ファイルの保存時は一時ファイル（<code>.tmp</code>）に書き込み完了後、<code>Move-Item -Force</code> でアトミックに差し替え（書き込み途中の破損防止）。</li></ul>
+<ul><li><strong>接続元の制限</strong>: このPC以外からの接続は、画面も API もすべて <code>403</code> で拒否します。</li><li><strong>合言葉による認証</strong>: <code>/api/health</code> 以外は、合言葉のない要求を <code>401</code> で拒否します。合言葉は <code>%LOCALAPPDATA%\NetworkDeviceMonitor\auth_token.txt</code> に自動で作り、<code>Start-Monitor.bat</code> がブラウザに渡します。同じPCの他の Windows ユーザーからの操作を防げます。同じユーザーで動くプログラムと管理者は防げません。</li><li><strong>外部サイトからの呼び出し拒否</strong>: <code>Origin</code> / <code>Sec-Fetch-Site</code> を確認し、監視画面以外からの API 呼び出しを <code>403</code> で拒否します。別サイトの画面への埋め込みも禁止しています。</li><li><strong>IPアドレス検証</strong>: 機器の登録と編集では、各数字が 0〜255 の範囲であることを正規表現で確かめます。</li><li><strong>Iperf3 オプションの無害化</strong>: 英数字・ハイフン・スペース以外の記号（<code>;</code>・<code>&amp;</code>・<code>|</code>・<code>`</code> など）を取り除き、別のコマンドを紛れ込ませる攻撃（コマンドインジェクション）を防ぎます。PC 内のファイルを読み書きするオプション（<code>-F</code> / <code>--logfile</code> など）も取り除きます。</li><li><strong>設定ファイルの安全な保存</strong>: 一時ファイル（<code>.tmp</code>）に書き終えてから <code>Move-Item -Force</code> で差し替えます（書き込みの途中で壊れるのを防ぐため）。</li></ul>
 <h2 id="sec-13">13. トラブルシューティング</h2>
-<div class="table-wrap"><table><thead><tr><th>現象</th><th>想定原因</th><th>対処方法</th></tr></thead><tbody><tr><td><strong>起動時にポート重複エラー</strong></td><td>ポート 8081 が他プロセスで使用中</td><td>ポートを使っているソフトを止める。別のポートで動かすときは <code>powershell.exe -NoProfile -ExecutionPolicy Bypass -File system\Server.ps1 -Port 8082</code> で直接起動する（<code>Watchdog.ps1</code> による見守りはなくなる）</td></tr><tr><td><strong>Ping が通らない</strong></td><td>対象機器の ICMP 応答が無効</td><td>対象機器のファイアウォールで ICMP Echo を許可</td></tr><tr><td><strong>Webhook が届かない</strong></td><td>URL 誤りまたはネットワーク制限</td><td>設定の「🔔 テスト送信」でエラーメッセージを確認</td></tr><tr><td><strong>バックアップ復元に失敗</strong></td><td>JSON フォーマット不正</td><td>エクスポート機能で生成された正規の JSON ファイルか確認</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>現象</th><th>想定原因</th><th>対処方法</th></tr></thead><tbody><tr><td><strong>起動時にポート重複エラー</strong></td><td>ポート 8081 を他のソフトが使用中</td><td>そのソフトを止める。別のポートで動かすときは <code>powershell.exe -NoProfile -ExecutionPolicy Bypass -File system\Server.ps1 -Port 8082</code> で直接起動する（<code>Watchdog.ps1</code> による見守りはなくなる）</td></tr><tr><td><strong>Ping が通らない</strong></td><td>対象機器が Ping に応答しない設定</td><td>対象機器のファイアウォールで ICMP Echo を許可</td></tr><tr><td><strong>Webhook が届かない</strong></td><td>URL の誤り、またはネットワークの制限</td><td>設定の「🔔 テスト送信」でエラーメッセージを確認</td></tr><tr><td><strong>バックアップ復元に失敗</strong></td><td>JSON の形式が不正</td><td>エクスポート機能で作った JSON ファイルか確認</td></tr></tbody></table></div>
 <h2 id="sec-14">14. 既知の制限事項 &amp; 大規模監視設計</h2>
-<ol><li><strong>最大50台規模のスケーラビリティ対応</strong>: 非同期並列 Ping（<code>SendPingAsync</code>）および 10秒バッファリング一括書込により、最大50台規模の監視時でも低CPU負荷・低ディスクIOで安定稼働します。</li><li><strong>超高頻度モード（0.1s）の対象台数</strong>: PC負荷および通信帯域の最適化のため、0.1s 監視対象は最大 2 台までとなります（他機器は 5.0s 間隔でバックグラウンド継続）。</li><li><strong>セッション終了時の瞬断扱い</strong>: セッション終了時点で継続中の瞬断は「瞬断中時間」として記録され、復帰回数カウントには含まれません。</li></ol>
+<ol><li><strong>最大 50 台規模</strong>: 並行 Ping（<code>SendPingAsync</code>）と 10 秒ごとのまとめ書きにより、最大 50 台規模でも CPU とディスクの負荷を抑えて動きます。</li><li><strong>0.1 秒監視は最大 2 台</strong>: PC の負荷と回線の使用量を抑えるためです（他の機器は 5.0 秒間隔で継続）。</li><li><strong>セッション終了時の瞬断</strong>: 終了の時点で続いている瞬断は「瞬断中時間」として記録し、瞬断回数には含めません。</li></ol>
 </main>
 </div>
 <script>

@@ -560,6 +560,19 @@
                         <div style="color:var(--text-muted); text-align:center; padding:40px;">Syslog メッセージを受信待機中... (UDP 514)</div>
                     </div>
                 </div>
+
+                <!-- この PC の NTP サーバー (機器に時刻を配るしくみ) の状態。表示だけで、ここからは設定を変えない。
+                     有効にする / やめるのは system\tools の Enable-NtpServer.bat / Disable-NtpServer.bat (管理者として実行)。
+                     Syslog の画面に置くのは、機器の時計をそろえると Syslog の時刻を照らし合わせやすくなるため -->
+                <div class="glass-card" style="padding:16px 20px; margin-top:16px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                        <h3 style="margin:0; font-size:1rem;">🕒 NTP サーバー（この PC から機器に時刻を配る）</h3>
+                        <button type="button" id="ntp-status-refresh-btn" class="btn secondary-btn small">🔄 状態を読み直す</button>
+                    </div>
+                    <p style="margin:4px 0 0 0; font-size:0.8rem; color:var(--text-muted);">機器の時計をこの PC にそろえると、Syslog や障害の記録の時刻を照らし合わせやすくなります。</p>
+                    <div id="ntp-status-body" style="font-size:0.85rem; line-height:1.7; margin-top:8px;">確認中...</div>
+                    <p style="font-size:0.8rem; color:var(--text-muted); margin:8px 0 0 0;">有効にする / やめるときは、<code>system\tools</code> フォルダの <strong>Enable-NtpServer.bat</strong> / <strong>Disable-NtpServer.bat</strong> をダブルクリックします（管理者の確認が出ます）。</p>
+                </div>
             </div>
 
             <div id="view-topology" class="tab-view">
@@ -701,6 +714,13 @@
                             </div>
 
                             <h3 class="list-title">登録済み機器一覧</h3>
+                            <!-- グループの中の機器の順番 (登録順) を、押した順に並べ替えて保存する。ダッシュボードのカードの順番も変わる -->
+                            <div class="manage-sort-bar" style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-bottom:8px;">
+                                <span style="font-size:0.8rem; color:var(--text-muted);">グループ内を並べ替え:</span>
+                                <button type="button" class="btn secondary-btn small manage-sort-btn" data-sort="name" title="グループの中の機器を、名前の昇順 (あいうえお順・ABC 順) に並べ替えて保存します">名前順</button>
+                                <button type="button" class="btn secondary-btn small manage-sort-btn" data-sort="type" title="グループの中の機器を、ネットワークの上流から (インターネット → ルーター → ブリッジ → AP → サーバー → カメラ → デコーダー → コントローラー → PC) の順に並べ替えて保存します">種類順</button>
+                                <button type="button" class="btn secondary-btn small manage-sort-btn" data-sort="ip" title="グループの中の機器を、IP アドレスの小さい順に並べ替えて保存します">IP アドレス順</button>
+                            </div>
                             <ul id="manage-device-list" class="manage-list"></ul>
                             <button id="manage-new-device-btn" class="btn primary-btn full-width">＋ 新しい機器を登録</button>
                             <div class="manage-actions-grid">
@@ -1630,7 +1650,7 @@
                                 <span>🔃 履歴更新</span>
                             </button>
                         </div>
-                        <p class="config-desc" style="margin-top:4px;">機器の追加・削除や設定変更の直前に自動保存されたスナップショット（最新20世代）から、ワンクリックで以前の状態へ安全に戻します。</p>
+                        <p class="config-desc" style="margin-top:4px;">機器の追加・削除や設定変更の直前に自動保存されたスナップショット（最新5世代）から、ワンクリックで以前の状態へ安全に戻します。</p>
                         <div id="snapshot-history-container" style="margin-top:10px; max-height:200px; overflow-y:auto; border:1px solid var(--glass-border); border-radius:8px; background:var(--sink-15);">
                             <div id="snapshot-history-list" style="display:flex; flex-direction:column; gap:2px; padding:6px;">
                                 <div style="font-size:0.8rem; color:var(--text-muted); text-align:center; padding:10px;">スナップショットを読み込み中...</div>

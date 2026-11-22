@@ -1211,6 +1211,49 @@ return 'http://' + u;
     const cancelSystemConfigBtn = document.getElementById('cancel-system-config-btn');
     const saveSystemConfigBtn = document.getElementById('save-system-config-btn');
 
+    // ── NTP サーバー (この PC から機器に時刻を配るしくみ) の状態の表示 ───────────────────
+    // 【目的】「Syslog / Trap」の画面に、NTP サーバーとして動いているか・機器に設定するアドレスなどを出す。
+    //   Syslog の画面に置くのは、機器の時計をそろえる目的が「Syslog の時刻を照らし合わせやすくする」ことだから。
+    //   (システム設定の画面は、開くボタンが画面に無いので使わない)
+    // 【入力と結果】/api/ntp/status を読み、#ntp-status-body に書く。読めないときはその旨を出す。
+    // 【なぜ表示だけか】有効にする / やめるのは Windows の設定の変更なので、管理者として実行する
+    //   Enable-NtpServer.bat / Disable-NtpServer.bat だけで行う (利用者と決めた仕様)。
+    // 【変更するときの注意】値はサーバー (Windows) から来た文字なので、画面に入れるときは必ず escapeHTML を通すこと。
+    async function loadNtpStatus() {
+        const body = document.getElementById('ntp-status-body');
+        if (!body) return;
+        body.textContent = '確認中...';
+        try {
+            const res = await fetch('/api/ntp/status');
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const s = await res.json();
+            // 動いていないときは、どこが足りないかを並べて、直す手がかりにする
+            const missing = [];
+            if (s.ntpServerEnabled !== 1) missing.push('時刻を配る設定が無効');
+            if (s.serviceStatus !== 'Running') missing.push(`Windows Time サービスが動いていない (${s.serviceStatus || '不明'})`);
+            if (s.firewallRule !== true) missing.push('ファイアウォールの許可が無い');
+            const stateHtml = s.active
+                ? '<span style="color:var(--text-emerald); font-weight:700;">● 時刻を配っています</span>'
+                : `<span style="color:var(--text-muted); font-weight:700;">○ 時刻を配っていません</span>${missing.length ? `<span style="color:var(--text-muted);">（${escapeHTML(missing.join('、'))}）</span>` : ''}`;
+            const addresses = (s.addresses || []).map(a => escapeHTML(a)).join('、') || '取得できません';
+            // 合わせ先が「Local CMOS Clock」のときは、この PC の時計だけで動いている (インターネットなどで合わせていない)
+            const sourceText = s.source ? escapeHTML(s.source) : '取得できません';
+            const localOnly = s.source && /Local CMOS Clock|Free-running/i.test(s.source)
+                ? '<br><span style="color:var(--text-muted); font-size:0.8rem;">※ この PC の時計だけを基準にしています。機器どうしの時刻はそろいますが、本当の時刻とはずれていくことがあります。</span>'
+                : '';
+            body.innerHTML = `
+                <div>${stateHtml}</div>
+                <div>機器に設定するアドレス: <strong>${addresses}</strong></div>
+                <div>この PC の時刻の合わせ先: ${sourceText}${localOnly}</div>
+                <div>この PC が最後に時刻を合わせた日時: ${s.lastSync ? escapeHTML(s.lastSync) : '取得できません'}</div>`;
+        } catch (err) {
+            console.error('Failed to load NTP status:', err);
+            body.textContent = 'NTP サーバーの状態を読み取れませんでした。';
+        }
+    }
+    const ntpStatusRefreshBtn = document.getElementById('ntp-status-refresh-btn');
+    if (ntpStatusRefreshBtn) ntpStatusRefreshBtn.addEventListener('click', loadNtpStatus);
+
     // システム設定の画面を開き、今の設定を入力欄に入れる。
     function openSystemConfigModal() {
         if (!systemConfigModal) return;
@@ -2742,7 +2785,54 @@ return 'http://' + u;
             console.error('Failed to save layout positions:', e);
         }
 
+        // 整列すると機器の位置が大きく変わり、手で決めた枠の大きさは合わなくなる。
+        // そのため、すべてのグループの枠を自動の大きさ (中の機器がちょうど収まる大きさ) に戻す。
+        // 枠を自動に戻す操作は、利用者と決めた仕様では、この「階層ツリー整列」だけにしている。
+        systemConfig.groupFrames = {};
+        saveGroupFrames();
+
         networkInstance.fit({ animation: { duration: 600, easingFunction: 'easeInOutQuad' } });
+    }
+
+    // ── 構成図のグループの枠を、手で決めた大きさ ───────────────────────────
+    // 【しくみ】枠の大きさは、ふだんは中の機器がちょうど収まる大きさに自動で決まる。
+    //   枠の端をドラッグすると、その大きさを systemConfig.groupFrames に覚え、サーバー (config.json) に保存する。
+    //   形は { "グループ名": { x, y, w, h } }。x, y は枠の左上、w, h は幅と高さで、どれも構成図の座標。
+    //   描くときの決まりは、構成図を作る処理 (initTopology の中の computeGroupRects) にある。
+    // 【変更するときの注意】サーバー側の確かめ (Server.ps1 の ConvertTo-GroupFrameTable) と項目名を合わせること。
+
+    // 手で決めた枠の一覧を返す。まだ無いとき (古い config.json など) は空の一覧を用意して返す。
+    function getGroupFrames() {
+        const frames = systemConfig.groupFrames;
+        if (!frames || typeof frames !== 'object' || Array.isArray(frames)) {
+            systemConfig.groupFrames = {};
+        }
+        return systemConfig.groupFrames;
+    }
+
+    // 手で決めた枠の一覧を、サーバーに保存する。
+    // 入力: なし (systemConfig.groupFrames を送る)  結果: なし。失敗したときは画面の右上にお知らせを出す。
+    // 今ある機器のグループの枠だけを送る。グループの名前を変えたり、機器を消したりしたあとの
+    // 古い枠が、config.json に残り続けないようにするため (サーバーは届いた一覧で丸ごと置き換える)。
+    async function saveGroupFrames() {
+        const frames = getGroupFrames();
+        const liveGroups = new Set(devices.map(d => d.group || 'Ungrouped'));
+        const toSave = {};
+        Object.keys(frames).forEach(name => {
+            if (liveGroups.has(name)) toSave[name] = frames[name];
+        });
+        systemConfig.groupFrames = toSave;
+        try {
+            const res = await fetch('/api/topology/group-frames', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ frames: toSave })
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        } catch (e) {
+            console.error('Failed to save group frames:', e);
+            showToast('error', '枠の大きさを保存できませんでした', '今の画面では変更したままですが、開き直すと元の大きさに戻ります。');
+        }
     }
 
     // 構成図を画面いっぱいに広げる表示を切り替える。
@@ -3486,16 +3576,89 @@ return 'http://' + u;
         });
 
         try {
-            await fetch('/api/devices/reorder', {
+            const res = await fetch('/api/devices/reorder', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
             });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
             renderDeviceGrid(); // Re-render main grid to reflect new order
         } catch (err) {
             console.error('Failed to reorder manage list devices', err);
+            // 保存できなかったことを知らせる (以前は何も出ず、開き直すと順番が戻って初めて気づく形だった)
+            showToast('error', '並び順を保存できませんでした', '画面を開き直すと、元の順番に戻ります。');
         }
     }
+
+    // ── グループ内の機器の並べ替え (名前順・種類順・IP アドレス順) ───────────────────
+    // 【目的】「登録済み機器一覧」の上のボタンで、グループの中の機器の順番を一度に並べ替える。
+    // 【しくみ】並べ替えた順番を「登録順」として保存する (利用者と決めた仕様)。表示だけを変えるのではないので、
+    //   ダッシュボードのカードなど、登録順を使うほかの画面の順番も変わる。元の順番には戻せないので、押したときに確認する。
+    //   並べ替えたあとも、行のドラッグで細かく直せる。
+    // 【変わらないもの】グループの並び順 (一覧で最初に出てくる順) と、機器の所属グループ。
+    //   所属グループを変えずに送るので、構成図の機器の位置も保たれる (/api/devices/reorder はグループが変わったときだけ位置を消す)。
+    // 【変更するときの注意】種類を増やしたときは DEVICE_TYPE_SORT_ORDER にも足すこと。足さないと「その他」として最後に並ぶ。
+
+    // 種類順の並び。ネットワークの上流 (インターネット側) から下流 (端末側) の順。
+    // 'switch' は登録画面の選択肢には無いが、古い登録や一括登録で使われることがあるので、ルーターと同じ位置に入れる
+    const DEVICE_TYPE_SORT_ORDER = ['cloud', 'router', 'switch', 'bridge', 'ap', 'server', 'camera', 'decoder', 'controller', 'pc'];
+
+    // 名前の比べ方。英字は ABC 順 (大文字小文字は区別しない)、かなはあいうえお順で、「SW-2」と「SW-10」のような数字は
+    // 数の大きさで比べる (文字のままだと 10 が 2 より前になる)。
+    // 注意: 漢字は読みがわからないので、読みの順ではなく文字コードの順になる (ブラウザーの部品にできるのはここまで)
+    const deviceNameCollator = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' });
+    function compareDeviceName(a, b) {
+        return deviceNameCollator.compare(a.name || a.ip, b.name || b.ip);
+    }
+
+    // IP アドレスの比べ方。4 つの数を順に比べる (文字のまま比べると 192.168.1.10 が 192.168.1.9 より前になるため)
+    function compareDeviceIp(a, b) {
+        const pa = String(a.ip || '').split('.').map(n => parseInt(n, 10) || 0);
+        const pb = String(b.ip || '').split('.').map(n => parseInt(n, 10) || 0);
+        for (let i = 0; i < 4; i++) {
+            if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+        }
+        return 0;
+    }
+
+    // 種類の比べ方。一覧に無い種類 (読み込んだ画像を使っている機器など) は最後。同じ種類の中は名前順、さらに IP 順
+    function compareDeviceType(a, b) {
+        const rank = d => {
+            const i = DEVICE_TYPE_SORT_ORDER.indexOf(String(d.image || '').toLowerCase());
+            return i === -1 ? DEVICE_TYPE_SORT_ORDER.length : i;
+        };
+        return (rank(a) - rank(b)) || compareDeviceName(a, b) || compareDeviceIp(a, b);
+    }
+
+    // グループの中だけを並べ替えた新しい順番を返す。入力: 機器の配列と比べ方  結果: 新しい配列 (元の配列は変えない)
+    function sortDevicesWithinGroups(list, compare) {
+        const groupOrder = [];
+        const byGroup = {};
+        list.forEach(d => {
+            const g = d.group || '';
+            if (!byGroup[g]) { byGroup[g] = []; groupOrder.push(g); }
+            byGroup[g].push(d);
+        });
+        return groupOrder.flatMap(g => byGroup[g].slice().sort(compare));
+    }
+
+    const DEVICE_SORT_MODES = {
+        name: { label: '名前順', compare: (a, b) => compareDeviceName(a, b) || compareDeviceIp(a, b) },
+        type: { label: '種類順', compare: compareDeviceType },
+        ip:   { label: 'IP アドレス順', compare: compareDeviceIp }
+    };
+
+    // ボタンを押したとき: 確認 → 並べ替え → 一覧を描き直す → 保存 (保存は行のドラッグと同じ処理を使う)
+    document.querySelectorAll('.manage-sort-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const mode = DEVICE_SORT_MODES[btn.dataset.sort];
+            if (!mode || devices.length === 0) return;
+            if (!confirm(`グループの中の機器を「${mode.label}」に並べ替えて保存します。\nダッシュボードのカードなどの順番も変わり、元の順番には戻せません。よろしいですか？`)) return;
+            devices = sortDevicesWithinGroups(devices, mode.compare);
+            renderManageList();
+            saveManageReorderedDevices();
+        });
+    });
 
 
     // API Calls
@@ -4414,6 +4577,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
             populateIperfDeviceList();
         } else if (tabId === 'tab-syslog') {
             fetchSyslogLogs();
+            loadNtpStatus();   // NTP サーバーの状態は、開くたびに読み直す (bat で設定を変えたあとも最新を出すため)
         } else if (tabId === 'tab-manage') {
             renderManageList();
             populateConnectionsDropdown();
@@ -5437,6 +5601,9 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
 
         // Create edges only for real connectedTo relationships
+        // 線には矢印を付けない。機器どうしの通信はふつう両方向 (送信と受信) なので、片方向の矢印は誤解を招くため
+        // (以前は子 → 親の向きに矢印を付けていた)。通信の向きと量は、線の上を流れる光の粒と、真ん中の「↑送信 / ↓受信」の札で示す。
+        // 変更するときの注意: 下のリンク追加 (edgesDataSet.add) でも同じ形で線を作るので、矢印を戻すときは両方を直すこと
         activeDevices.forEach(d => {
             if (d.connectedTo) {
                 const parents = d.connectedTo.split(',').map(p => p.trim()).filter(p => p);
@@ -5450,7 +5617,6 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                             color: estyle.color,
                             width: estyle.width,
                             dashes: estyle.dashes,
-                            arrows: { to: { enabled: true, scaleFactor: 0.5 } },
                             smooth: false
                         });
                     }
@@ -5556,8 +5722,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                                 color: estyle.color,
                                 width: estyle.width,
                                 dashes: estyle.dashes,
-                                arrows: { to: { enabled: true, scaleFactor: 0.5 } },
-                                smooth: false
+                                smooth: false   // 矢印は付けない (上の「Create edges」の説明を参照)
                             });
 
                             // Reactivate addEdge mode to allow continuous linking!
@@ -5578,7 +5743,103 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
         let draggingGroup = null;
         let groupInitialPositions = {};
+        let groupInitialFrame = null;   // Alt でグループを動かすとき、手で決めた枠も一緒に動かすための元の位置
         let dragStartPointer = null;
+
+        // ── グループの枠の位置と大きさを求める ─────────────────────────────────
+        // 【目的】枠を描く処理・Alt でのグループの移動・端での大きさの変更が、同じ枠の位置を使うようにする。
+        // 【入力】positions: networkInstance.getPositions() の結果 (機器の IP → 中心の位置)
+        // 【結果】グループごとに { name, idx, nodeBox, auto, rect } の配列。
+        //   nodeBox: 機器の中心点を囲む範囲 (Alt での移動の当たり判定に使う)
+        //   auto:    中の機器がちょうど収まる、自動の枠
+        //   rect:    実際に描く枠。手で決めた枠 (getGroupFrames) と auto の両方を囲む、いちばん小さい長方形
+        // 【なぜ両方を囲むか】利用者と決めた仕様で、手で広げた大きさは保ちつつ、機器を枠の外へ動かしたときは
+        //   その分だけ枠が広がる (機器が枠からはみ出さない) ようにしたため。機器を戻すと、手で決めた大きさに戻る。
+        // 【変更するときの注意】idx は色の番号。以前と同じく、機器の並び順で最初に出てきたグループから順に付ける。
+        //   余白の数値を変えると、手で決めた枠の最小の大きさ (auto) も変わる。
+        const FRAME_NODE_HALF_X = 130;   // 機器の中心から左右の端まで (機器の絵は横 120 で中心が真ん中。それに余白を足した値)
+        const FRAME_NODE_HALF_TOP = 120; // 機器の中心から上の端まで
+        const FRAME_NODE_HALF_BOT = 150; // 機器の中心から下の端まで (名前や応答時間の文字が中心の下に並ぶので、上より広くとる)
+        const FRAME_LABEL_H = 40;        // 枠の左上に出すグループ名の札の高さ
+        const FRAME_SIDE_MARGIN = 24;    // 左右の余白
+        function computeGroupRects(positions) {
+            const groups = {};
+            activeDevices.forEach(d => {
+                const pos = positions[d.ip];
+                if (!pos) return;
+                const g = d.group || 'Ungrouped';
+                if (!groups[g]) groups[g] = [];
+                groups[g].push(pos);
+            });
+            const frames = getGroupFrames();
+            return Object.keys(groups).map((name, idx) => {
+                let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+                groups[name].forEach(p => {
+                    if (p.x < minX) minX = p.x;
+                    if (p.x > maxX) maxX = p.x;
+                    if (p.y < minY) minY = p.y;
+                    if (p.y > maxY) maxY = p.y;
+                });
+                const auto = {
+                    x: minX - FRAME_NODE_HALF_X - FRAME_SIDE_MARGIN,
+                    y: minY - FRAME_NODE_HALF_TOP - FRAME_LABEL_H,
+                    w: (maxX - minX) + 2 * (FRAME_NODE_HALF_X + FRAME_SIDE_MARGIN),
+                    h: (maxY - minY) + FRAME_NODE_HALF_TOP + FRAME_NODE_HALF_BOT + FRAME_LABEL_H
+                };
+                const manual = frames[name];
+                let rect = auto;
+                if (manual) {
+                    const left = Math.min(auto.x, manual.x);
+                    const top = Math.min(auto.y, manual.y);
+                    const right = Math.max(auto.x + auto.w, manual.x + manual.w);
+                    const bottom = Math.max(auto.y + auto.h, manual.y + manual.h);
+                    rect = { x: left, y: top, w: right - left, h: bottom - top };
+                }
+                return { name, idx, nodeBox: { minX, maxX, minY, maxY }, auto, rect };
+            });
+        }
+
+        // ── 枠の端の当たり判定 ───────────────────────────────────────────
+        // 【目的】マウスが、どのグループの枠の、どの端 (上下左右・四隅) にあるかを調べる。
+        // 【入力】domX, domY: 構成図の左上からのマウスの位置 (画面の点の単位)
+        // 【結果】{ group, rect, left, right, top, bottom } (どの端かを true/false で持つ)。端に無ければ null。
+        // 【なぜ画面の点の単位で幅を決めるか】構成図を縮小表示すると、構成図の座標での 8 は画面では 1〜2 点になり、
+        //   端をつかめなくなる。拡大率で割って、拡大縮小に関係なく画面の上でいつも 8 点の幅でつかめるようにしている。
+        // 【変更するときの注意】枠が重なっているときは、後に描いた枠 (上に見えている枠) を先に調べる。
+        const FRAME_EDGE_GRAB_PX = 8;
+        function hitGroupFrameEdge(domX, domY) {
+            if (!networkInstance) return null;
+            const p = networkInstance.DOMtoCanvas({ x: domX, y: domY });
+            const scale = networkInstance.getScale() || 1;
+            const tol = FRAME_EDGE_GRAB_PX / scale;
+            const rects = computeGroupRects(networkInstance.getPositions());
+            for (let i = rects.length - 1; i >= 0; i--) {
+                const r = rects[i].rect;
+                const insideX = p.x >= r.x - tol && p.x <= r.x + r.w + tol;
+                const insideY = p.y >= r.y - tol && p.y <= r.y + r.h + tol;
+                if (!insideX || !insideY) continue;
+                const hit = {
+                    group: rects[i].name,
+                    rect: { ...r },
+                    auto: { ...rects[i].auto },
+                    left: Math.abs(p.x - r.x) <= tol,
+                    right: Math.abs(p.x - (r.x + r.w)) <= tol,
+                    top: Math.abs(p.y - r.y) <= tol,
+                    bottom: Math.abs(p.y - (r.y + r.h)) <= tol
+                };
+                if (hit.left || hit.right || hit.top || hit.bottom) return hit;
+            }
+            return null;
+        }
+
+        // 端の向きに合わせたマウスの形 (左右なら ↔、上下なら ↕、隅なら斜めの矢印)
+        function frameEdgeCursor(hit) {
+            if (!hit) return '';
+            if ((hit.left && hit.top) || (hit.right && hit.bottom)) return 'nwse-resize';
+            if ((hit.right && hit.top) || (hit.left && hit.bottom)) return 'nesw-resize';
+            if (hit.left || hit.right) return 'ew-resize';
+            return 'ns-resize';
+        }
 
         // 0. Cyberpunk / CAD Tech Grid & Group Enclosure Backgrounds
         networkInstance.on('beforeDrawing', function(ctx) {
@@ -5669,42 +5930,13 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                 ctx.restore();
             } catch (err) {}
 
-            // Group background rounded rectangles
-            const groups = {};
-            activeDevices.forEach(d => {
-                const pos = positions[d.ip];
-                if (!pos) return;
-                const g = d.group || 'Ungrouped';
-                if (!groups[g]) groups[g] = [];
-                groups[g].push({ x: pos.x, y: pos.y, ip: d.ip });
-            });
-
-            Object.keys(groups).forEach((groupName, idx) => {
-                const posArr = groups[groupName];
-                if (posArr.length === 0) return;
-
-                let minX = Infinity, maxX = -Infinity;
-                let minY = Infinity, maxY = -Infinity;
-                posArr.forEach(p => {
-                    if (p.x < minX) minX = p.x;
-                    if (p.x > maxX) maxX = p.x;
-                    if (p.y < minY) minY = p.y;
-                    if (p.y > maxY) maxY = p.y;
-                });
-
-                // NODE_HALF = vis-network node size (radius=110) + extra margin
-                // SVG is 120x160 centered on the node center, so ±110px horizontally,
-                // and label text extends about 80px below center → need more vertical padding bottom
-                const NODE_HALF_X = 130;  // horizontal half-size of node (px in canvas coords)
-                const NODE_HALF_TOP = 120; // above center
-                const NODE_HALF_BOT = 150; // below center (label text area)
-                const LABEL_H = 40;        // group label badge height
-                const SIDE_MARGIN = 24;    // extra breathing room on sides
-
-                const rectX = minX - NODE_HALF_X - SIDE_MARGIN;
-                const rectY = minY - NODE_HALF_TOP - LABEL_H;
-                const rectW = (maxX - minX) + 2 * (NODE_HALF_X + SIDE_MARGIN);
-                const rectH = (maxY - minY) + NODE_HALF_TOP + NODE_HALF_BOT + LABEL_H;
+            // グループの背景の枠 (角の丸い長方形)。位置と大きさは computeGroupRects で決める
+            // (手で決めた大きさがあればそれを保ち、機器がはみ出す分だけ広げる)
+            computeGroupRects(positions).forEach(({ name: groupName, idx, rect }) => {
+                const rectX = rect.x;
+                const rectY = rect.y;
+                const rectW = rect.w;
+                const rectH = rect.h;
 
                 const color = GROUP_COLORS[idx % GROUP_COLORS.length];
 
@@ -6023,13 +6255,22 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                     badgeText = `${truncateByWidth(estyle.portLabel, 14)}  ${badgeText}`;
                 }
 
-                // 線の真ん中の札。以前は 10px で小さく、縮小表示では読めなかったため 13px にした。
-                // 札の高さと角の丸みも文字に合わせて大きくしている (pillH / 角の半径 = pillH の半分)。
+                // 線の真ん中の札。文字の大きさは、機器の名前・応答時間と同じに見えるようにする
+                // (以前は 13px で、機器の名前より小さく読みにくかった)。
+                // 【計算のしかた】機器の絵は横 120 の SVG で、名前と応答時間は font-size 11 で書いている (createNodeSvg)。
+                //   vis-network は、この絵を横「size × 2」(size は nodeObj の 110 なので 220) に広げて描くので、
+                //   構成図の上での名前の文字の大きさは 11 × 220 / 120 ≒ 20 になる。札も同じ 20 にする。
+                // 【変更するときの注意】機器の絵の大きさ (nodeObj の size、SVG の横幅) や、名前の font-size を変えたときは、
+                //   下の 3 つの数も合わせて直すこと。札の高さと左右の余白も、文字に合わせて決めている。
+                const NODE_SVG_WIDTH = 120;          // createNodeSvg の SVG の横幅
+                const NODE_DRAW_WIDTH = 110 * 2;     // 構成図に描かれる機器の絵の横幅 (nodeObj の size × 2)
+                const NODE_NAME_FONT_SIZE = 11;      // createNodeSvg の名前と応答時間の font-size
+                const badgeFontPx = Math.round(NODE_NAME_FONT_SIZE * NODE_DRAW_WIDTH / NODE_SVG_WIDTH);
                 ctx.save();
-                ctx.font = "bold 13px 'Inter', monospace, sans-serif";
+                ctx.font = `bold ${badgeFontPx}px 'Inter', monospace, sans-serif`;
                 const textMetrics = ctx.measureText(badgeText);
-                const pillW = textMetrics.width + 18;
-                const pillH = 24;
+                const pillW = textMetrics.width + Math.round(badgeFontPx * 1.4);   // 左右の余白 (文字の大きさに合わせる)
+                const pillH = Math.round(badgeFontPx * 1.8);                        // 札の高さ (文字の上下に少し余白)
                 const pillX = mx - pillW / 2;
                 const pillY = my - pillH / 2;
 
@@ -6041,7 +6282,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
                 ctx.beginPath();
                 if (typeof ctx.roundRect === 'function') {
-                    ctx.roundRect(pillX, pillY, pillW, pillH, 12);
+                    ctx.roundRect(pillX, pillY, pillW, pillH, pillH / 2);   // 角の丸みは高さの半分 (両端が半円になる)
                 } else {
                     ctx.rect(pillX, pillY, pillW, pillH);
                 }
@@ -6060,7 +6301,8 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
         // Raw pointer events to handle group dragging by clicking and dragging on the background circle.
         // We use capturing phase to intercept the event before vis-network starts its pan gesture.
-        container.addEventListener('pointerdown', function(e) {
+        // 枠の端を押したときの大きさの変更も、ここで受け取る (下の startGroupFrameResize)
+        function onTopologyPointerDown(e) {
             if (e.button !== 0) return; // Only handle left click
             if (!networkInstance) return;
             if (isLinkMode || isUnlinkMode) return; // Let vis-network handle all clicks during Link/Unlink modes!
@@ -6076,44 +6318,33 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                 return;
             }
 
+            // 枠の端を押したときは、枠の大きさの変更を始める (Alt キーは要らない)。
+            // 構成図の移動 (パン) が始まらないよう、vis-network に届く前に止める
+            const edgeHit = hitGroupFrameEdge(domX, domY);
+            if (edgeHit) {
+                e.stopPropagation();
+                e.preventDefault();
+                startGroupFrameResize(edgeHit, e);
+                return;
+            }
+
             // Group dragging now requires the Alt key to prevent accidental movement of multiple devices
             if (!e.altKey) return;
 
             const clickPos = networkInstance.DOMtoCanvas({ x: domX, y: domY });
             const positions = networkInstance.getPositions();
-            
+
+            // 機器の中心点を囲む範囲 (少し余白を付ける) を押したときだけ、グループごと動かす。
+            // 枠全体ではなく機器のまわりに絞るのは、隣のグループの枠と重なった場所で、意図しないグループを動かさないため
             let clickedGroup = null;
-            const groups = {};
-            activeDevices.forEach(d => {
-                const pos = positions[d.ip];
-                if (!pos) return;
-                const g = d.group || 'Ungrouped';
-                if (!groups[g]) groups[g] = [];
-                groups[g].push({ x: pos.x, y: pos.y, ip: d.ip });
-            });
-
-            for (const groupName of Object.keys(groups)) {
-                const posArr = groups[groupName];
-                if (posArr.length === 0) continue;
-
-                let minX = Infinity, maxX = -Infinity;
-                let minY = Infinity, maxY = -Infinity;
-                posArr.forEach(p => {
-                    if (p.x < minX) minX = p.x;
-                    if (p.x > maxX) maxX = p.x;
-                    if (p.y < minY) minY = p.y;
-                    if (p.y > maxY) maxY = p.y;
-                });
-
-                // Reduce padding for hit detection to be more precise
-                const paddingX = 40;
-                const paddingY = 50;
-
-                const withinX = clickPos.x >= (minX - paddingX) && clickPos.x <= (maxX + paddingX);
-                const withinY = clickPos.y >= (minY - paddingY) && clickPos.y <= (maxY + paddingY);
-
+            const paddingX = 40;
+            const paddingY = 50;
+            for (const g of computeGroupRects(positions)) {
+                const box = g.nodeBox;
+                const withinX = clickPos.x >= (box.minX - paddingX) && clickPos.x <= (box.maxX + paddingX);
+                const withinY = clickPos.y >= (box.minY - paddingY) && clickPos.y <= (box.maxY + paddingY);
                 if (withinX && withinY) {
-                    clickedGroup = groupName;
+                    clickedGroup = g.name;
                     break;
                 }
             }
@@ -6124,6 +6355,9 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
                 draggingGroup = clickedGroup;
                 dragStartPointer = { x: clickPos.x, y: clickPos.y };
+                // 手で決めた枠があれば、機器と一緒に動かす (動かさないと、機器だけが枠の外へ出て枠が引き伸ばされる)
+                const savedFrame = getGroupFrames()[clickedGroup];
+                groupInitialFrame = savedFrame ? { ...savedFrame } : null;
 
                 const groupDevices = activeDevices.filter(d => (d.group || 'Ungrouped') === clickedGroup);
                 groupInitialPositions = {};
@@ -6138,7 +6372,81 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                 document.addEventListener('pointermove', onPointerMove);
                 document.addEventListener('pointerup', onPointerUp);
             }
-        }, true);
+        }
+        // 構成図は機器の変更などのたびに作り直される (この関数が何度も呼ばれる) が、container の要素は同じものを使い続ける。
+        // 前回の受け取り役を外してから付ける。外さないと、1 回押しただけで古い受け取り役も一緒に動き、
+        // 枠の大きさの変更やグループの移動が何重にも実行される
+        if (container._ndmTopoPointerDown) container.removeEventListener('pointerdown', container._ndmTopoPointerDown, true);
+        container._ndmTopoPointerDown = onTopologyPointerDown;
+        container.addEventListener('pointerdown', onTopologyPointerDown, true);
+
+        // ── 枠の大きさの変更 (端のドラッグ) ───────────────────────────────────
+        // 【流れ】端を押す (startGroupFrameResize) → 動かす (onFrameResizeMove) → 離す (onFrameResizeUp) で保存。
+        // 【決まり】押した端だけを動かし、反対側の端は動かさない。中の機器より小さくはできない
+        //   (自動の枠 auto より内側には入れない)。利用者と決めた仕様による。
+        // 【変更するときの注意】サーバーへの保存は離したときの 1 回だけにする。動かすたびに送ると、
+        //   config.json の書き直しが 1 秒に何十回も起きるため。
+        let frameResize = null;   // 変更中の情報 { group, start, startPointer, auto, left, right, top, bottom }
+        function startGroupFrameResize(hit, e) {
+            const rect = container.getBoundingClientRect();
+            frameResize = {
+                group: hit.group,
+                start: hit.rect,
+                auto: hit.auto,
+                startPointer: networkInstance.DOMtoCanvas({ x: e.clientX - rect.left, y: e.clientY - rect.top }),
+                left: hit.left, right: hit.right, top: hit.top, bottom: hit.bottom
+            };
+            document.addEventListener('pointermove', onFrameResizeMove);
+            document.addEventListener('pointerup', onFrameResizeUp);
+        }
+        function onFrameResizeMove(e) {
+            if (!frameResize || !networkInstance) return;
+            const rect = container.getBoundingClientRect();
+            const p = networkInstance.DOMtoCanvas({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+            const dx = p.x - frameResize.startPointer.x;
+            const dy = p.y - frameResize.startPointer.y;
+            const s = frameResize.start;
+            const a = frameResize.auto;
+            let left = s.x, right = s.x + s.w, top = s.y, bottom = s.y + s.h;
+            // 押した端だけを動かす。Math.min / Math.max で、自動の枠 (機器がちょうど収まる範囲) より内側に入らないようにする
+            if (frameResize.left) left = Math.min(s.x + dx, a.x);
+            if (frameResize.right) right = Math.max(s.x + s.w + dx, a.x + a.w);
+            if (frameResize.top) top = Math.min(s.y + dy, a.y);
+            if (frameResize.bottom) bottom = Math.max(s.y + s.h + dy, a.y + a.h);
+            getGroupFrames()[frameResize.group] = { x: left, y: top, w: right - left, h: bottom - top };
+            networkInstance.redraw();
+        }
+        function onFrameResizeUp() {
+            document.removeEventListener('pointermove', onFrameResizeMove);
+            document.removeEventListener('pointerup', onFrameResizeUp);
+            if (!frameResize) return;
+            frameResize = null;
+            saveGroupFrames();
+        }
+
+        // マウスを枠の端に乗せたら、マウスの形を「大きさを変える矢印」にする (端をつかめることが分かるように)。
+        // vis-network は絵を描く canvas 要素にマウスの形を設定するので、canvas のほうを変える
+        function onTopologyHover(e) {
+            if (frameResize || draggingGroup || !networkInstance) return;
+            const canvas = container.querySelector('canvas');
+            if (!canvas) return;
+            const rect = container.getBoundingClientRect();
+            const domX = e.clientX - rect.left;
+            const domY = e.clientY - rect.top;
+            const onNode = networkInstance.getNodeAt({ x: domX, y: domY });
+            const cursor = (isLinkMode || isUnlinkMode || onNode) ? '' : frameEdgeCursor(hitGroupFrameEdge(domX, domY));
+            if (cursor) {
+                canvas.style.cursor = cursor;
+                container._ndmFrameCursor = true;
+            } else if (container._ndmFrameCursor) {
+                // 端から離れたら、こちらで変えた形だけを元に戻す (vis-network が付けた形は触らない)
+                canvas.style.cursor = '';
+                container._ndmFrameCursor = false;
+            }
+        }
+        if (container._ndmTopoHover) container.removeEventListener('pointermove', container._ndmTopoHover);
+        container._ndmTopoHover = onTopologyHover;
+        container.addEventListener('pointermove', onTopologyHover);
 
         function onPointerMove(e) {
             if (!draggingGroup || !dragStartPointer) return;
@@ -6150,6 +6458,11 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
             const dx = currentPointer.x - dragStartPointer.x;
             const dy = currentPointer.y - dragStartPointer.y;
+
+            // 手で決めた枠があれば、機器と同じだけ動かす
+            if (groupInitialFrame) {
+                getGroupFrames()[draggingGroup] = { ...groupInitialFrame, x: groupInitialFrame.x + dx, y: groupInitialFrame.y + dy };
+            }
 
             const updates = [];
             Object.keys(groupInitialPositions).forEach(ip => {
@@ -6196,6 +6509,11 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                     body: JSON.stringify(payload)
                 }).catch(err => console.error('Failed to save group node positions:', err));
 
+                // 手で決めた枠も一緒に動かしたときは、その位置も保存する
+                if (groupInitialFrame) {
+                    groupInitialFrame = null;
+                    saveGroupFrames();
+                }
                 groupInitialPositions = {};
             }
         }

@@ -53,7 +53,7 @@ function Invoke-ProcessWithTimeout {
     )
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $pInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $pInfo = [System.Diagnostics.ProcessStartInfo]::new()
     $pInfo.FileName = $FileName
     $pInfo.Arguments = $Arguments
     $pInfo.RedirectStandardOutput = $true
@@ -67,7 +67,7 @@ function Invoke-ProcessWithTimeout {
         }
     }
 
-    $proc = New-Object System.Diagnostics.Process
+    $proc = [System.Diagnostics.Process]::new()
     $proc.StartInfo = $pInfo
 
     try {
@@ -122,27 +122,44 @@ function Invoke-ProcessWithTimeout {
     }
 
     $sw.Stop()
+    # 出力の読み取り (別の流れで読んでいる ReadToEndAsync) が終わるのを待ってから、結果を受け取る。
+    # 目的: コマンドが終わったあとも、パイプに残った出力を最後まで受け取るため。
+    # なぜ最初に 10 秒待つのか: 出力の多いコマンド (show tech-support など) では、終わった時点で
+    #   まだ読み終えていないことがある。以前は 5 秒で打ち切っていて、間に合わないと
+    #   出力がまるごと空になり、空のログが「完了」として保存されていた。
+    # なぜ途中で打ち切りもするのか: コマンドが起動した別のプログラムが出力の口を開いたまま残ると、
+    #   読み取りがいつまでも終わらない。そのときは待ち続けず、出力を受け取れなかったことを
+    #   標準エラー (stderr) に書いて返す。空の出力を黙って「完了」にしないため
+    #   (Result を待ち続けると、この処理の別スレッドが止まったままになる)。
+    # 出力を受け取れなかったとき ($stdoutLost) は、終了コードが 0 でも「失敗」(FAILED) として返す。
+    #   出力が空のまま「完了」になると、画面や保存したログを見た人が「本当に何も出なかった」と
+    #   思い込んでしまうため。読み取りが時間切れになったときと、読み取り自体がエラーになったときの両方が対象。
+    # 変更するときの注意: 読み取り中の流れに ReadToEnd を重ねて呼ぶと例外になるので、ここでは呼ばないこと。
+    $readWaitMs = 10000
     $stdoutStr = ""
     $stderrStr = ""
+    $stdoutLost = $false
     try {
-        if (-not $stdoutTask.IsCompleted) { [void]$stdoutTask.Wait(5000) }
-        $stdoutStr = $stdoutTask.Result
+        if ($stdoutTask.Wait($readWaitMs)) { $stdoutStr = $stdoutTask.Result }
+        else { $stdoutLost = $true }
     } catch {
-        try { $stdoutStr = $proc.StandardOutput.ReadToEnd() } catch {}
+        # 読み取り自体がエラーになった (Wait や Result が例外を投げた)
+        $stdoutLost = $true
     }
-    try {
-        if (-not $stderrTask.IsCompleted) { [void]$stderrTask.Wait(2000) }
-        $stderrStr = $stderrTask.Result
-    } catch {
-        try { $stderrStr = $proc.StandardError.ReadToEnd() } catch {}
+    # 標準エラーは、標準出力を待つあいだに読み終わっていることがほとんどなので、短く待つ
+    try { if ($stderrTask.Wait(2000) -and -not $stderrTask.IsFaulted) { $stderrStr = $stderrTask.Result } } catch {}
+    if ($stdoutLost) {
+        $reason = if ($stdoutTask.IsFaulted) { "読み取りがエラーになった" } else { "受け取りが $([int]($readWaitMs / 1000)) 秒で終わらなかった" }
+        $stderrStr = (([string]$stderrStr) + "`n[注意] 出力の${reason}ため、出力を受け取れませんでした。").Trim()
     }
 
     $exitCode = $proc.ExitCode
-    $proc.Close()
+    $proc.Dispose()
 
+    $isOk = ($exitCode -eq 0 -and -not $stdoutLost)
     return @{
-        success         = ($exitCode -eq 0)
-        status          = if ($exitCode -eq 0) { "COMPLETED" } else { "FAILED" }
+        success         = $isOk
+        status          = if ($isOk) { "COMPLETED" } else { "FAILED" }
         exitCode        = $exitCode
         stdout          = if ($null -ne $stdoutStr) { $stdoutStr.Trim() } else { "" }
         stderr          = if ($null -ne $stderrStr) { $stderrStr.Trim() } else { "" }
@@ -183,7 +200,7 @@ function ConvertTo-ProcessArgument {
     if ($null -eq $Value) { $Value = "" }
     if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') { return $Value }
 
-    $sb = New-Object System.Text.StringBuilder
+    $sb = [System.Text.StringBuilder]::new($Value.Length + 16)
     [void]$sb.Append('"')
     $backslashes = 0
     foreach ($ch in $Value.ToCharArray()) {
@@ -423,8 +440,10 @@ function Invoke-RemoteCustom {
     # テンプレート変数の置換 ({ip}, {name}, {user}, {port})
     # ※ {command} はコマンド自身を指すため置換しない（以前はテンプレート全体が自分自身に展開されていた）
     $values = @{ ip = [string]$hostName; name = [string]$deviceName; user = [string]$user; port = [string]$port }
-    $placeholderPattern = '\{(ip|name|user|port)\}'
-    foreach ($match in [regex]::Matches($commandTemplate, $placeholderPattern)) {
+    if ($null -eq $script:rxCustomPlaceholder) {
+        $script:rxCustomPlaceholder = [regex]'\{(ip|name|user|port)\}'
+    }
+    foreach ($match in $script:rxCustomPlaceholder.Matches($commandTemplate)) {
         $key = $match.Groups[1].Value
         if ($values[$key] -match '[&|<>^"%!()\r\n]') {
             return @{
@@ -439,7 +458,7 @@ function Invoke-RemoteCustom {
     }
     # 1 回で置き換える。順番に Replace すると、ユーザー名に書いた {name} がさらに置き換えられ、
     # 検査していない値が差し込まれるおそれがある
-    $resolvedCmd = [regex]::Replace($commandTemplate, $placeholderPattern, { param($m) $values[$m.Groups[1].Value] })
+    $resolvedCmd = $script:rxCustomPlaceholder.Replace($commandTemplate, [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $values[$m.Groups[1].Value] })
 
     # cmd.exe /s /c 経由で実行
     $cmdExe = "cmd.exe"
@@ -846,7 +865,7 @@ function Save-DeviceLogFile {
 
         $deviceLogsDir = Join-Path $ReportsDirectory "device_logs"
         if (-not (Test-Path $deviceLogsDir)) {
-            New-Item -ItemType Directory -Path $deviceLogsDir -Force | Out-Null
+            [System.IO.Directory]::CreateDirectory($deviceLogsDir) | Out-Null
         }
 
         $safeIp = $Ip -replace '[\\/:*?"<>|]', '_'

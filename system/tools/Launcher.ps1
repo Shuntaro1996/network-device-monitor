@@ -9,12 +9,27 @@ $devicesJson = Join-Path $rootDir "system\devices.json"
 
 $addresses = @()
 if (Test-Path $InputFile) {
-    $addresses = Get-Content $InputFile | Where-Object { $_.Trim() -ne "" } | ForEach-Object { $_.Trim() } | Select-Object -Unique
+    $rawLines = [System.IO.File]::ReadAllLines($InputFile)
+    $addrSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($line in $rawLines) {
+        $trimmed = $line.Trim()
+        if ($trimmed.Length -gt 0) {
+            [void]$addrSet.Add($trimmed)
+        }
+    }
+    $addresses = @($addrSet)
 }
 elseif (Test-Path $devicesJson) {
     try {
-        $jsonObj = Get-Content $devicesJson -Raw -Encoding UTF8 | ConvertFrom-Json
-        $addresses = $jsonObj | Where-Object { $_.enabled -ne $false } | Select-Object -ExpandProperty ip
+        $rawJson = [System.IO.File]::ReadAllText($devicesJson, [System.Text.Encoding]::UTF8)
+        $jsonObj = $rawJson | ConvertFrom-Json
+        $list = [System.Collections.Generic.List[string]]::new()
+        foreach ($d in @($jsonObj)) {
+            if ($d.enabled -ne $false -and $d.ip) {
+                $list.Add([string]$d.ip)
+            }
+        }
+        $addresses = @($list)
     } catch {}
 }
 
