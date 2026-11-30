@@ -56,7 +56,8 @@ Describe "F14: 自動 E2E サーバーライフサイクル統合テスト (Full
 
         # ── 2. Server.ps1 のバックグラウンド起動 ──────────────────────────────────
         $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = "powershell.exe"
+        # サーバーを動かす PowerShell。環境変数 NDM_TEST_SERVER_SHELL があればそれ (Run-Tests.ps1 -ServerShell pwsh で 7)、無ければ 5.1
+        $psi.FileName = if ($env:NDM_TEST_SERVER_SHELL) { $env:NDM_TEST_SERVER_SHELL } else { "powershell.exe" }
         $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$serverScript`" -Port $($global:e2eTestPort)"
         $psi.WorkingDirectory = $systemDir
         $psi.UseShellExecute = $false

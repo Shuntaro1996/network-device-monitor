@@ -91,6 +91,18 @@ Describe "設定の変更 (-WhatIf で、何も変えないことの確認)" {
         finally { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
     }
 
+    # 以前は、元の起動のしかたが「無効」のとき、起動のしかただけを戻してサービスを止めておらず、
+    # 動いているサービスが NTP サーバーの設定のまま、再起動するまで時刻を配り続けていた
+    It "やめるとき、元が「無効」ならサービスを止め、それ以外は起動し直すこと" {
+        Get-NtpServiceRestoreAction -StartType 'Disabled' | Should Be 'Stop'
+        Get-NtpServiceRestoreAction -StartType 'Manual' | Should Be 'Restart'
+        Get-NtpServiceRestoreAction -StartType 'Automatic' | Should Be 'Restart'
+        # Disable-NtpServerSetting が、この判定を使ってサービスを止めること (関数の本体の文字で確かめる)
+        $body = (Get-Command Disable-NtpServerSetting).ScriptBlock.ToString()
+        $body | Should Match 'Get-NtpServiceRestoreAction -StartType \$restore\.serviceStartType'
+        $body | Should Match "Stop-Service -Name W32Time"
+    }
+
     It "設定用のスクリプトの -Preview は、管理者の権限が無くても何も変えずに終わること" {
         $before = Get-NtpServerConfig
         # 控えのファイルが、確認だけの実行で新しく作られないこと (前からあるかどうかを覚えて、あとで比べる)

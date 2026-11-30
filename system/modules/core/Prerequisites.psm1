@@ -13,6 +13,33 @@
 #   求めています (3 つ上)。このファイルを別のフォルダへ移したら、Test-SystemPrerequisites の先頭も合わせて直してください。
 # ==============================================================================
 
+function Add-UserModulePaths {
+    <#
+    .SYNOPSIS
+        Windows PowerShell 5.1 と PowerShell 7 の、利用者ごとのモジュールの置き場所を、
+        このプロセスのモジュールの探し場所 ($env:PSModulePath) に両方とも加えます。
+    .DESCRIPTION
+        なぜ必要か: SNMP モジュールは「Install-Module -Scope CurrentUser」で、利用者のドキュメントのフォルダに入る。
+          入る場所は、入れたときの PowerShell で違う (5.1 は WindowsPowerShell\Modules、7 は PowerShell\Modules)。
+          どちらも、もう一方の置き場所は探さないので、5.1 で入れたモジュールが 7 で見つからず、
+          SNMP の機能 (通信量・機器の詳細) が動かなかった (逆も同じ)。両方を探し場所に加えて、どちらで入れても見つかるようにする。
+        変えるのはこのプロセスの中の値だけで、PC の設定 (環境変数の保存値) は変えない。
+        このプロセスから起動したスレッドや子のプロセス (Watchdog から起動するサーバー) にも引き継がれる。
+    .NOTES
+        変更するときの注意: 探し場所の先頭ではなく末尾に加える。先頭に加えると、7 が 5.1 用のモジュールを先に見つけてしまう。
+        使う場所: Server.ps1 の先頭 (SNMP モジュールを読み込む前)、tools\Check-Prerequisites.ps1、Test-SystemPrerequisites
+    #>
+    $docs = [Environment]::GetFolderPath('MyDocuments')
+    if ([string]::IsNullOrWhiteSpace($docs)) { return }
+    $current = @(([string]$env:PSModulePath) -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') })
+    foreach ($dir in @((Join-Path $docs 'WindowsPowerShell\Modules'), (Join-Path $docs 'PowerShell\Modules'))) {
+        if (-not [System.IO.Directory]::Exists($dir)) { continue }
+        if ($current -contains $dir.TrimEnd('\')) { continue }
+        $env:PSModulePath = ([string]$env:PSModulePath).TrimEnd(';') + ';' + $dir
+        $current += $dir.TrimEnd('\')
+    }
+}
+
 function Test-SystemPrerequisites {
     <#
     .SYNOPSIS
@@ -52,6 +79,9 @@ function Test-SystemPrerequisites {
             $hasNuGet = $true
         }
     }
+
+    # 5.1 と 7 のどちらで入れたモジュールも見つかるよう、両方の置き場所を探し場所に加えておく (Add-UserModulePaths を参照)
+    Add-UserModulePaths
 
     # 高速モジュール探索ヘルパー ($env:PSModulePath のディレクトリ直接検査 + フォールバック)
     $findModuleFast = {
@@ -141,7 +171,9 @@ function Test-SystemPrerequisites {
     $configPath = Join-Path $projectRoot "system\config.json"
     if (Test-Path $configPath) {
         try {
-            $cfg = Get-Content -Raw $configPath | ConvertFrom-Json
+            # 文字コード (UTF-8) を指定して読む。Get-Content は指定しないと、5.1 では日本語の Windows の文字コード (Shift_JIS) で読み、
+            # 目印 (BOM) の無い UTF-8 のファイルの日本語が化ける (PowerShell 7 で書いたファイルなど)
+            $cfg = [System.IO.File]::ReadAllText($configPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
             if ($cfg.port) { $port = [int]$cfg.port }
         } catch {}
     }
@@ -221,4 +253,4 @@ function Install-PrerequisiteModule {
     }
 }
 
-Export-ModuleMember -Function Test-SystemPrerequisites, Install-PrerequisiteModule
+Export-ModuleMember -Function Add-UserModulePaths, Test-SystemPrerequisites, Install-PrerequisiteModule

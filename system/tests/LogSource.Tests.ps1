@@ -76,7 +76,8 @@ Describe "Syslog / Trap の受信 (サーバーを起動して確認)" {
         [System.IO.File]::WriteAllText((Join-Path $copySystem "config.json"), "{`"autoShutdownOnDisconnect`": false, `"syslogEnabled`": true, `"syslogPort`": $syslogPort, `"trapPort`": $trapPort}", $noBom)
 
         $startInfo = New-Object System.Diagnostics.ProcessStartInfo
-        $startInfo.FileName = "powershell.exe"
+        # サーバーを動かす PowerShell。環境変数 NDM_TEST_SERVER_SHELL があればそれ (Run-Tests.ps1 -ServerShell pwsh で 7)、無ければ 5.1
+        $startInfo.FileName = if ($env:NDM_TEST_SERVER_SHELL) { $env:NDM_TEST_SERVER_SHELL } else { "powershell.exe" }
         $startInfo.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $copySystem 'Server.ps1')`" -Port $port"
         $startInfo.WorkingDirectory = $copySystem
         $startInfo.UseShellExecute = $false

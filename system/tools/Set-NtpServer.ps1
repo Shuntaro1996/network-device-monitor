@@ -16,6 +16,9 @@
 # 【変更するときの注意】
 # - 実際に設定を変える手順は modules\operations\NtpServer.psm1 (Enable-NtpServerSetting / Disable-NtpServerSetting) にあります。
 # - 変える前の設定は system\backups\ntp_server_backup.json に残し、Disable で元に戻すときに使います。
+#   このフォルダには設定の自動の控え (devices_*.json / config_*.json) もありますが、画面の「設定の控え」の一覧には
+#   その名前の形のファイルだけが出ます (ConfigStore.psm1 の Get-ConfigSnapshots)。ファイル名を devices_ や config_ で
+#   始まる名前に変えないでください。一覧に出て、「この時点に戻す」で設定ファイルを上書きできてしまいます。
 # - このスクリプトは Windows の設定を変えます。自動テストからは -Preview でだけ動かしてください。
 # ==============================================================================
 param(

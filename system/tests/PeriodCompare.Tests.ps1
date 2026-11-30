@@ -122,7 +122,8 @@ Describe "/api/reports/compare (サーバーを起動して確認)" {
         [System.IO.File]::WriteAllText((Join-Path $copySystem "config.json"), '{"autoShutdownOnDisconnect": false}', $noBom)
 
         $startInfo = New-Object System.Diagnostics.ProcessStartInfo
-        $startInfo.FileName = "powershell.exe"
+        # サーバーを動かす PowerShell。環境変数 NDM_TEST_SERVER_SHELL があればそれ (Run-Tests.ps1 -ServerShell pwsh で 7)、無ければ 5.1
+        $startInfo.FileName = if ($env:NDM_TEST_SERVER_SHELL) { $env:NDM_TEST_SERVER_SHELL } else { "powershell.exe" }
         $startInfo.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $copySystem 'Server.ps1')`" -Port $port"
         $startInfo.WorkingDirectory = $copySystem
         $startInfo.UseShellExecute = $false
@@ -162,6 +163,17 @@ Describe "/api/reports/compare (サーバーを起動して確認)" {
 
         It "点検報告書の API が、機器名の入った HTML を返すこと (報告書に渡す値の選び出しの確認)" {
             # Server.ps1 の Get-SessionReportArguments が、報告書に必要な値をそろえて渡せているかを確かめる
+            # 報告書は、まだ 1 回も測っていない機器を載せない。起動の直後は最初の Ping の結果がまだ無いことがある
+            # (PowerShell 7 は起動が少し遅いので起きやすい) ので、機器の状態が付くまで待ってから頼む
+            $measured = $false
+            for ($wait = 0; $wait -lt 30 -and -not $measured; $wait++) {
+                $row = (Invoke-RestMethod -Uri "$baseUrl/api/status" -TimeoutSec 10).'192.0.2.1'
+                $measured = ($null -ne $row -and $row.status)
+                if (-not $measured) { Start-Sleep -Seconds 1 }
+            }
+            $measured | Should Be $true
+            # 状態は統計を更新する直前に書かれるので、統計にも入るよう少しだけ待つ
+            Start-Sleep -Seconds 2
             $reportResponse = Invoke-WebRequest -Uri "$baseUrl/api/reports/export" -UseBasicParsing -TimeoutSec 30
             $reportResponse.StatusCode | Should Be 200
             $reportResponse.Content | Should Match "Router"

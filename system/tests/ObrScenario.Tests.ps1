@@ -170,7 +170,8 @@ Describe "OBR の無線確認の通しテスト (模擬 OBR)" {
         $baseUrl = "http://localhost:$port"
 
         $startInfo = New-Object System.Diagnostics.ProcessStartInfo
-        $startInfo.FileName = "powershell.exe"
+        # サーバーを動かす PowerShell。環境変数 NDM_TEST_SERVER_SHELL があればそれ (Run-Tests.ps1 -ServerShell pwsh で 7)、無ければ 5.1
+        $startInfo.FileName = if ($env:NDM_TEST_SERVER_SHELL) { $env:NDM_TEST_SERVER_SHELL } else { "powershell.exe" }
         $startInfo.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $copySystem 'Server.ps1')`" -Port $port"
         $startInfo.WorkingDirectory = $copySystem
         $startInfo.UseShellExecute = $false
@@ -211,6 +212,22 @@ Describe "OBR の無線確認の通しテスト (模擬 OBR)" {
         It "電波の強さと通信速度が数値で返り、切断中は値なしになること" {
             @($view.points | Where-Object { $_.signal -eq -50 -and $_.rate -eq 144.4 }).Count | Should BeGreaterThan 0
             @($view.points | Where-Object { $null -eq $_.signal }).Count | Should BeGreaterThan 0
+        }
+
+        It "周波数帯が、履歴の API と記録の CSV の両方に出ること" {
+            # 模擬 OBR は、AP-A では 2.4GHz、AP-B と AP-C では 5GHz を返す
+            @($view.points | Where-Object { $_.signal -eq -50 -and $_.band -eq "2.4GHz" }).Count | Should BeGreaterThan 0
+            @($view.bands | Where-Object { $_.band -eq "2.4GHz" -and $_.count -gt 0 }).Count | Should Be 1
+            @($view.bands | Where-Object { $_.band -eq "5GHz" -and $_.count -gt 0 }).Count | Should Be 1
+            $view.lastBand | Should Be "5GHz"
+            $view.lastChannel | Should Be "36 (5GHz) 40MHz"
+            @($view.events | Where-Object { $_.type -eq "recovered" })[0].band | Should Be "5GHz"
+            $csv = @(Get-ChildItem -LiteralPath $workDir -Recurse -Filter "obr_wireless_127.0.0.2.csv")
+            $csv.Count | Should Be 1
+            $saved = @(Get-Content -LiteralPath $csv[0].FullName -Encoding UTF8 | ConvertFrom-Csv)
+            @($saved | Where-Object { $_.周波数帯 -eq "2.4GHz" -and $_.SSID -eq "AP-A" }).Count | Should BeGreaterThan 0
+            @($saved | Where-Object { $_.周波数帯 -eq "5GHz" -and $_.SSID -eq "AP-B" }).Count | Should BeGreaterThan 0
+            @($saved | Where-Object { $_.状態 -eq "Disconnected" -and $_.周波数帯 -ne "" }).Count | Should Be 0
         }
 
         It "応答しない機器が 5 台あっても、確認間隔が約 10 秒に保たれること" {

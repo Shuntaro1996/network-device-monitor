@@ -147,7 +147,11 @@ document.addEventListener('DOMContentLoaded', () => {
                     body: JSON.stringify(newDevices)
                 });
                 if (res.ok) {
-                    showToast('info', '機器の追加', `${selectedIps.length} 台の機器を追加しました。`, 3000);
+                    // 200 でも、中身に問題がある行は飛ばされている (飛ばした数は skipped)。追加できた台数だけを知らせる
+                    const result = describeBulkSkipped(await res.json().catch(() => null));
+                    const added = selectedIps.length - result.skipped;
+                    if (added > 0) showToast('info', '機器の追加', `${added} 台の機器を追加しました。`, 3000);
+                    if (result.message) alert(result.message);
                     await fetchDevices();
                     scanResultsContainer.classList.add('hidden');
                 } else {
@@ -170,6 +174,70 @@ document.addEventListener('DOMContentLoaded', () => {
             .replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;')
             .replace(/'/g, '&#039;');
+    }
+
+    // 【画面の部品を出す・隠す】
+    // 目的: index.html で最初から隠してある部品 (class="hidden") を、確実に出したり隠したりする。
+    // 入力: el = 部品 (null のときは何もしない)、shown = true で出す / false で隠す
+    // なぜ class で切り替えるのか: style.css の .hidden は「display: none !important」で、
+    //   !important は el.style.display = 'flex' のような書き方より強い。そのため style.display だけで出そうとすると、
+    //   何をしても画面に出なかった (構成図の「機器設定」のパネルや、画像のアップロード欄がこれで開かなかった)。
+    //   そこで hidden の class を付け外しする。style.display は空に戻し、並べ方 (flex など) は style.css の指定に任せる
+    //   (前に style.display = 'none' と書いたものが残っていると、class を外しても出てこないため)。
+    // 変更するときの注意: 最初から class="hidden" の部品を出すときは、style.display ではなくこの関数を使うこと。
+    //   tests/app-functions.check.js が、hidden の部品を style.display だけで出そうとしている所を探して知らせる
+    function setElementShown(el, shown) {
+        if (!el) return;
+        el.classList.toggle('hidden', !shown);
+        el.style.display = '';
+    }
+
+    // 【一括登録 (/api/devices/bulk) の結果の読み取り】
+    // 目的: サーバーが中身に問題のある行を飛ばしたとき (応答は 200 のまま)、どの機器が登録できなかったかを知らせる。
+    // 入力: 応答の本文 (JSON を読んだもの。読めなかったときは null)
+    // 結果: { skipped: 飛ばした行の数, ips: その IP の一覧, message: 画面に出す文 (飛ばした行が無いときは空文字) }
+    // なぜ必要か: 以前は応答が 200 かどうかだけを見ていたため、1 台だけの登録で行が飛ばされると、
+    //   機器は登録されていないのに、入力欄が消えて成功したように見えていた。
+    // 変更するときの注意:
+    // - 項目名 (skipped / skippedIps) は、サーバーの api\Devices.ps1 の /api/devices/bulk と合わせる。
+    // - message は alert() で出す前提の文字列 (HTML ではない)。innerHTML に入れるときは escapeHTML() を通すこと。
+    // - テストは tests/app-functions.check.js
+    function describeBulkSkipped(body) {
+        const skipped = body && Number(body.skipped) > 0 ? Math.floor(Number(body.skipped)) : 0;
+        if (skipped === 0) return { skipped: 0, ips: [], message: '' };
+        const ips = body && Array.isArray(body.skippedIps) ? body.skippedIps.map(ip => String(ip)) : [];
+        // skippedDetails (IP と理由の組) があれば、IP の横に理由を書く (使えないグループ名など)。
+        // 無いとき (前の版のサーバー) は IP だけを並べる
+        const reasonByIp = {};
+        if (body && Array.isArray(body.skippedDetails)) {
+            body.skippedDetails.forEach(d => {
+                if (d && d.ip !== undefined && d.reason) reasonByIp['ip:' + String(d.ip)] = String(d.reason);
+            });
+        }
+        const lines = ips.slice(0, 10).map(ip => reasonByIp['ip:' + ip] ? `${ip}: ${reasonByIp['ip:' + ip]}` : ip);
+        const list = lines.length > 0 ? `\n${lines.join('\n')}${ips.length > 10 ? '\n…ほか' : ''}` : '';
+        const message = `次の ${skipped} 台は登録できませんでした (ポート番号が数でない、使えないグループ名 など)。` +
+            `${list}\n\n詳しい理由は、サーバーの黒い画面 (Start-Monitor.bat の画面) にも表示しています。`;
+        return { skipped, ips, message };
+    }
+
+    // 【使えないグループ名】
+    // 目的: 画面はグループ名を JavaScript の「名前と値の表 (オブジェクト)」の名前として使う。"constructor" や "toString" などは、
+    //   その表がもともと持っている名前と同じなので、グループの一覧を作るところで取り違えが起き、構成図が描けなくなる。
+    //   そこで、この名前を付けようとしたら、送る前にエラーで知らせる (サーバーも同じ名前を断る)。
+    // 大文字と小文字は区別する。JavaScript の名前は区別されるので、"Constructor" は問題なく使える。
+    // 変更するときの注意: 一覧は Server.ps1 の Get-GroupNameProblem と同じにすること (tests\BulkAction.Tests.ps1 が比べる)
+    const RESERVED_GROUP_NAMES = ['__proto__', 'constructor', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
+        'toLocaleString', 'toString', 'valueOf', '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__'];
+
+    // グループ名が使えるかを確かめる。入力: グループ名  結果: 使えない名前なら理由の文 (alert で出す前提)、使えるなら空文字
+    // テストは tests/app-functions.check.js
+    function getGroupNameError(name) {
+        const trimmed = String(name === undefined || name === null ? '' : name).trim();
+        if (RESERVED_GROUP_NAMES.indexOf(trimmed) >= 0) {
+            return `グループ名「${trimmed}」は使えません (画面の内部で使う名前と同じため、構成図が描けなくなります)。別の名前にしてください。`;
+        }
+        return '';
     }
 
     // 【テーマに合わせた文字色】
@@ -236,7 +304,8 @@ return 'http://' + u;
         const dev = devices.find(d => d.ip === ip);
         if (!dev || !dev.connectedTo || typeof dev.connectedTo !== 'string') return false;
         
-        const parents = dev.connectedTo.split(',').map(p => p.trim()).filter(p => p);
+        // 親が IP のないハブなら、ハブの上の IP のある機器を親として見る (サーバーの判定と同じ。resolveParentDeviceIps を参照)
+        const parents = resolveParentDeviceIps(dev.connectedTo.split(','), hubs);
         if (parents.length === 0) return false;
 
         // 親機器がすべて障害中のときだけ抑止する (サーバー側の判定と同じ)
@@ -584,11 +653,17 @@ return 'http://' + u;
         const autoOption = new Option('自動 (親機器の MAC アドレス表から探す)', '');
         sel.innerHTML = '';
         sel.add(autoOption);
-        sel.disabled = !parentIp;
+        sel.disabled = !parentIp || isHubId(parentIp);
         if (selected) sel.add(new Option(`ポート ${selected}`, selected));
         sel.value = selected || '';
         if (!parentIp) {
             if (hint) hint.textContent = '※ 親機器を選ぶと、親機器のポートを選べます';
+            return;
+        }
+        // 親が IP のないハブのときは、ハブに SNMP が無いのでポートを選べない。線にはこの機器自身の通信量を出す
+        // (保存済みの手動のポートは消さずに残す。親をスイッチに戻したときに使えるように)
+        if (isHubId(parentIp)) {
+            if (hint) hint.textContent = '※ 親が IP のないハブのときは、ポートは選べません。構成図の線には、この機器自身の通信量を表示します';
             return;
         }
         try {
@@ -651,32 +726,47 @@ return 'http://' + u;
             if (devPortEl) devPortEl.value = device.port || 80;
             fillSnmpFields(device);
 
+            // 【親機器 2 つの欄に、今の親を入れる】
+            // 目的: 保存したときに、今の親 (2 つまで) がそのまま送られるようにする。
+            // 1. populateConnectionsDropdown で、選択肢を今の機器とハブの一覧から作り直す (自分自身は選べなくする)
+            // 2. keepParentOption で、今の親が一時停止中の機器のときは「— 一時停止中」の選択肢を足す
+            //    (選択肢は監視中の機器だけなので、足さないと「なし」になり、保存で親とのつながりが消える)
+            // 3. 1 つ目・2 つ目の欄に、それぞれ 1 本目・2 本目の親を選ぶ
+            // 変更するときの注意: 2 つ目の欄 (dev-connected-to-2) を消すと、保存で 2 本目の親が消える。
+            //   構成図の機器設定のパネル (openTopologyEditPanel) も同じ作りなので、直すときは両方を見ること
             if (typeof populateConnectionsDropdown === 'function') {
                 populateConnectionsDropdown(device.ip);
             }
             const parents = device.connectedTo ? device.connectedTo.split(',').map(p => p.trim()).filter(p => p) : [];
-            const devConn1 = document.getElementById('dev-parent-ip') || (typeof devConnectedTo !== 'undefined' ? devConnectedTo : null);
-            const devConn2 = typeof devConnectedTo2 !== 'undefined' ? devConnectedTo2 : null;
-            if (devConn1) devConn1.value = parents[0] || '';
-            if (devConn2) devConn2.value = parents[1] || '';
+            const devConn1 = document.getElementById('dev-parent-ip');
+            const devConn2 = devConnectedTo2;
+            if (devConn1) {
+                keepParentOption(devConn1, parents[0] || '', devices);
+                devConn1.value = parents[0] || '';
+            }
+            if (devConn2) {
+                keepParentOption(devConn2, parents[1] || '', devices);
+                devConn2.value = parents[1] || '';
+            }
             loadUplinkPortOptions(parents[0] || '', device.ip, device.uplinkPort || '');
 
             const imgTypeEl = typeof devImageType !== 'undefined' ? devImageType : document.getElementById('dev-image-type');
             const imgUploadCont = typeof devImageUploadContainer !== 'undefined' ? devImageUploadContainer : document.getElementById('dev-image-upload-container');
             const imgUrlEl = typeof devImageUrl !== 'undefined' ? devImageUrl : document.getElementById('dev-image-url');
 
+            // アップロード欄は最初 class="hidden" なので、setElementShown で出し入れする (style.display では出てこない)
             if (imgTypeEl && device.image) {
                 if (typeof PREDEFINED_ICONS !== 'undefined' && PREDEFINED_ICONS[device.image]) {
                     imgTypeEl.value = device.image;
-                    if (imgUploadCont) imgUploadCont.style.display = 'none';
+                    setElementShown(imgUploadCont, false);
                 } else {
                     imgTypeEl.value = 'upload';
-                    if (imgUploadCont) imgUploadCont.style.display = 'flex';
+                    setElementShown(imgUploadCont, true);
                     if (imgUrlEl) imgUrlEl.value = device.image;
                 }
             } else if (imgTypeEl) {
                 imgTypeEl.value = '';
-                if (imgUploadCont) imgUploadCont.style.display = 'none';
+                setElementShown(imgUploadCont, false);
                 if (imgUrlEl) imgUrlEl.value = '';
             }
 
@@ -733,6 +823,10 @@ return 'http://' + u;
             if (devCheckTypeEl) devCheckTypeEl.value = 'icmp';
             if (devPortGroup) devPortGroup.classList.add('hidden');
             if (devPortEl) devPortEl.value = 80;
+            // 新しい機器は親なしから始める。前に編集した機器の親が残っていると、それを親にして登録してしまうため
+            const devConn1New = document.getElementById('dev-parent-ip');
+            if (devConn1New) devConn1New.value = '';
+            if (devConnectedTo2) devConnectedTo2.value = '';
             loadUplinkPortOptions('', '', '');
 
             const imgTypeEl = typeof devImageType !== 'undefined' ? devImageType : document.getElementById('dev-image-type');
@@ -740,7 +834,7 @@ return 'http://' + u;
             const imgUrlEl = typeof devImageUrl !== 'undefined' ? devImageUrl : document.getElementById('dev-image-url');
             if (imgTypeEl) {
                 imgTypeEl.value = '';
-                if (imgUploadCont) imgUploadCont.style.display = 'none';
+                setElementShown(imgUploadCont, false);
                 if (imgUrlEl) imgUrlEl.value = '';
             }
 
@@ -1450,7 +1544,12 @@ return 'http://' + u;
                             await fetchDevices();
                             await loadSnapshotsList();
                         } else {
-                            showToast('error', 'ロールバック失敗', resData.error || '復元処理に失敗しました。');
+                            if (Array.isArray(resData.invalidRows)) {
+                                // 控えの機器の一覧に登録できない行があって断られたとき (何も変わっていない)。行の一覧が長いので alert で出す
+                                alert(`ロールバックできませんでした。\n\n${resData.error}`);
+                            } else {
+                                showToast('error', 'ロールバック失敗', resData.error || '復元処理に失敗しました。');
+                            }
                             btn.disabled = false;
                             btn.textContent = '↺ この時点に戻す';
                         }
@@ -1848,6 +1947,10 @@ return 'http://' + u;
                         closeSystemConfigModal();
                         await fetchConfig();
                         await fetchDevices();
+                    } else if (Array.isArray(data.invalidRows)) {
+                        // 機器の一覧に登録できない行があって断られたとき (何も変わっていない)。
+                        // 行の一覧が長く、お知らせ (showToast) だと改行が詰まって読みにくいので、alert で出す
+                        alert(`復元できませんでした。\n\n${data.error}`);
                     } else {
                         showToast('error', '❌ 復元失敗', data.error || '復元に失敗しました。', 5000);
                     }
@@ -2195,6 +2298,374 @@ return 'http://' + u;
     };
 
     let devices = [];
+
+    // ── IP アドレスのない機器 (スイッチングハブ・PoE ハブ) ─────────────────────────
+    // 【しくみ】サーバーの GET /api/devices が、機器の一覧 (devices) と一緒に hubs を返す (fetchDevices で受け取る)。
+    //   1 台分の形: { id, name, kind, group, connectedTo, memo, x, y }
+    //   id は "hub_" + 16 けたの英数字。機器の親 (connectedTo) には、IP アドレスの代わりにこの id が入る。
+    //   kind は "switch" (スイッチングハブ)・"poe" (PoE ハブ)・"poeplus" (PoE+ ハブ)。
+    //   ports はポート数 (1〜256)。null なら数を決めていない (つなげる数に上限なし)。
+    //   ハブは Ping で見張らないので、ダッシュボードのカードや遅延のグラフには出さず、
+    //   構成図・管理画面の「IP のない機器」・「親の機器」の選択肢にだけ出す。
+    // 【構成図での扱い】構成図の処理は、機器を「ip を名前 (id) にした点」として扱っている。そこで hubToTopologyItem で
+    //   ハブを同じ形 (ip = ハブの id) に直し、機器と並べて描く (getTopologyItems)。こうすると、グループの枠・線・
+    //   位置の保存・経路の強調を、機器と同じ処理で扱える。ハブかどうかは isHub で見分ける。
+    // 【変更するときの注意】項目の名前はサーバー (Server.ps1 の ConvertTo-HubList) と合わせること。
+    let hubs = [];
+    // 止まった場所の推定で「原因の可能性」があるハブの id。状態が届くたびに updateSuspectedHubs で作り直す。
+    // 線の色を決める処理 (getEdgeStyle) は 1 秒に何十回も呼ばれるので、そのたびに計算せず、この結果を使う
+    let suspectedHubIds = new Set();
+    // 種類を増やすときは、サーバーの Test-HubKind (Server.ps1) と index.html の選択肢 (#hub-kind) も合わせて直すこと
+    const HUB_KIND_LABELS = { switch: 'スイッチングハブ', poe: 'PoE ハブ', poeplus: 'PoE+ ハブ' };
+
+    // 文字が IP のない機器 (ハブ) の id かどうか。形はサーバーの Test-HubId (PingEngine.psm1) と同じにすること
+    function isHubId(id) {
+        return typeof id === 'string' && /^hub_[0-9a-f]{16}$/.test(id);
+    }
+
+    // ハブの種類の表示名。知らない種類は「スイッチングハブ」として出す (サーバーも知らない種類は switch にする)
+    function getHubKindLabel(kind) {
+        return HUB_KIND_LABELS[kind] || HUB_KIND_LABELS.switch;
+    }
+
+    // ハブを、構成図の処理が扱う「機器と同じ形」に直す。ip にハブの id を入れるのは、構成図の点の名前に使うため。
+    // 結果は新しいオブジェクト。位置を変えるときは、この結果ではなく rememberTopologyPosition で元の hubs を直すこと
+    function hubToTopologyItem(h) {
+        return {
+            ip: h.id,
+            name: h.name || '',
+            group: h.group || '',
+            connectedTo: h.connectedTo || '',
+            x: h.x,
+            y: h.y,
+            image: 'hub',
+            enabled: true,
+            isHub: true,
+            hubKind: h.kind,
+            hubPorts: (typeof h.ports === 'number') ? h.ports : null,   // 機器の port (TCP 監視のポート番号) と混ざらない名前にしている
+            memo: h.memo || '',
+            hub: h
+        };
+    }
+
+    // ── ハブのポートの数え方 ─────────────────────────────────────────
+    // ケーブル 1 本がポートを 1 つ使うとみなし、「上の機器への線 (ハブの親の数)」と
+    // 「下の機器やハブからの線 (このハブを親にしているものの数)」を足す。一時停止中の機器も数える (ケーブルはつながっているため)。
+    // サーバーの Get-HubPortsUsed (Server.ps1) と同じ数え方。変えるときは両方を直すこと。テストは tests/app-functions.check.js
+    // 入力: hubId = ハブの id、deviceList / hubList = 機器とハブの一覧、excludeId = 数えないもの (つなぎ直そうとしている機器かハブ)、
+    //       parentCount = ハブの親の数 (省略すると今の登録の数)
+    // 結果: 使っているポートの数
+    function countHubPortsUsed(hubId, deviceList, hubList, excludeId = '', parentCount = null) {
+        const hasParent = (text, id) => String(text || '').split(',').map(p => p.trim()).includes(id);
+        let count = 0;
+        (deviceList || []).forEach(d => {
+            if (excludeId && d.ip === excludeId) return;
+            if (hasParent(d.connectedTo, hubId)) count++;
+        });
+        let self = null;
+        (hubList || []).forEach(h => {
+            if (!h) return;
+            if (h.id === hubId) self = h;
+            if (excludeId && h.id === excludeId) return;
+            if (hasParent(h.connectedTo, hubId)) count++;
+        });
+        if (parentCount !== null && parentCount !== undefined) {
+            count += parentCount;
+        } else if (self) {
+            count += String(self.connectedTo || '').split(',').map(p => p.trim()).filter(p => p).length;
+        }
+        return count;
+    }
+
+    // 機器かハブ (childId) の親を newParentIds にしたとき、ポートが足りないハブがあれば理由の文を返す (足りれば '')。
+    // 確かめること (サーバーの Get-HubPortProblem / Get-HubRecordProblem と同じ):
+    //   1. 親にしたハブ (ポート数を決めたもの) に、もう 1 本つなぐ空きがあるか
+    //   2. つなぐ側がハブなら、そのハブ自身のポート (上の線の数 + 下につながっている数) が足りるか
+    // 画面で先に確かめるのは、断られる前に「空きがない」と知らせるため。最後に決めるのはサーバー。
+    // テストは tests/app-functions.check.js
+    function getHubLinkPortError(childId, newParentIds, deviceList, hubList) {
+        const list = hubList || [];
+        for (const p of (newParentIds || [])) {
+            const hub = list.find(h => h && h.id === p);
+            if (!hub || typeof hub.ports !== 'number') continue;
+            const used = countHubPortsUsed(p, deviceList, list, childId);
+            if (used + 1 > hub.ports) {
+                return `「${hub.name}」のポートに空きがありません (${hub.ports} ポートのうち ${used} ポートを使っています)。ほかの線を外すか、ハブのポート数を見直してください`;
+            }
+        }
+        const selfHub = list.find(h => h && h.id === childId);
+        if (selfHub && typeof selfHub.ports === 'number') {
+            const used = countHubPortsUsed(childId, deviceList, list, '', (newParentIds || []).length);
+            if (used > selfHub.ports) {
+                return `「${selfHub.name}」のポートに空きがありません (${selfHub.ports} ポート)。ほかの線を外すか、ハブのポート数を見直してください`;
+            }
+        }
+        return '';
+    }
+
+    // 構成図に描くもの (監視中の機器 + ハブ) の一覧。activeDevices には監視中の機器 (一時停止中を除く) を渡す
+    function getTopologyItems(activeDevices) {
+        return activeDevices.concat(hubs.map(hubToTopologyItem));
+    }
+
+    // 構成図の点の名前 (機器の IP かハブの id) から、機器 (devices の 1 件) か、ハブ (hubToTopologyItem の形) を探す
+    function findTopologyItem(id) {
+        if (isHubId(id)) {
+            const h = hubs.find(x => x.id === id);
+            return h ? hubToTopologyItem(h) : null;
+        }
+        return devices.find(d => d.ip === id) || null;
+    }
+
+    // 構成図で動かした位置を、画面の中の一覧 (devices / hubs) にも覚えておく (作り直したときに元の位置へ戻らないように)
+    function rememberTopologyPosition(id, x, y) {
+        const target = isHubId(id) ? hubs.find(h => h.id === id) : devices.find(d => d.ip === id);
+        if (target) {
+            target.x = x;
+            target.y = y;
+        }
+    }
+
+    // 親の一覧のうち、ハブを「ハブの上の IP のある機器」に置き換えて返す。
+    // 例: ['hub_…'] でハブの親が 10.0.0.1 なら ['10.0.0.1']。ハブの親がまたハブなら、さらに上へたどる。
+    // 上に IP のある機器がいないハブからは何も出てこない。ハブの一覧に無い値 (IP など) はそのまま返す。
+    // 親子のつながりが輪になっていても止まらないよう、一度たどったハブは二度たどらない。
+    // サーバーの Resolve-ParentDeviceIps (PingEngine.psm1) と同じ決まり。変えるときは両方を直すこと。
+    // テストは tests/app-functions.check.js
+    function resolveParentDeviceIps(parentIds, hubList) {
+        const hubMap = new Map();
+        (hubList || []).forEach(h => { if (h && h.id) hubMap.set(h.id, h); });
+        const result = [];
+        const visited = new Set();
+        const queue = (parentIds || []).map(p => String(p).trim()).filter(p => p);
+        while (queue.length > 0) {
+            const id = queue.shift();
+            if (hubMap.has(id)) {
+                if (visited.has(id)) continue;
+                visited.add(id);
+                String(hubMap.get(id).connectedTo || '').split(',').map(p => p.trim()).filter(p => p).forEach(p => queue.push(p));
+            } else if (!result.includes(id)) {
+                result.push(id);
+            }
+        }
+        return result;
+    }
+
+    // ── 止まった場所の推定 ───────────────────────────────────────────
+    // 【目的】ハブは見張れないが、「ハブの下の機器がまとめて止まり、ハブの上の機器は動いている」なら、
+    //   ハブ (またはハブまわりの配線・電源) が原因の可能性が高い。そのハブを構成図で赤く示す。
+    // 【入力】deviceList = 機器の一覧 (devices)、hubList = ハブの一覧 (hubs)、statusData = /api/status の結果 (IP → 状態)
+    // 【結果】原因の可能性があるハブの id の配列
+    // 【決まり (利用者と決めた仕様)】
+    //   1. ハブの「すぐ下の IP のある機器」を数える。間にハブだけをはさんでつながる機器も含める
+    //      (ハブ → ハブ → カメラ のカメラ)。IP のある機器の、さらに下の機器は数えない。
+    //      一時停止中の機器と、まだ状態がわからない機器は数えない。
+    //   2. 数えた機器が 2 台以上で、すべて止まっている (Failed / Error / Offline)。
+    //      1 台だけのときは、その機器自身の故障と見分けがつかないので推定しない。
+    //   3. ハブの上の IP のある機器 (resolveParentDeviceIps) のうち、1 台でも動いている (Success / Warning)。
+    //      上に機器が登録されていないハブは推定しない (上が動いているかを確かめられないため。
+    //      監視している PC 自身のネットワークが切れたときに、すべてのハブが赤くならないようにする意味もある)。
+    //   ハブの下にさらにハブがあり、どちらも条件に合うときは両方を出す (どちらが原因かは見分けられないため)。
+    // 【変更するときの注意】画面に出すだけの推定で、通知は増やさない (止まった機器の通知はこれまでどおり届くため)。
+    //   テストは tests/app-functions.check.js
+    function computeSuspectedHubs(deviceList, hubList, statusData) {
+        const DOWN = ['Failed', 'Error', 'Offline'];
+        const UP = ['Success', 'Warning'];
+        const split = s => (typeof s === 'string' ? s.split(',').map(p => p.trim()).filter(p => p) : []);
+        const stateOf = ip => {
+            const s = statusData ? statusData[ip] : null;
+            return (s && typeof s.status === 'string') ? s.status : '';
+        };
+        // 親 → 子の一覧 (子は機器かハブ)
+        const childrenOf = new Map();
+        const addChild = (parentId, child) => {
+            if (!childrenOf.has(parentId)) childrenOf.set(parentId, []);
+            childrenOf.get(parentId).push(child);
+        };
+        (deviceList || []).forEach(d => split(d.connectedTo).forEach(p => addChild(p, { id: d.ip, device: d })));
+        (hubList || []).forEach(h => split(h.connectedTo).forEach(p => addChild(p, { id: h.id, device: null })));
+
+        const result = [];
+        (hubList || []).forEach(h => {
+            // 1. すぐ下の IP のある機器を集める (下のハブは通り抜ける)
+            const below = [];
+            const seen = new Set([h.id]);
+            const queue = [h.id];
+            while (queue.length > 0) {
+                const current = queue.shift();
+                (childrenOf.get(current) || []).forEach(c => {
+                    if (seen.has(c.id)) return;
+                    seen.add(c.id);
+                    if (c.device) below.push(c.device); else queue.push(c.id);
+                });
+            }
+            const counted = below.filter(d => d.enabled !== false && stateOf(d.ip) !== '');
+            // 2. 2 台以上が、すべて止まっている
+            if (counted.length < 2) return;
+            if (!counted.every(d => DOWN.includes(stateOf(d.ip)))) return;
+            // 3. 上の機器が 1 台でも動いている
+            const upstream = resolveParentDeviceIps(split(h.connectedTo), hubList);
+            if (!upstream.some(ip => UP.includes(stateOf(ip)))) return;
+            result.push(h.id);
+        });
+        return result;
+    }
+
+    // 推定の結果 (suspectedHubIds) を、今の状態から作り直す。状態が届いたとき・構成図を作るときに呼ぶ
+    function updateSuspectedHubs() {
+        suspectedHubIds = new Set(computeSuspectedHubs(devices, hubs, window.lastStatusData));
+    }
+
+    // 構成図のハブの絵 (SVG)。大きさと文字の位置は機器の絵 (createNodeSvg) に合わせ、並べたときにそろうようにしている。
+    // 見張っていない機器だとわかるよう、枠を点線にして色を薄くする。原因の可能性があるときは、赤い点線と「原因の可能性」の文字にする。
+    // 入力: name = 表示名、kind = 種類 ("switch" / "poe" / "poeplus")、isSuspected = 原因の可能性があるか、
+    //       portsUsed / portsTotal = 使っているポートの数とポート数 (ポート数を決めていなければ portsTotal は null)
+    //       ポート数を決めているときは、種類の横に「5/8」のように出す。超えているとき (取り込んだ設定など) は赤で出す
+    // 変更するときの注意: 文字は必ず escapeXml を通すこと (名前に < や & が入っても絵が壊れないように)
+    function createHubNodeSvg(name, kind, isSuspected, portsUsed = null, portsTotal = null) {
+        const isDay = document.documentElement.getAttribute('data-theme') === 'day';
+        const gray = isDay ? '#64748b' : '#94a3b8';
+        const red = isDay ? '#dc2626' : '#f87171';
+        const stroke = isSuspected ? red : gray;
+        const cardBg = isSuspected
+            ? (isDay ? 'rgba(220, 38, 38, 0.08)' : 'rgba(239, 68, 68, 0.15)')
+            : (isDay ? 'rgba(255, 255, 255, 0.55)' : 'rgba(30, 41, 59, 0.35)');
+        const circleFill = isDay ? '#e2e8f0' : '#1e293b';
+        const nameColor = isDay ? '#0f172a' : '#f8fafc';
+        const iconColor = isSuspected ? red : (isDay ? '#334155' : '#cbd5e1');
+        const safeName = escapeXml(truncateByWidth(name || '', 18));
+        const hasPorts = typeof portsTotal === 'number';
+        const overPorts = hasPorts && typeof portsUsed === 'number' && portsUsed > portsTotal;
+        const safeKind = escapeXml(getHubKindLabel(kind) + (hasPorts ? ` ・ ${portsUsed}/${portsTotal}` : ''));
+        const kindColor = overPorts ? red : gray;
+        // ハブの絵: 横長の箱にポートの四角を 4 つ。PoE ハブと PoE+ ハブは上に電気のしるし (稲妻) を足し、
+        // PoE+ ハブは稲妻の右に「+」を付けて、PoE ハブと見分けられるようにする
+        const boltColor = isSuspected ? red : '#f59e0b';
+        const bolt = (kind === 'poe' || kind === 'poeplus')
+            ? `<path d="M20 1 L14 9 H18 L16 15 L23 6 H19 Z" fill="${boltColor}"/>`
+                + (kind === 'poeplus' ? `<path d="M27 3 V11 M23 7 H31" stroke="${boltColor}" stroke-width="2.2" stroke-linecap="round"/>` : '')
+            : '';
+        const icon = `${bolt}<rect x="2" y="15" width="32" height="15" rx="2" stroke="${iconColor}" stroke-width="2" fill="none"/>`
+            + [6, 13, 20, 27].map(px => `<rect x="${px}" y="20" width="4" height="5" fill="${iconColor}"/>`).join('');
+        // 「原因の可能性」は、カードの上の端 (y=57) に出す。
+        // なぜ下ではないか: 構成図の線の真ん中の札 (OFFLINE など) は、親子の間隔 (階層ツリー整列で 240) の半分の所に出る。
+        //   それは、この絵ではちょうど下の端の文字 (y=150 前後) の位置になり、大事な知らせが札に隠れてしまうため。
+        //   下の端には、隠れても困らない「IP なし・見張りなし」を出す。
+        const topText = isSuspected
+            ? `<text x="60" y="57" font-family="'Inter', sans-serif" font-size="10.5" font-weight="bold" fill="${red}" text-anchor="middle">⚠ 原因の可能性</text>`
+            : '';
+        return `
+        <svg xmlns="http://www.w3.org/2000/svg" width="120" height="175" viewBox="0 0 120 175">
+            <rect x="8" y="42" width="104" height="131" rx="12" fill="${cardBg}" stroke="${stroke}" stroke-width="${isSuspected ? 2.5 : 1.5}" stroke-dasharray="6 4" />
+            ${topText}
+            <circle cx="60" cy="86" r="23" fill="${circleFill}" stroke="${stroke}" stroke-width="3" stroke-dasharray="5 4"/>
+            <g transform="translate(42, 68)">${icon}</g>
+            <text x="60" y="125" font-family="'Inter', sans-serif" font-size="11" font-weight="bold" fill="${nameColor}" text-anchor="middle">${safeName}</text>
+            <text x="60" y="138" font-family="'Inter', sans-serif" font-size="9" fill="${kindColor}" text-anchor="middle">${safeKind}</text>
+            <text x="60" y="154" font-family="'Inter', sans-serif" font-size="9.5" fill="${gray}" text-anchor="middle">IP なし・見張りなし</text>
+        </svg>
+        `;
+    }
+
+    // 構成図のハブの点 (vis-network に渡す形) の、絵と説明の文字を作る。構成図を作るとき・状態を更新するときの共通の処理
+    // 説明の文字 (マウスを乗せると出る) は escapeXml を通す (機器の説明 updateTopologyStatus と同じ扱い)
+    function buildHubNodeVisual(item, isSuspected) {
+        // 使っているポートの数は、機器とハブの今の一覧から数える (線を足したり外したりすると、次の更新で絵も変わる)
+        const portsUsed = countHubPortsUsed(item.ip, devices, hubs);
+        const svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(createHubNodeSvg(item.name, item.hubKind, isSuspected, portsUsed, item.hubPorts));
+        const lines = [
+            item.name,
+            `種類: ${getHubKindLabel(item.hubKind)}`,
+            item.hubPorts !== null
+                ? `ポート: ${portsUsed} / ${item.hubPorts} 使用中${portsUsed > item.hubPorts ? ' (ポート数を超えています)' : ''}`
+                : `ポート: ${portsUsed} 本つながっています (ポート数は未設定)`,
+            'IP アドレスなし (Ping で見張っていない機器)',
+            `Group: ${item.group || 'Ungrouped'}`
+        ];
+        if (item.memo) lines.push(`メモ: ${item.memo}`);
+        if (isSuspected) lines.push('⚠ 下の機器がすべて止まっていて、上の機器は動いています。このハブ (または、まわりの配線・電源) が原因の可能性があります');
+        return { svgUrl, title: escapeXml(lines.join('\n')) };
+    }
+
+    // 構成図の点の親 (connectedTo) を変えて保存する。リンクの追加・削除の共通の処理
+    // 入力: item = 機器 (devices の 1 件) かハブ (hubToTopologyItem の形)、connectedTo = 新しい親 (「,」区切り)
+    // 結果: fetch の応答 (呼ぶ側で res.ok を見る)
+    // 機器は /api/device/edit、ハブは /api/hub/edit で送る。どちらも「送らない項目は空になる」ので、今の値をすべて送ること
+    async function saveTopologyParents(item, connectedTo) {
+        if (item.isHub) {
+            const h = item.hub;
+            // ポート数も必ず送る (送らないと「決めていない」に戻ってしまう)
+            return fetch('/api/hub/edit', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: h.id, name: h.name, kind: h.kind, ports: (typeof h.ports === 'number') ? h.ports : '', group: h.group || '', memo: h.memo || '', connectedTo })
+            });
+        }
+        return fetch('/api/device/edit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                oldIp: item.ip,
+                newIp: item.ip,
+                name: item.name || '',
+                group: item.group || '',
+                community: item.community || 'public',
+                enabled: item.enabled !== false,
+                image: item.image || '',
+                connectedTo
+            })
+        });
+    }
+
+    // 「親の機器」の選択欄に、選べる機器とハブを入れる。
+    // 入力: sel = select の要素、excludeId = 選べなくするもの (編集中の機器の IP かハブの id)、
+    //       emptyLabel = 「なし」の選択肢の文字
+    // 機器は監視中のものだけ (今までと同じ)。ハブは「IP のない機器」のまとまり (optgroup) に分けて出す。
+    // 文字は textContent で入れるので、escapeHTML は要らない (HTML として読まれない)
+    function fillParentOptions(sel, excludeId, emptyLabel) {
+        sel.innerHTML = '';
+        sel.appendChild(new Option(emptyLabel, ''));
+        devices.forEach(d => {
+            if (d.ip !== excludeId && d.enabled !== false) {
+                sel.appendChild(new Option(d.name && d.name !== d.ip ? `${d.name} (${d.ip})` : d.ip, d.ip));
+            }
+        });
+        const hubChoices = hubs.filter(h => h.id !== excludeId);
+        if (hubChoices.length > 0) {
+            const grp = document.createElement('optgroup');
+            grp.label = 'IP のない機器 (ハブ)';
+            hubChoices.forEach(h => {
+                // ポートに空きの無いハブは、選べなくして「空きなし」と添える。
+                // 編集中の機器が前からつながっているハブは、その線を数えないので選べたままになる (getHubLinkPortError)
+                const full = getHubLinkPortError(excludeId, [h.id], devices, hubs) !== '';
+                const portText = (typeof h.ports === 'number') ? ` ${countHubPortsUsed(h.id, devices, hubs)}/${h.ports}` : '';
+                const opt = new Option(`${h.name} (${getHubKindLabel(h.kind)}${portText})${full ? ' — 空きなし' : ''}`, h.id);
+                opt.disabled = full;
+                grp.appendChild(opt);
+            });
+            sel.appendChild(grp);
+        }
+    }
+
+    // 【一時停止中の親を、選択肢から消さない】
+    // 目的: 機器の今の親が一時停止中で「親の選択肢」に無いとき、その親の選択肢を足して選べるようにする。
+    // 入力: sel = 親の選択欄、parentId = 今の親 (機器の IP かハブの id。空なら何もしない)、deviceList = 機器の一覧
+    // 結果: なし (sel に「— 一時停止中」の選択肢が 1 つ増えることがある)。このあと sel.value = parentId とすれば、その親が選ばれる
+    // なぜ必要か: fillParentOptions は「監視中の機器」だけを選択肢に入れる。親が一時停止中だと選択肢に無いため、
+    //   sel.value を入れても「なし」のままになり、名前だけ直して保存しても、親とのつながりが消えてしまう。
+    // 登録されている機器だけを足す理由: 消したハブや機器は、サーバーがほかの機器の親からも外している。
+    //   画面に残っていた古い選択を足し直すと、保存したときに、もう無い親を書き戻してしまうため。
+    // 変更するときの注意: 新しく親を選ぶときの選択肢は増やさない (一時停止中の機器を新しい親にはしない、という今の決まりは変えない)
+    function keepParentOption(sel, parentId, deviceList) {
+        if (!sel || !parentId) return;
+        if (Array.from(sel.options).some(o => o.value === parentId)) return;
+        const dev = deviceList.find(d => d.ip === parentId);
+        // 監視中の機器が選択肢に無いのは、編集中の機器自身として外したときだけなので、足さない
+        if (!dev || dev.enabled !== false) return;
+        const label = dev.name && dev.name !== dev.ip ? `${dev.name} (${dev.ip})` : dev.ip;
+        sel.appendChild(new Option(`${label} — 一時停止中`, parentId));
+    }
+
     let latencyHistory = {};
     let timeHistory = {};
     let statusHistory = {}; // ヒートマップ用: 各サンプル時点のステータス (Success / Warning / Failed ...)
@@ -2695,10 +3166,13 @@ return 'http://' + u;
 
     // 機器の種類と接続先から階層を判断して、構成図を木の形に並べ直す。
     async function applyHierarchicalTreeLayout() {
-        const activeDevices = devices.filter(d => d.enabled !== false);
+        // 並べるのは、監視中の機器と IP のない機器 (ハブ)。位置の保存 (/api/devices/positions) はハブの id も受け取る
+        const activeDevices = getTopologyItems(devices.filter(d => d.enabled !== false));
         if (activeDevices.length === 0 || !networkInstance || !nodesDataSet) return;
 
         function getBaseTier(d) {
+            // ハブはスイッチと同じ段から始める (親が決まっていれば、下の「親の 1 段下」の決まりで下がる)
+            if (d.isHub) return 2;
             const img = (d.image || '').toLowerCase();
             const name = (d.name || '').toLowerCase();
             const ip = d.ip || '';
@@ -2767,8 +3241,8 @@ return 'http://' + u;
             list.forEach((d, idx) => {
                 const x = (idx - (count - 1) / 2) * spacingX;
                 const y = tierY[t] || (t * 200);
-                d.x = x;
-                d.y = y;
+                // 画面の中の一覧 (devices / hubs) の位置も直す。ハブの d は写しなので、rememberTopologyPosition で元を直す
+                rememberTopologyPosition(d.ip, x, y);
                 payload.push({ ip: d.ip, x, y });
             });
         });
@@ -2797,14 +3271,46 @@ return 'http://' + u;
     // ── 構成図のグループの枠を、手で決めた大きさ ───────────────────────────
     // 【しくみ】枠の大きさは、ふだんは中の機器がちょうど収まる大きさに自動で決まる。
     //   枠の端をドラッグすると、その大きさを systemConfig.groupFrames に覚え、サーバー (config.json) に保存する。
-    //   形は { "グループ名": { x, y, w, h } }。x, y は枠の左上、w, h は幅と高さで、どれも構成図の座標。
+    //   画面の中では { "グループ名": { x, y, w, h } } の形で持つ。x, y は枠の左上、w, h は幅と高さで、どれも構成図の座標。
     //   描くときの決まりは、構成図を作る処理 (initTopology の中の computeGroupRects) にある。
-    // 【変更するときの注意】サーバー側の確かめ (Server.ps1 の ConvertTo-GroupFrameTable) と項目名を合わせること。
+    // 【サーバーとやり取りする形は配列】[{ name: "グループ名", x, y, w, h }, ...]
+    //   なぜ配列か: 大文字と小文字だけが違うグループ名 ("Office" と "office" など) を、別のグループとして保存するため。
+    //   以前は { "グループ名": {...} } の形で送っていたが、サーバーの PowerShell 5.1 は、大文字と小文字だけが違う
+    //   名前が 2 つある JSON を「同じ名前が 2 つある」として読めず、それからはどの枠の保存も失敗していた。
+    // 【変更するときの注意】サーバー側の確かめ (Server.ps1 の ConvertTo-GroupFrameList) と項目名を合わせること。
+
+    // サーバーから届いた枠の一覧 (配列) を、画面で使う形 ({ "グループ名": { x, y, w, h } }) に直す。
+    // 入力: [{ name, x, y, w, h }] の配列。古い形 ({ "グループ名": {...} }) が来たときは、その中身を写して使う。
+    // 結果: 新しいオブジェクト。名前の無い項目や、形が違う値は捨てる。テストは tests/app-functions.check.js
+    function groupFramesFromServer(raw) {
+        const result = {};
+        if (Array.isArray(raw)) {
+            raw.forEach(f => {
+                if (f && typeof f.name === 'string' && f.name !== '') {
+                    result[f.name] = { x: f.x, y: f.y, w: f.w, h: f.h };
+                }
+            });
+        } else if (raw && typeof raw === 'object') {
+            Object.keys(raw).forEach(name => { result[name] = raw[name]; });
+        }
+        return result;
+    }
+
+    // 画面で使う形の枠の一覧を、サーバーへ送る形 (配列 [{ name, x, y, w, h }]) に直す。
+    function groupFramesToList(frames) {
+        return Object.keys(frames || {}).map(name => {
+            const f = frames[name] || {};
+            return { name, x: f.x, y: f.y, w: f.w, h: f.h };
+        });
+    }
 
     // 手で決めた枠の一覧を返す。まだ無いとき (古い config.json など) は空の一覧を用意して返す。
+    // サーバーから読み込んだ直後は配列なので、ここで画面で使う形に直す (systemConfig を読み直したときも同じ)。
     function getGroupFrames() {
         const frames = systemConfig.groupFrames;
-        if (!frames || typeof frames !== 'object' || Array.isArray(frames)) {
+        if (Array.isArray(frames)) {
+            systemConfig.groupFrames = groupFramesFromServer(frames);
+        } else if (!frames || typeof frames !== 'object') {
             systemConfig.groupFrames = {};
         }
         return systemConfig.groupFrames;
@@ -2816,7 +3322,8 @@ return 'http://' + u;
     // 古い枠が、config.json に残り続けないようにするため (サーバーは届いた一覧で丸ごと置き換える)。
     async function saveGroupFrames() {
         const frames = getGroupFrames();
-        const liveGroups = new Set(devices.map(d => d.group || 'Ungrouped'));
+        // IP のない機器 (ハブ) だけのグループの枠も残す
+        const liveGroups = new Set(devices.map(d => d.group || 'Ungrouped').concat(hubs.map(h => h.group || 'Ungrouped')));
         const toSave = {};
         Object.keys(frames).forEach(name => {
             if (liveGroups.has(name)) toSave[name] = frames[name];
@@ -2826,7 +3333,8 @@ return 'http://' + u;
             const res = await fetch('/api/topology/group-frames', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ frames: toSave })
+                // 配列で送る (上の【サーバーとやり取りする形は配列】を参照)
+                body: JSON.stringify({ frames: groupFramesToList(toSave) })
             });
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
         } catch (e) {
@@ -2918,15 +3426,18 @@ return 'http://' + u;
         // ホップの一覧から IP だけを取り出す (応答がなかった区間は IP なし)
         const hopIps = activeTraceHops.map(hop => (typeof hop === 'string' ? hop : hop.ip)).filter(Boolean);
         const activeDevices = devices.filter(d => d.enabled !== false);
+        // つながりの表には IP のない機器 (ハブ) も入れる。経路の調査 (traceroute) はハブを見つけられないが、
+        // 地点と地点の間を構成図の線でたどるときにハブを通るので、通り道のハブも一緒に光る
+        const topoItems = getTopologyItems(activeDevices);
         const deviceIpMap = new Map();
-        activeDevices.forEach(d => deviceIpMap.set(d.ip, d));
+        topoItems.forEach(d => deviceIpMap.set(d.ip, d));
 
         const adj = {};
-        activeDevices.forEach(d => {
+        topoItems.forEach(d => {
             adj[d.ip] = [];
         });
 
-        activeDevices.forEach(d => {
+        topoItems.forEach(d => {
             if (d.connectedTo) {
                 const parents = d.connectedTo.split(',').map(p => p.trim()).filter(p => p);
                 parents.forEach(parentIp => {
@@ -3271,6 +3782,13 @@ return 'http://' + u;
         const uplinkPortEl = document.getElementById('dev-uplink-port');
         const uplinkPortVal = (uniqueParents.length > 0 && uplinkPortEl) ? (uplinkPortEl.value || '') : '';
 
+        // 使えないグループ名 ("constructor" など) なら、送らずに知らせる。入力した内容は消さずに残す
+        const groupNameError = getGroupNameError(devGroupInput ? devGroupInput.value : '');
+        if (groupNameError) {
+            alert(groupNameError);
+            return;
+        }
+
         // IP Conflict Detection
         const targetIp = (editOldIpInput && editOldIpInput.value) ? devIpInput.value.trim().split(',')[0].trim() : null;
         if (targetIp && isIpConflicted(targetIp, editOldIpInput.value)) {
@@ -3341,7 +3859,9 @@ return 'http://' + u;
                 } else if (res.status === 409) {
                     alert(`IPアドレス ${payload.newIp} は別の機器で既に使われています。別のIPアドレスを指定してください。`);
                 } else {
-                    alert('機器情報の更新に失敗しました。');
+                    // サーバーが理由 (使えないグループ名など) を返したときは、それも出す
+                    const err = await res.json().catch(() => null);
+                    alert(err && err.error ? `機器情報の更新に失敗しました。\n\n${err.error}` : '機器情報の更新に失敗しました。');
                 }
             } catch (err) {
                 console.error('Error updating device:', err);
@@ -3379,6 +3899,13 @@ return 'http://' + u;
                 body: JSON.stringify(payloads)
             });
             if (res.ok) {
+                // 200 でも、行に問題があると登録されずに飛ばされる (skipped が 1)。そのときは失敗として知らせ、
+                // 入力した内容を消さずに残す (消すと、入力し直しになるため)
+                const result = describeBulkSkipped(await res.json().catch(() => null));
+                if (result.skipped > 0) {
+                    alert(`機器の登録に失敗しました。\n\n${result.message}`);
+                    return;
+                }
                 deviceForm.reset();
                 openDeviceModal(null);
                 await fetchDevices();
@@ -3554,6 +4081,202 @@ return 'http://' + u;
                 }
             });
         });
+
+        // IP のない機器 (ハブ) の欄も、機器の一覧と同じときに描き直す (親の名前の表示が機器の変更に追いつくように)
+        renderHubList();
+    }
+
+    // ── 管理画面の「IP のない機器 (ハブ)」の欄 ─────────────────────────────────
+    // 【目的】ハブの一覧を出し、登録・編集・削除をできるようにする。
+    // 【流れ】「＋ IP のない機器を登録」か一覧の ✎ (構成図の右クリックの「機器の編集」も) → openHubForm でフォームを開く →
+    //   保存で /api/hub (登録) か /api/hub/edit (編集) → fetchDevices で読み直す (一覧・構成図・親の選択肢がそろって新しくなる)。
+    // 【なぜ機器のフォームと分けたか】ハブには IP・SNMP・リモート操作などの項目が無く、同じフォームだと
+    //   入れても使われない欄が並んで紛らわしいため。
+    // 【変更するときの注意】一覧の文字は escapeHTML を通して innerHTML に入れること (名前やメモに < などが入っても壊れないように)。
+    //   要素は、この関数が呼ばれるたびに getElementById で探す (機器の一覧を描く処理から呼ばれるので、順番に左右されないように)。
+
+    // 親の名前の見せ方。ハブは「名前 (種類)」、機器は「名前 (IP)」。どちらにも無い値は「(見つかりません)」を付ける
+    function describeTopologyParent(id) {
+        if (isHubId(id)) {
+            const h = hubs.find(x => x.id === id);
+            return h ? `${h.name} (${getHubKindLabel(h.kind)})` : `${id} (見つかりません)`;
+        }
+        const d = devices.find(x => x.ip === id);
+        if (!d) return `${id} (見つかりません)`;
+        return d.name && d.name !== d.ip ? `${d.name} (${d.ip})` : d.ip;
+    }
+
+    function renderHubList() {
+        const list = document.getElementById('manage-hub-list');
+        if (!list) return;
+        list.innerHTML = '';
+        if (hubs.length === 0) {
+            const li = document.createElement('li');
+            li.style.cssText = 'font-size:0.8rem; color:var(--text-muted); padding:6px 4px; list-style:none;';
+            li.textContent = 'まだ登録されていません';
+            list.appendChild(li);
+            return;
+        }
+        hubs.forEach(h => {
+            const li = document.createElement('li');
+            // 機器の行の class (manage-item) は付けない。機器の並べ替え (ドラッグ) の対象に入らないようにするため
+            li.className = 'manage-hub-item';
+            li.style.cssText = 'padding:8px 12px; border-bottom:1px solid var(--glass-border); display:flex; justify-content:space-between; align-items:center; gap:8px; border-radius:6px; list-style:none;';
+            const parentText = (h.connectedTo || '').split(',').map(p => p.trim()).filter(p => p).map(describeTopologyParent).join('、');
+            const safeName = escapeHTML(h.name);
+            // ポート: 使っている数 / ポート数。超えているとき (CSV やバックアップから取り込んだときに起こりうる) は赤で知らせる
+            const used = countHubPortsUsed(h.id, devices, hubs);
+            const portHtml = (typeof h.ports === 'number')
+                ? (used > h.ports
+                    ? `<div style="font-size: 0.78rem; color: var(--error); font-weight: 600;">⚠ ポート: ${used} / ${h.ports} (ポート数を超えています。線を外すか、ポート数を見直してください)</div>`
+                    : `<div style="font-size: 0.78rem; color: var(--text-muted);">ポート: ${used} / ${h.ports} 使用</div>`)
+                : `<div style="font-size: 0.78rem; color: var(--text-muted);">ポート: ${used} 本 (ポート数は未設定)</div>`;
+            li.innerHTML = `
+                <div style="overflow: hidden; min-width: 0;">
+                    <div style="font-weight: 600; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${safeName}">${safeName}</div>
+                    <div style="font-size: 0.8rem; color: var(--text-muted);">${escapeHTML(getHubKindLabel(h.kind))}${h.group ? ` / グループ: ${escapeHTML(h.group)}` : ''}</div>
+                    <div style="font-size: 0.78rem; color: var(--text-muted);">親: ${parentText ? escapeHTML(parentText) : 'なし'}</div>
+                    ${portHtml}
+                    ${h.memo ? `<div style="font-size: 0.78rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeHTML(h.memo)}">メモ: ${escapeHTML(h.memo)}</div>` : ''}
+                </div>
+                <div style="display: flex; gap: 8px; flex-shrink: 0;">
+                    <button type="button" class="edit-hub-btn" style="background:transparent; border:none; color:var(--primary); cursor:pointer; font-size: 1rem;" title="編集">✎</button>
+                    <button type="button" class="delete-hub-btn" style="background:transparent; border:none; color:var(--error); cursor:pointer; font-size: 1rem;" title="削除">🗑</button>
+                </div>
+            `;
+            li.querySelector('.edit-hub-btn').addEventListener('click', () => openHubForm(h));
+            li.querySelector('.delete-hub-btn').addEventListener('click', () => deleteHub(h));
+            list.appendChild(li);
+        });
+    }
+
+    // 登録・編集のフォームを開く。hub を渡すと編集、渡さないと新しい登録
+    function openHubForm(hub = null) {
+        const form = document.getElementById('hub-form');
+        if (!form) return;
+        form.classList.remove('hidden');
+        document.getElementById('hub-id').value = hub ? hub.id : '';
+        document.getElementById('hub-name').value = hub ? (hub.name || '') : '';
+        document.getElementById('hub-kind').value = (hub && HUB_KIND_LABELS[hub.kind]) ? hub.kind : 'switch';
+        // ポート数。決めていないハブは空にする
+        document.getElementById('hub-ports').value = (hub && typeof hub.ports === 'number') ? String(hub.ports) : '';
+        document.getElementById('hub-group').value = hub ? (hub.group || '') : '';
+        document.getElementById('hub-memo').value = hub ? (hub.memo || '') : '';
+        // グループの入力の候補は、今ある機器とハブのグループ名 (新しい名前も入力できる)
+        const groupOptions = document.getElementById('hub-group-options');
+        if (groupOptions) {
+            groupOptions.innerHTML = '';
+            [...new Set(devices.map(d => d.group).concat(hubs.map(x => x.group)).filter(g => g))].forEach(g => {
+                const opt = document.createElement('option');
+                opt.value = g;
+                groupOptions.appendChild(opt);
+            });
+        }
+        // 親の選択肢。編集中のハブ自身は選べなくする。消された親など、選択肢に無い値は「なし」になる
+        const parents = hub ? (hub.connectedTo || '').split(',').map(p => p.trim()).filter(p => p) : [];
+        ['hub-parent-1', 'hub-parent-2'].forEach((selId, i) => {
+            const sel = document.getElementById(selId);
+            if (!sel) return;
+            fillParentOptions(sel, hub ? hub.id : '', 'なし (最上位)');
+            sel.value = parents[i] || '';
+            if (sel.value !== (parents[i] || '')) sel.value = '';
+        });
+        const submitBtn = document.getElementById('hub-submit-btn');
+        if (submitBtn) submitBtn.textContent = hub ? '変更を保存' : '登録する';
+        const nameInput = document.getElementById('hub-name');
+        if (nameInput) {
+            nameInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            nameInput.focus();
+        }
+    }
+
+    // ハブを消す。消したハブを親にしていた機器とハブからは、サーバーが親を外す (つなぎ直しはしない)
+    async function deleteHub(hub) {
+        if (!confirm(`「${hub.name}」を削除してもよろしいですか？\nこの機器を親にしていた機器からは、親の設定が外れます。`)) return;
+        try {
+            const res = await fetch('/api/hub/delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: hub.id })
+            });
+            const body = await res.json().catch(() => null);
+            if (!res.ok) {
+                alert(`削除できませんでした。\n\n${body && body.error ? body.error : 'HTTP ' + res.status}`);
+            }
+            const form = document.getElementById('hub-form');
+            if (form && document.getElementById('hub-id').value === hub.id) form.classList.add('hidden');
+            await fetchDevices();
+        } catch (err) {
+            console.error('Failed to delete hub:', err);
+            alert('削除中にエラーが発生しました。');
+        }
+    }
+
+    const manageNewHubBtn = document.getElementById('manage-new-hub-btn');
+    if (manageNewHubBtn) manageNewHubBtn.addEventListener('click', () => openHubForm(null));
+    const hubCancelBtn = document.getElementById('hub-cancel-btn');
+    if (hubCancelBtn) {
+        hubCancelBtn.addEventListener('click', () => {
+            const form = document.getElementById('hub-form');
+            if (form) form.classList.add('hidden');
+        });
+    }
+    const hubFormEl = document.getElementById('hub-form');
+    if (hubFormEl) {
+        // 保存: 入力を確かめてから送る。サーバーも同じことを確かめるので、ここで漏れても登録はされない
+        hubFormEl.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const id = document.getElementById('hub-id').value;
+            const name = document.getElementById('hub-name').value.trim();
+            const group = document.getElementById('hub-group').value.trim();
+            if (!name) {
+                alert('名前を入れてください。');
+                return;
+            }
+            const groupError = getGroupNameError(group);
+            if (groupError) {
+                alert(groupError);
+                return;
+            }
+            // ポート数: 空 (決めない) か 1〜256 の整数。つながっている数より少なくできるかは、サーバーが確かめる
+            const portsText = document.getElementById('hub-ports').value.trim();
+            const portsOk = portsText === '' || (/^\d+$/.test(portsText) && Number(portsText) >= 1 && Number(portsText) <= 256);
+            if (!portsOk) {
+                alert('ポート数は 1〜256 の数で入れてください (決めないときは空にします)。');
+                return;
+            }
+            const p1 = document.getElementById('hub-parent-1').value;
+            const p2 = document.getElementById('hub-parent-2').value;
+            const payload = {
+                name,
+                kind: document.getElementById('hub-kind').value,
+                ports: portsText,
+                group,
+                memo: document.getElementById('hub-memo').value,
+                connectedTo: [p1, p2].filter((p, i, arr) => p && arr.indexOf(p) === i).join(',')
+            };
+            if (id) payload.id = id;
+            try {
+                const res = await fetch(id ? '/api/hub/edit' : '/api/hub', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const body = await res.json().catch(() => null);
+                if (!res.ok) {
+                    alert(`保存できませんでした。\n\n${body && body.error ? body.error : 'HTTP ' + res.status}`);
+                    // 500 は「動作中は変わったが、ファイルに保存できなかった」なので、画面も読み直してそろえる
+                    if (res.status === 500) await fetchDevices();
+                    return;
+                }
+                hubFormEl.classList.add('hidden');
+                showToast('success', id ? 'IP のない機器を変更しました' : 'IP のない機器を登録しました', name);
+                await fetchDevices();
+            } catch (err) {
+                console.error('Failed to save hub:', err);
+                alert('保存中にエラーが発生しました。');
+            }
+        });
     }
 
     // 機器の管理の一覧で並べ替えた順番をサーバーへ保存する。
@@ -3667,6 +4390,13 @@ return 'http://' + u;
             const res = await fetch('/api/devices');
             const data = await res.json();
             devices = data.devices || [];
+            // IP のない機器 (ハブ)。機器と同じ応答で届く (上の「IP アドレスのない機器」の説明を参照)
+            hubs = Array.isArray(data.hubs) ? data.hubs.filter(h => h && isHubId(h.id)) : [];
+            updateSuspectedHubs();
+            // 「親の機器」の選択肢を、今の機器とハブで作り直す (選んでいる値は残る)。
+            // 以前は機器のフォームを開いたときだけ作っていたので、あとから登録したハブや機器が、開き直すまで選べなかった。
+            // 編集中の機器は自分を親に選べないよう、編集中の IP (editOldIpInput) を外す
+            populateConnectionsDropdown(editOldIpInput ? editOldIpInput.value : '');
             renderDeviceGrid();
             renderManageList();
             // Keep high-freq target dropdown in sync with current device list (preserve current selection)
@@ -3820,6 +4550,8 @@ return 'http://' + u;
                 // 構成図の色・遅延・通信量・無線状況や、親機器障害時の通知抑止は、この最新の状態を参照する
                 // (以前はここで保存しておらず、構成図は状態が更新されないままだった)
                 window.lastStatusData = statusData;
+                // 止まった場所の推定 (原因の可能性があるハブ) も、この状態で作り直す。構成図の色と線は、この結果を使う
+                updateSuspectedHubs();
                 updateDeviceData(statusData);
                 updateTopologyStatus();
                 updateIpConflicts(statusData._ipConflicts);
@@ -4716,11 +5448,12 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
     if (devImageType) {
         // 画像の種類で「アップロード」を選んだときだけ、ファイルの選択欄を出す
+        // (アップロード欄は最初 class="hidden" なので、setElementShown で出し入れする)
         devImageType.addEventListener('change', () => {
             if (devImageType.value === 'upload') {
-                devImageUploadContainer.style.display = 'flex';
+                setElementShown(devImageUploadContainer, true);
             } else {
-                devImageUploadContainer.style.display = 'none';
+                setElementShown(devImageUploadContainer, false);
                 devImageUrl.value = '';
             }
         });
@@ -4739,16 +5472,13 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
         parentSelects.forEach(sel => {
             const currentVal = sel.value;
-            sel.innerHTML = '<option value="">なし (最上位 / ルート機器)</option>';
-            devices.forEach(d => {
-                if (d.ip !== excludeIp && d.enabled !== false) {
-                    const opt = document.createElement('option');
-                    opt.value = d.ip;
-                    opt.textContent = `${d.name && d.name !== d.ip ? d.name + ' (' + d.ip + ')' : d.ip}`;
-                    sel.appendChild(opt);
-                }
-            });
+            // 機器と、IP のない機器 (ハブ) を選べるようにする (fillParentOptions)
+            // 2 本目の親の欄 (id が「-2」で終わるもの) の「なし」は、「最上位」の意味にならないので短くする
+            const emptyLabel = sel.id.endsWith('-2') ? 'なし' : 'なし (最上位 / ルート機器)';
+            fillParentOptions(sel, excludeIp, emptyLabel);
             if (currentVal && currentVal !== excludeIp) {
+                // 選んであった親が一時停止中などで選択肢から消えたときも、選んだままにする (keepParentOption)
+                keepParentOption(sel, currentVal, devices);
                 sel.value = currentVal;
             }
         });
@@ -5393,10 +6123,14 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
     }
 
     // 機器をつなぐ線の色と太さを、両端の機器の状態から決める。
+    // 線の片方が IP のない機器 (ハブ) のときは、ハブには状態も通信量も無いので、機器の側の値で決まる:
+    //   - 機器 → ハブ の線 (機器がハブの下): 機器自身の通信量を出す。機器が止まっていれば赤い点線
+    //   - ハブ → 機器 の線 (ハブの上のスイッチなど): 通信量は「↑- / ↓-」(読み取れない)。スイッチが止まっていれば赤い点線
+    //   - 原因の可能性があるハブ (suspectedHubIds) につながる線は、すべて赤い点線にする
     function getEdgeStyle(fromIp, toIp) {
-        const fromDev = devices.find(d => d.ip === fromIp);
-        const toDev = devices.find(d => d.ip === toIp);
-        
+        const fromDev = findTopologyItem(fromIp);
+        const toDev = findTopologyItem(toIp);
+
         if (!fromDev || !toDev) {
             return {
                 color: { color: '#3b82f6', highlight: '#60a5fa', hover: '#93c5fd' },
@@ -5408,7 +6142,8 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
         const fromStatus = window.lastStatusData ? window.lastStatusData[fromIp] : null;
         const toStatus = window.lastStatusData ? window.lastStatusData[toIp] : null;
-        const isOffline = ['Failed', 'Error'].includes(fromStatus?.status) || ['Failed', 'Error'].includes(toStatus?.status);
+        const isOffline = ['Failed', 'Error'].includes(fromStatus?.status) || ['Failed', 'Error'].includes(toStatus?.status)
+            || suspectedHubIds.has(fromIp) || suspectedHubIds.has(toIp);
 
         const hasWifiBand = (fromStatus?.wifiBand && fromStatus.wifiBand !== '') || 
                             (toStatus?.wifiBand && toStatus.wifiBand !== '');
@@ -5513,17 +6248,21 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
         }
 
         const activeDevices = devices.filter(d => d.enabled !== false);
-        if (activeDevices.length === 0) {
+        // 構成図に描くもの: 監視中の機器 + IP のない機器 (ハブ)。ハブは ip にハブの id が入った形 (hubToTopologyItem)。
+        // グループの枠・線・位置の保存は topoItems を使い、状態の色や波紋など「機器の状態」を使う処理は activeDevices を使う
+        const topoItems = getTopologyItems(activeDevices);
+        if (topoItems.length === 0) {
             container.innerHTML = '<div style="color: var(--text-muted); text-align: center; padding-top: 100px;">No active devices to display.</div>';
             return;
         }
+        updateSuspectedHubs();
 
 
         const nodes = [];
         const edges = [];
         const deviceIpMap = new Map();
-        
-        activeDevices.forEach(d => {
+
+        topoItems.forEach(d => {
             deviceIpMap.set(d.ip, d);
         });
 
@@ -5546,7 +6285,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
         ];
 
         // Build group index and spaced centers to prevent overlap
-        const groupSet = [...new Set(activeDevices.map(d => d.group || 'Ungrouped'))];
+        const groupSet = [...new Set(topoItems.map(d => d.group || 'Ungrouped'))];
         const numGroups = groupSet.length;
         const groupCenters = {};
         groupSet.forEach((groupName, idx) => {
@@ -5560,7 +6299,21 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
 
         const groupNodeCounts = {};
 
-        activeDevices.forEach(d => {
+        topoItems.forEach(d => {
+            let nodeObj;
+            if (d.isHub) {
+                // IP のない機器 (ハブ): 状態が無いので、点線の絵と「見張りなし」の文字にする (createHubNodeSvg)
+                const visual = buildHubNodeVisual(d, suspectedHubIds.has(d.ip));
+                nodeObj = {
+                    id: d.ip,
+                    shape: 'image',
+                    image: visual.svgUrl,
+                    size: 110,
+                    label: '',
+                    group: d.group || 'Ungrouped',
+                    title: visual.title
+                };
+            } else {
             let statusData = window.lastStatusData ? window.lastStatusData[d.ip] : null;
             const { txSvgText, rxSvgText, bandwidthText, latencySvgText, latencyTooltipText } = buildNodeStatusTexts(statusData);
 
@@ -5569,7 +6322,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
             const svgString = createNodeSvg(d.name || d.ip, d.ip, d.image, statusColor, txSvgText, rxSvgText, latencySvgText, isPaused, d.obrEnabled ? describeObrStatus(statusData && statusData.obr) : null);
             const svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgString);
 
-            const nodeObj = {
+            nodeObj = {
                 id: d.ip,
                 shape: 'image',
                 image: svgUrl,
@@ -5578,6 +6331,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                 group: d.group || 'Ungrouped',
                 title: `${d.name || d.ip}\nIP: ${d.ip}\nGroup: ${d.group || 'Ungrouped'}${latencyTooltipText}${bandwidthText}${d.obrEnabled ? '\n' + describeObrStatus(statusData && statusData.obr).detail : ''}`
             };
+            }
 
             if (typeof d.x === 'number' && typeof d.y === 'number') {
                 nodeObj.x = d.x;
@@ -5604,7 +6358,8 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
         // 線には矢印を付けない。機器どうしの通信はふつう両方向 (送信と受信) なので、片方向の矢印は誤解を招くため
         // (以前は子 → 親の向きに矢印を付けていた)。通信の向きと量は、線の上を流れる光の粒と、真ん中の「↑送信 / ↓受信」の札で示す。
         // 変更するときの注意: 下のリンク追加 (edgesDataSet.add) でも同じ形で線を作るので、矢印を戻すときは両方を直すこと
-        activeDevices.forEach(d => {
+        // IP のない機器 (ハブ) の線も同じ形で作る (線の名前は edge-子-親。ハブの id には「-」が無いので、分けて読める)
+        topoItems.forEach(d => {
             if (d.connectedTo) {
                 const parents = d.connectedTo.split(',').map(p => p.trim()).filter(p => p);
                 parents.forEach(parentIp => {
@@ -5671,8 +6426,11 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                         callback(null);
                         return;
                     }
-                    const fromDev = activeDevices.find(d => d.ip === edgeData.from);
-                    const toDev = activeDevices.find(d => d.ip === edgeData.to);
+                    // 線は、機器とハブのどちらからでも、どちらへでも引ける (ハブの親は /api/hub/edit で保存する)。
+                    // 今の一覧 (devices / hubs) から探す。構成図を作ったときの写しだと、続けて線を引いたときに
+                    // 1 本前に足した親が入っておらず、上書きして消してしまうため
+                    const fromDev = findTopologyItem(edgeData.from);
+                    const toDev = findTopologyItem(edgeData.to);
                     if (!fromDev || !toDev) {
                         callback(null);
                         return;
@@ -5685,28 +6443,35 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                     }
 
                     // Shift out the oldest parent if we already have 2 links
+                    // (先に新しい親の一覧だけを作り、ポートの空きを確かめてから、古い線を消す)
+                    const removedParents = [];
                     while (currentParents.length >= 2) {
-                        const removedParent = currentParents.shift();
-                        edgesDataSet.remove(`edge-${fromDev.ip}-${removedParent}`);
+                        removedParents.push(currentParents.shift());
                     }
                     currentParents.push(toDev.ip);
                     const newConnectedToVal = currentParents.join(',');
 
-                    // Save connection via API
-                    fetch('/api/device/edit', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            oldIp: fromDev.ip,
-                            newIp: fromDev.ip,
-                            name: fromDev.name || '',
-                            group: fromDev.group || '',
-                            community: fromDev.community || 'public',
-                            enabled: fromDev.enabled !== false,
-                            image: fromDev.image || '',
-                            connectedTo: newConnectedToVal
-                        })
-                    }).then(async res => {
+                    // ポート数を決めたハブに空きが無ければ、線を引かずに知らせる (サーバーも同じ確かめをして断る)
+                    const portError = getHubLinkPortError(fromDev.ip, currentParents, devices, hubs);
+                    if (portError) {
+                        showToast('error', '線を引けませんでした', portError);
+                        callback(null);
+                        // 続けてほかの線を引けるよう、リンク追加のモードに戻す (この処理が終わってから戻すため、少し遅らせる)
+                        setTimeout(() => { if (isLinkMode && networkInstance) networkInstance.addEdgeMode(); }, 0);
+                        return;
+                    }
+                    removedParents.forEach(removedParent => edgesDataSet.remove(`edge-${fromDev.ip}-${removedParent}`));
+
+                    // Save connection via API (機器は /api/device/edit、ハブは /api/hub/edit。saveTopologyParents を参照)
+                    saveTopologyParents(fromDev, newConnectedToVal).then(async res => {
+                        if (!res.ok) {
+                            // ハブの親子が輪になるときなど、サーバーが断った理由を知らせる。
+                            // 上で古い親の線を消していることがあるので、構成図を保存済みの内容で作り直す
+                            const err = await res.json().catch(() => null);
+                            showToast('error', '線を引けませんでした', (err && err.error) ? err.error : `HTTP ${res.status}`);
+                            await fetchDevices();
+                            return;
+                        }
                         if (res.ok) {
                             // Update local devices data without resetting the network layout
                             await fetchDevices(true);
@@ -5764,7 +6529,8 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
         const FRAME_SIDE_MARGIN = 24;    // 左右の余白
         function computeGroupRects(positions) {
             const groups = {};
-            activeDevices.forEach(d => {
+            // IP のない機器 (ハブ) も、グループの枠の中に入れる
+            topoItems.forEach(d => {
                 const pos = positions[d.ip];
                 if (!pos) return;
                 const g = d.group || 'Ungrouped';
@@ -6359,7 +7125,8 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                 const savedFrame = getGroupFrames()[clickedGroup];
                 groupInitialFrame = savedFrame ? { ...savedFrame } : null;
 
-                const groupDevices = activeDevices.filter(d => (d.group || 'Ungrouped') === clickedGroup);
+                // グループごと動かすときは、IP のない機器 (ハブ) も一緒に動かす
+                const groupDevices = topoItems.filter(d => (d.group || 'Ungrouped') === clickedGroup);
                 groupInitialPositions = {};
                 groupDevices.forEach(d => {
                     const pos = positions[d.ip];
@@ -6486,19 +7253,15 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                 document.removeEventListener('pointermove', onPointerMove);
                 document.removeEventListener('pointerup', onPointerUp);
 
-                // Save positions
-                const groupDevices = activeDevices.filter(d => (d.group || 'Ungrouped') === groupName);
+                // Save positions (ハブの位置も同じ API で送る。サーバーがハブの id を見分けて config.json に保存する)
+                const groupDevices = topoItems.filter(d => (d.group || 'Ungrouped') === groupName);
                 const finalPositions = networkInstance.getPositions(groupDevices.map(d => d.ip));
                 const payload = [];
 
                 groupDevices.forEach(d => {
                     const pos = finalPositions[d.ip];
                     if (pos) {
-                        const dev = devices.find(x => x.ip === d.ip);
-                        if (dev) {
-                            dev.x = pos.x;
-                            dev.y = pos.y;
-                        }
+                        rememberTopologyPosition(d.ip, pos.x, pos.y);
                         payload.push({ ip: d.ip, x: pos.x, y: pos.y });
                     }
                 });
@@ -6518,24 +7281,35 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
             }
         }
 
-        // Node click → edit panel
+        // 機器をクリックしたら、構成図の横に「機器設定」のパネルを開く
         networkInstance.on('selectNode', (params) => {
             if (isLinkMode || isUnlinkMode) return; // Don't open edit panel in link/unlink mode
             if (params.nodes.length > 0) {
                 const nodeId = params.nodes[0];
-                const dev = activeDevices.find(d => d.ip === nodeId);
+                // 今の一覧 (devices) から探す。構成図を描いたときの写し (activeDevices) だと、
+                // 別の画面で直した内容 (名前や親) が入っておらず、古い値をパネルに出して保存してしまうことがある
+                const dev = devices.find(d => d.ip === nodeId);
                 if (dev) {
                     openTopologyEditPanel(dev);
+                } else {
+                    // IP のない機器 (ハブ) はこのパネルでは直せない (編集は右クリックの「機器の編集」から)。
+                    // 前に開いていた別の機器のパネルが残ると、どの機器の設定かわからなくなるので閉じる
+                    setElementShown(document.getElementById('topology-edit-panel'), false);
                 }
             }
         });
 
+        // 選択が外れたら (何もない所や線をクリックしたとき) パネルを閉じる。
+        // params.nodes は「外れたあとに選ばれている機器」。別の機器をクリックしたときは、
+        // 新しい機器の selectNode のあとにこの知らせも来るので、何も選ばれていないときだけ閉じる
+        // (いつも閉じると、別の機器をクリックしたとたんにパネルが消えてしまう)
         networkInstance.on('deselectNode', (params) => {
-            const panel = document.getElementById('topology-edit-panel');
-            if (panel) panel.style.display = 'none';
+            if (params.nodes && params.nodes.length > 0) return;
+            setElementShown(document.getElementById('topology-edit-panel'), false);
         });
 
         // Click event to handle Unlink Mode on nodes and edges
+        // 機器とハブのどちらの線も外せるよう、findTopologyItem で探す
         networkInstance.on('click', (params) => {
             if (isUnlinkMode) {
                 if (params.edges.length > 0) {
@@ -6544,7 +7318,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                     if (parts.length >= 3) {
                         const ipToUnlink = parts[1];
                         const parentIp = parts[2];
-                        const dev = devices.find(d => d.ip === ipToUnlink);
+                        const dev = findTopologyItem(ipToUnlink);
                         if (dev && dev.connectedTo) {
                             unlinkDevice(dev, parentIp);
                         }
@@ -6552,7 +7326,7 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                     networkInstance.unselectAll();
                 } else if (params.nodes.length > 0) {
                     const nodeId = params.nodes[0];
-                    const dev = devices.find(d => d.ip === nodeId);
+                    const dev = findTopologyItem(nodeId);
                     if (dev && dev.connectedTo) {
                         unlinkDevice(dev);
                     }
@@ -6569,11 +7343,8 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
                 params.nodes.forEach(nodeId => {
                     const pos = positions[nodeId];
                     if (pos) {
-                        const dev = devices.find(d => d.ip === nodeId);
-                        if (dev) {
-                            dev.x = pos.x;
-                            dev.y = pos.y;
-                        }
+                        // 機器でもハブでも、画面の中の一覧に位置を覚える (サーバーはハブの id を見分けて保存する)
+                        rememberTopologyPosition(nodeId, pos.x, pos.y);
                         nodesDataSet.update({ id: nodeId, x: pos.x, y: pos.y, physics: false });
                         payload.push({ ip: nodeId, x: pos.x, y: pos.y });
                     }
@@ -6597,12 +7368,13 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
             const edgeId = networkInstance.getEdgeAt(params.pointer.DOM);
 
             if (nodeId) {
-                const dev = activeDevices.find(d => d.ip === nodeId);
+                const dev = findTopologyItem(nodeId);
                 ctxMenu.dataset.nodeId = nodeId;
                 ctxMenu.dataset.edgeId = '';
                 document.getElementById('ctx-unlink').style.display = (dev && dev.connectedTo && dev.connectedTo.trim() !== '') ? 'block' : 'none';
                 document.getElementById('ctx-edit').style.display = 'block';
-                document.getElementById('ctx-trace').style.display = 'block';
+                // IP のない機器 (ハブ) は経路を調べられない (traceroute には IP アドレスが要る) ので、経路トレースは出さない
+                document.getElementById('ctx-trace').style.display = (dev && dev.isHub) ? 'none' : 'block';
             } else if (edgeId) {
                 ctxMenu.dataset.edgeId = edgeId;
                 ctxMenu.dataset.nodeId = '';
@@ -6783,6 +7555,21 @@ const activeDevices = devices.filter(d => d.enabled !== false);
             }
         });
 
+        // IP のない機器 (ハブ): 止まった場所の推定 (suspectedHubIds) が変わったときだけ絵を描き直す
+        // 構成図にまだ無いハブ (作り直す前に登録したもの) は飛ばす。update は無い点を「形の決まっていない点」として足してしまうため
+        hubs.forEach(h => {
+            if (!nodesDataSet.get(h.id)) return;
+            const item = hubToTopologyItem(h);
+            const visual = buildHubNodeVisual(item, suspectedHubIds.has(h.id));
+            const prev = topoNodeRenderCache[h.id];
+            if (!prev || prev.svgUrl !== visual.svgUrl || prev.title !== visual.title) {
+                topoNodeRenderCache[h.id] = { svgUrl: visual.svgUrl, title: visual.title };
+                try {
+                    nodesDataSet.update({ id: h.id, image: visual.svgUrl, label: '', title: visual.title });
+                } catch (e) {}
+            }
+        });
+
         if (edgesDataSet) {
             try {
                 const allEdges = edgesDataSet.get();
@@ -6810,6 +7597,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
     }
 
     // 機器の接続先を外して保存する。parentIp を渡すとその線だけ、渡さないとすべての線を外す。
+    // dev は機器 (devices の 1 件) か、IP のない機器 (hubToTopologyItem の形)。保存先は saveTopologyParents が選ぶ
     async function unlinkDevice(dev, parentIp = null) {
         let newConnectedTo = '';
         if (parentIp && dev.connectedTo) {
@@ -6818,20 +7606,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
         }
 
         try {
-            const res = await fetch('/api/device/edit', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    oldIp: dev.ip,
-                    newIp: dev.ip,
-                    name: dev.name || '',
-                    group: dev.group || '',
-                    community: dev.community || 'public',
-                    enabled: dev.enabled !== false,
-                    image: dev.image || '',
-                    connectedTo: newConnectedTo
-                })
-            });
+            const res = await saveTopologyParents(dev, newConnectedTo);
             if (res.ok) {
                 await fetchDevices(true); // Skip rebuild
                 
@@ -6905,20 +7680,21 @@ const activeDevices = devices.filter(d => d.enabled !== false);
                 const selectedEdges = networkInstance.getSelectedEdges();
                 let ipToUnlink = null;
 
+                // 機器とハブのどちらも外せるよう、findTopologyItem で探す
                 if (selectedEdges.length > 0) {
                     const edgeId = selectedEdges[0];
                     const parts = edgeId.split('-');
                     if (parts.length >= 3) {
                         const ipToUnlink = parts[1];
                         const parentIp = parts[2];
-                        const dev = devices.find(d => d.ip === ipToUnlink);
+                        const dev = findTopologyItem(ipToUnlink);
                         if (dev && dev.connectedTo) {
                             unlinkDevice(dev, parentIp);
                         }
                     }
                 } else if (selectedNodes.length > 0) {
                     const ipToUnlink = selectedNodes[0];
-                    const dev = devices.find(d => d.ip === ipToUnlink);
+                    const dev = findTopologyItem(ipToUnlink);
                     if (dev && dev.connectedTo) {
                         unlinkDevice(dev);
                     }
@@ -6939,8 +7715,9 @@ const activeDevices = devices.filter(d => d.enabled !== false);
             const edgeId = ctxMenu.dataset.edgeId;
             ctxMenu.style.display = 'none';
 
+            // 機器とハブのどちらも外せるよう、findTopologyItem で探す
             if (nodeId) {
-                const dev = devices.find(d => d.ip === nodeId);
+                const dev = findTopologyItem(nodeId);
                 if (dev && dev.connectedTo) {
                     await unlinkDevice(dev);
                 }
@@ -6949,7 +7726,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
                 if (parts.length >= 3) {
                     const ipToUnlink = parts[1];
                     const parentIp = parts[2];
-                    const dev = devices.find(d => d.ip === ipToUnlink);
+                    const dev = findTopologyItem(ipToUnlink);
                     if (dev && dev.connectedTo) {
                         await unlinkDevice(dev, parentIp);
                     }
@@ -6977,42 +7754,26 @@ const activeDevices = devices.filter(d => d.enabled !== false);
             const ctxMenu = document.getElementById('topo-context-menu');
             const nodeId = ctxMenu.dataset.nodeId;
             ctxMenu.style.display = 'none';
+            // IP のない機器 (ハブ) は、管理のタブの「IP のない機器」の編集欄を開く
+            if (nodeId && isHubId(nodeId)) {
+                const hub = hubs.find(h => h.id === nodeId);
+                if (hub) {
+                    switchTab('tab-manage');
+                    setTimeout(() => openHubForm(hub), 50);
+                }
+                return;
+            }
             if (nodeId) {
                 const dev = devices.find(d => d.ip === nodeId);
                 if (dev) {
-                    // Switch to Add/Device/Manage tab and populate the edit form
+                    // 管理のタブへ移り、一覧の ✎ と同じ openDeviceModal で編集フォームに中身を入れる。
+                    // なぜ openDeviceModal を使うか: 以前はここに別の入れ方があり、親機器・Web URL・SNMPv3・
+                    //   リモート管理・親機器のポートなどを入れていなかった。そのため、前に編集した機器の値がフォームに残り、
+                    //   保存するとその値で上書きしてしまっていた (親機器も入らず、前の機器の親のままになっていた)。
+                    // 変更するときの注意: フォームの入れ方を変えるときは openDeviceModal だけを直す (ここに書き足さない)
                     switchTab('tab-manage');
-                    // Fill the device edit form (same as clicking ✎ in the manage list)
                     setTimeout(() => {
-                        if (editOldIpInput) editOldIpInput.value = dev.ip;
-                        if (devIpInput) devIpInput.value = dev.ip;
-                        if (devNameInput) devNameInput.value = (dev.name && dev.name !== dev.ip) ? dev.name : '';
-                        if (devGroupInput) devGroupInput.value = dev.group || '';
-                        populateGroupDropdown(dev.group || '');
-                        if (devGroupNew) devGroupNew.classList.add('hidden');
-                        if (devCommInput) devCommInput.value = dev.community || 'public';
-                        const isEnabled = dev.enabled !== false;
-                        if (devEnabledInput) devEnabledInput.checked = isEnabled;
-                        if (submitDeviceBtn) submitDeviceBtn.textContent = '機器情報を更新';
-                        if (devIpInput) devIpInput.placeholder = '192.168.1.1';
-                        populateConnectionsDropdown(dev.ip);
-                        const parents = dev.connectedTo ? dev.connectedTo.split(',').map(p => p.trim()).filter(p => p) : [];
-                        if (devConnectedTo) devConnectedTo.value = parents[0] || '';
-                        if (devConnectedTo2) devConnectedTo2.value = parents[1] || '';
-                        if (dev.image) {
-                            if (PREDEFINED_ICONS[dev.image]) {
-                                devImageType.value = dev.image;
-                                devImageUploadContainer.style.display = 'none';
-                            } else {
-                                devImageType.value = 'upload';
-                                devImageUploadContainer.style.display = 'flex';
-                                devImageUrl.value = dev.image;
-                            }
-                        } else {
-                            devImageType.value = '';
-                            devImageUploadContainer.style.display = 'none';
-                            if (devImageUrl) devImageUrl.value = '';
-                        }
+                        openDeviceModal(dev);
                         // Highlight matching device row in manage list
                         const manageItems = document.querySelectorAll('.manage-item');
                         manageItems.forEach(el => el.style.background = 'transparent');
@@ -7047,7 +7808,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
             // Reset image selection
             if (devImageType) {
                 devImageType.value = '';
-                devImageUploadContainer.style.display = 'none';
+                setElementShown(devImageUploadContainer, false);
                 devImageUrl.value = '';
             }
 
@@ -7070,8 +7831,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
         // 構成図の編集パネルを閉じて、モードと選択を解除する
         topoClosePanelBtn.addEventListener('click', () => {
             deactivateAllModes();
-            const panel = document.getElementById('topology-edit-panel');
-            if (panel) panel.style.display = 'none';
+            setElementShown(document.getElementById('topology-edit-panel'), false);
             if (networkInstance) networkInstance.unselectAll();
         });
     }
@@ -7083,11 +7843,12 @@ const activeDevices = devices.filter(d => d.enabled !== false);
 
     if (topoImageType) {
         // 画像の種類で「アップロード」を選んだときだけ、ファイルの選択欄を出す
+        // (アップロード欄は最初 class="hidden" なので、setElementShown で出し入れする)
         topoImageType.addEventListener('change', () => {
             if (topoImageType.value === 'upload') {
-                topoImageUploadContainer.style.display = 'flex';
+                setElementShown(topoImageUploadContainer, true);
             } else {
-                topoImageUploadContainer.style.display = 'none';
+                setElementShown(topoImageUploadContainer, false);
                 topoImageUrl.value = '';
             }
         });
@@ -7142,11 +7903,16 @@ const activeDevices = devices.filter(d => d.enabled !== false);
         });
     }
 
-    // 構成図の横に、機器の編集の欄を開く。
+    // 【構成図の「機器設定」のパネルを開く】
+    // 目的: 構成図で機器をクリックしたときに、構成図の横で名前・グループ・親・絵を直せるようにする。
+    // 入力: dev = 機器 (devices の 1 件)。 結果: なし (パネルに今の値を入れて出す)
+    // パネルは最初 class="hidden" なので、setElementShown で出す (style.display では出てこない)。
+    // 変更するときの注意: 保存 (topo-node-form の submit) は、ここで入れた値をそのまま送る。
+    //   選択肢に無い値は「なし」として送られて消えるので、今の親は keepParentOption で必ず選択肢に残すこと
     function openTopologyEditPanel(dev) {
         const panel = document.getElementById('topology-edit-panel');
         if (!panel) return;
-        panel.style.display = 'flex';
+        setElementShown(panel, true);
 
         document.getElementById('topo-old-ip').value = dev.ip;
         document.getElementById('topo-ip').value = dev.ip;
@@ -7161,48 +7927,39 @@ const activeDevices = devices.filter(d => d.enabled !== false);
         const parent1 = parents[0] || '';
         const parent2 = parents[1] || '';
 
+        // 親の選択肢には、機器と IP のない機器 (ハブ) を入れる (fillParentOptions)。
+        // 機器は 2 本まで親につなげる (構成図のリンク追加でも 2 本目ができる) ので、2 つ目の欄にも入れる。
+        // 2 つ目の欄が無いと、2 本目の親を持つ機器を保存したときに、2 本目の線が消えてしまう
         if (topoParentSel) {
-            topoParentSel.innerHTML = '<option value="">なし (最上位 / ルート)</option>';
-            devices.forEach(d => {
-                if (d.ip !== dev.ip && d.enabled !== false) {
-                    const opt = document.createElement('option');
-                    opt.value = d.ip;
-                    opt.textContent = `${d.name && d.name !== d.ip ? d.name + ' (' + d.ip + ')' : d.ip}`;
-                    topoParentSel.appendChild(opt);
-                }
-            });
+            fillParentOptions(topoParentSel, dev.ip, 'なし (最上位 / ルート)');
+            keepParentOption(topoParentSel, parent1, devices);
             topoParentSel.value = parent1;
         }
 
         if (topoConnectedTo2) {
-            topoConnectedTo2.innerHTML = '<option value="">なし (最上位 / ルート)</option>';
-            devices.forEach(d => {
-                if (d.ip !== dev.ip && d.enabled !== false) {
-                    const opt = document.createElement('option');
-                    opt.value = d.ip;
-                    opt.textContent = `${d.name && d.name !== d.ip ? d.name + ' (' + d.ip + ')' : d.ip}`;
-                    topoConnectedTo2.appendChild(opt);
-                }
-            });
+            fillParentOptions(topoConnectedTo2, dev.ip, 'なし');
+            keepParentOption(topoConnectedTo2, parent2, devices);
             topoConnectedTo2.value = parent2;
         }
 
-        // Set image values
+        // 絵の欄: 用意した絵ならその名前、それ以外 (アップロードした画像のパス) なら「アップロード」にして欄を出す
         if (dev.image) {
             if (PREDEFINED_ICONS[dev.image]) {
                 topoImageType.value = dev.image;
-                topoImageUploadContainer.style.display = 'none';
+                setElementShown(topoImageUploadContainer, false);
                 topoImageUrl.value = '';
             } else {
                 topoImageType.value = 'upload';
-                topoImageUploadContainer.style.display = 'flex';
+                setElementShown(topoImageUploadContainer, true);
                 topoImageUrl.value = dev.image;
             }
         } else {
             topoImageType.value = '';
-            topoImageUploadContainer.style.display = 'none';
+            setElementShown(topoImageUploadContainer, false);
             topoImageUrl.value = '';
         }
+        // 前の機器で選んだファイルの名前が残らないように、ファイルの選択を空にする
+        if (topoImageFile) topoImageFile.value = '';
     }
 
     const topoNodeForm = document.getElementById('topo-node-form');
@@ -7214,7 +7971,13 @@ const activeDevices = devices.filter(d => d.enabled !== false);
             const oldIp = document.getElementById('topo-old-ip').value;
             const name = document.getElementById('topo-name').value.trim();
             const group = document.getElementById('topo-group').value.trim();
-            
+            // 使えないグループ名 ("constructor" など) なら、送らずに知らせる
+            const topoGroupError = getGroupNameError(group);
+            if (topoGroupError) {
+                alert(topoGroupError);
+                return;
+            }
+
             const topoParentSel = document.getElementById('topo-parent-ip') || document.getElementById('topo-connected-to');
             const connectedToVal1 = topoParentSel?.value || '';
             const connectedToVal2 = document.getElementById('topo-connected-to-2')?.value || '';
@@ -7249,11 +8012,13 @@ const activeDevices = devices.filter(d => d.enabled !== false);
                     body: JSON.stringify(payload)
                 });
                 if (res.ok) {
-                    document.getElementById('topology-edit-panel').style.display = 'none';
+                    setElementShown(document.getElementById('topology-edit-panel'), false);
                     await fetchDevices();
                     initTopology();
                 } else {
-                    alert('設定の保存に失敗しました。');
+                    // サーバーが理由 (使えないグループ名など) を返したときは、それも出す
+                    const err = await res.json().catch(() => null);
+                    alert(err && err.error ? `設定の保存に失敗しました。\n\n${err.error}` : '設定の保存に失敗しました。');
                 }
             } catch (err) {
                 console.error('Error saving settings:', err);
@@ -8260,9 +9025,13 @@ return toCsvCell(d[c.key]);
                     body: JSON.stringify(items)
                 });
                 if (res.ok) {
+                    // 200 でも、中身に問題がある行は飛ばされている。取り込めた台数を知らせ、飛ばした行は IP を一覧で出す
+                    const result = describeBulkSkipped(await res.json().catch(() => null));
                     await fetchDevices();
                     renderManageList();
-                    showToast('success', 'CSV インポート', `${items.length} 台を取り込みました。`);
+                    const imported = items.length - result.skipped;
+                    showToast(result.skipped > 0 ? 'warning' : 'success', 'CSV インポート', `${imported} 台を取り込みました。`);
+                    if (result.message) alert(result.message);
                 } else {
                     const err = await res.json().catch(() => ({ error: 'Unknown error' }));
                     alert(`インポート失敗: ${err.error}`);
@@ -8407,6 +9176,12 @@ return toCsvCell(d[c.key]);
         // 選択中の機器のグループを変更する
         bulkGroupApplyBtn.addEventListener('click', async () => {
             const groupName = document.getElementById('bulk-group-input').value.trim();
+            // 使えないグループ名 ("constructor" など) なら、送らずに知らせる (小窓は開いたままにして、直せるようにする)
+            const bulkGroupError = getGroupNameError(groupName);
+            if (bulkGroupError) {
+                alert(bulkGroupError);
+                return;
+            }
             // 変更するときの注意: 操作の名前はサーバーの /api/devices/bulk-action と同じにする。知らない名前は 400 で断られる
             await doBulkAction('change-group', { group: groupName });
             if (bulkGroupPopup) bulkGroupPopup.classList.add('hidden');
@@ -8439,7 +9214,7 @@ return toCsvCell(d[c.key]);
     function mtrResetUI() {
         runMtrBtn.disabled = false;
         if (stopMtrBtn) stopMtrBtn.style.display = 'none';
-        mtrLoading.style.display = 'none';
+        setElementShown(mtrLoading, false);
     }
 
     if (runMtrBtn) {
@@ -8453,7 +9228,8 @@ return toCsvCell(d[c.key]);
                 stopMtrBtn.disabled = false;
                 stopMtrBtn.textContent = '⏹ 診断を停止';
             }
-            mtrLoading.style.display = 'flex';
+            // 「診断中」の表示は最初 class="hidden" なので、setElementShown で出す (style.display では出てこない)
+            setElementShown(mtrLoading, true);
             mtrConsole.textContent = '> MTR 診断を初期化中...\n';
 
             try {
@@ -9020,6 +9796,7 @@ return toCsvCell(d[c.key]);
     const obrHistorySummary = document.getElementById('obr-history-summary');
     const obrHistoryMessage = document.getElementById('obr-history-message');
     const obrHistoryContent = document.getElementById('obr-history-content');
+    const obrHistoryBand = document.getElementById('obr-history-band');   // 周波数帯の行 (describeObrBands)
     const obrHistoryEvents = document.getElementById('obr-history-events');
     const obrHistoryRefreshBtn = document.getElementById('obr-history-refresh-btn');
     let obrHistoryIp = null;
@@ -9056,11 +9833,40 @@ return toCsvCell(d[c.key]);
         const signal = (ev.signalDbm !== null && ev.signalDbm !== undefined) ? `${ev.signalDbm} dBm` : '';
         switch (ev.type) {
             case 'disconnected': return { label: '📵 切断', color: '#f87171', detail: duration };
-            case 'recovered': return { label: '✅ 復旧', color: '#10b981', detail: [ev.ssid, ev.bssid, signal, ev.txBitrate].filter(Boolean).join(' / ') };
-            case 'roamed': return { label: '🔀 AP切り替え', color: '#60a5fa', detail: `${ev.fromBssid} → ${ev.toBssid}${signal ? ` / ${signal}` : ''}` };
+            case 'recovered': return { label: '✅ 復旧', color: '#10b981', detail: [ev.ssid, ev.bssid, ev.band, signal, ev.txBitrate].filter(Boolean).join(' / ') };
+            case 'roamed': {
+                // 周波数帯は、切り替えで変わったときだけ「2.4GHz → 5GHz」のように前後を出す。
+                // 前後のどちらかが読めないときは「不明」と書き、両方とも読めないときは出さない
+                let band = ev.toBand || '';
+                if ((ev.fromBand || '') !== (ev.toBand || '')) band = `${ev.fromBand || '不明'} → ${ev.toBand || '不明'}`;
+                return { label: '🔀 AP切り替え', color: '#60a5fa', detail: [`${ev.fromBssid} → ${ev.toBssid}`, band, signal].filter(Boolean).join(' / ') };
+            }
             case 'loginFailed': return { label: '🔒 ログイン失敗', color: '#f59e0b', detail: duration };
             default: return { label: '❓ 確認できず', color: '#94a3b8', detail: `管理画面に接続できません${duration ? `（${duration}）` : ''}` };
         }
+    }
+
+    // 【OBR がどの周波数帯でつながっていたかを、1 行の文にする】
+    // 目的: 無線履歴の画面の上に、最後の接続の周波数帯と、記録全体での内訳を出す。
+    // 入力: view = /api/obr/history の結果 (bands = 周波数帯ごとの接続中の記録の件数、lastBand / lastChannel = 最後の接続のもの)
+    // 結果: 例「周波数帯: 最後の接続は 5GHz（チャンネル: 36 (5GHz) 40MHz） / 接続中の記録の内訳: 5GHz 71%・2.4GHz 29%」
+    // 「今は」ではなく「最後の接続は」と書く理由: 今は切断中かもしれず、記録も最大で約 10 秒遅れるため。
+    // 割合の端の扱い: 少しでも記録があれば「0%」にせず「1%未満」、ほかの周波数帯が少しでもあれば「100%」にせず「99%以上」と書く
+    //   (丸めた数字だけだと、短い切り替わりが無かったように見えるため)
+    // 変更するときの注意: 画面には textContent で入れるので、escapeHTML は要らない。innerHTML に変えるなら必ず通すこと
+    function describeObrBands(view) {
+        const bands = Array.isArray(view.bands) ? view.bands : [];
+        const total = bands.reduce((sum, b) => sum + b.count, 0);
+        if (total === 0) return '周波数帯: 接続中の記録がまだありません';
+        const share = (count) => {
+            if (count === total) return '100%';
+            const percent = Math.round(count * 100 / total);
+            if (percent < 1) return '1%未満';
+            return percent > 99 ? '99%以上' : `${percent}%`;
+        };
+        const channel = view.lastChannel ? `（チャンネル: ${view.lastChannel}）` : '';
+        const breakdown = bands.map((b) => `${b.band || '不明'} ${share(b.count)}`).join('・');
+        return `周波数帯: 最後の接続は ${view.lastBand || '不明'}${channel} / 接続中の記録の内訳: ${breakdown}`;
     }
 
     // 2 つのグラフで共通の設定。横軸は実際の時刻にして、記録のない時間が詰まって見えないようにする
@@ -9084,7 +9890,11 @@ return toCsvCell(d[c.key]);
                     legend: { labels: { color: textColor, boxHeight: 2 } },
                     tooltip: {
                         filter: (item) => item.datasetIndex === 0,
-                        callbacks: { title: (items) => items.length ? formatTick(items[0].parsed.x) : '' }
+                        callbacks: {
+                            title: (items) => items.length ? formatTick(items[0].parsed.x) : '',
+                            // その時刻につながっていた周波数帯。読めなかった点では行を出さない
+                            afterLabel: (item) => (item.raw && item.raw.band) ? `周波数帯: ${item.raw.band}` : undefined
+                        }
                     }
                 },
                 scales: {
@@ -9116,7 +9926,9 @@ return toCsvCell(d[c.key]);
         obrHistoryMessage.style.display = 'none';
         obrHistoryContent.style.display = 'block';
 
-        const points = view.points.map((p) => ({ x: parseObrTime(p.t), signal: p.signal, rate: p.rate }));
+        if (obrHistoryBand) obrHistoryBand.textContent = describeObrBands(view);
+
+        const points = view.points.map((p) => ({ x: parseObrTime(p.t), signal: p.signal, rate: p.rate, band: p.band }));
         const firstMs = points[0].x;
         const lastMs = points[points.length - 1].x;
         const spanMs = lastMs - firstMs;
@@ -9126,7 +9938,7 @@ return toCsvCell(d[c.key]);
             const series = [];
             points.forEach((p, i) => {
                 if (i > 0 && p.x - points[i - 1].x > gapLimitMs) series.push({ x: p.x - 1, y: null });
-                series.push({ x: p.x, y: p[key] });
+                series.push({ x: p.x, y: p[key], band: p.band });   // band はマウスを乗せたときの説明に使う
             });
             return series;
         };

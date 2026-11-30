@@ -69,6 +69,13 @@ public class NDMConsoleFontHelper {
 $scriptDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $projectRoot = Split-Path -Parent $scriptDir
 
+# SNMP モジュールは、入れたときの PowerShell (5.1 か 7) によって置き場所が違う。
+# どちらで入れても下の確認で見つかるよう、両方の置き場所をこのプロセスの探し場所に加える (Prerequisites.psm1 の Add-UserModulePaths)
+try {
+    Import-Module (Join-Path $scriptDir "modules\core\Prerequisites.psm1") -DisableNameChecking -ErrorAction Stop
+    Add-UserModulePaths
+} catch {}
+
 # Fast inline module lookup ($env:PSModulePath direct directory inspection, < 2ms)
 function Find-ModuleFast([string]$modName) {
     foreach ($mp in ($env:PSModulePath -split ';')) {

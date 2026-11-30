@@ -66,28 +66,50 @@ function Test-WebAndSslEndpoint {
     
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     try {
-        if (-not ("TrustAllCertsPolicy" -as [type])) {
+        # 【証明書の受け取り役 (NdmCertCapture)】
+        # 目的: 接続のときに相手から届いた証明書を覚えておき、あとで期限を読む。自己署名証明書も受け入れる (検証はしない)。
+        # なぜ必要か: PowerShell 7 (.NET の新しい版) では、接続のあとに $req.ServicePoint.Certificate を読んでも
+        #   常に空になり、証明書の期限が出なかった。接続のときの確認の呼び出し (ServerCertificateValidationCallback) には
+        #   7 でも 5.1 でも証明書が渡されるので、そこで受け取る。
+        # なぜ C# で書くのか: PowerShell のスクリプトブロックを確認の呼び出しに使うと、別スレッドで呼ばれたときに止まることがある。
+        #   C# のクラスなら、どのスレッドから呼ばれても動く。
+        # 変更するときの注意: 同じクラスを Server.ps1 の Test-WebAndSslEndpoint でも定義している。
+        #   同じプロセスで中身の違う同じ名前のクラスは作れないので、2 か所の C# の文は同じにすること
+        #   (tests\SslCertificate.Tests.ps1 が同じであることを確かめる)
+        if (-not ("NdmCertCapture" -as [type])) {
             Add-Type -TypeDefinition @"
-using System.Net;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
-public static class TrustAllCertsPolicy {
-    public static RemoteCertificateValidationCallback Callback = delegate(object s, X509Certificate c, X509Chain ch, SslPolicyErrors e) { return true; };
+public class NdmCertCapture {
+    public X509Certificate2 Certificate;
+    public bool Accept(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors) {
+        if (certificate != null) { Certificate = new X509Certificate2(certificate); }
+        return true;
+    }
+    public RemoteCertificateValidationCallback GetCallback() { return Accept; }
 }
 "@ -ErrorAction SilentlyContinue
         }
+        $certCapture = New-Object NdmCertCapture
         $req = [System.Net.HttpWebRequest]::Create($url)
         $req.Timeout = $timeoutMs
         $req.AllowAutoRedirect = $true
-        $req.ServerCertificateValidationCallback = [TrustAllCertsPolicy]::Callback # 自己署名証明書も許可（C#デリゲートでRunspace非依存）
+        $req.ServerCertificateValidationCallback = $certCapture.GetCallback() # 自己署名証明書も許可し、届いた証明書を覚える
         $resp = $req.GetResponse()
         $sw.Stop()
         $res.Success = $true
         $res.StatusCode = [int]$resp.StatusCode
         $res.ResponseTimeMs = [int]$sw.ElapsedMilliseconds
 
-        if ($url.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase) -and $req.ServicePoint.Certificate) {
-            $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 $req.ServicePoint.Certificate
+        # 期限を読む証明書: 受け取り役が覚えたもの。無いときは ServicePoint のもの (5.1 で前の接続を使い回したときは、
+        #   確認の呼び出しが起きず受け取り役が空になるが、ServicePoint には証明書が残っている)
+        $sslCert = $null
+        if ($url.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
+            if ($null -ne $certCapture.Certificate) { $sslCert = $certCapture.Certificate }
+            elseif ($req.ServicePoint.Certificate) { $sslCert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 $req.ServicePoint.Certificate }
+        }
+        if ($null -ne $sslCert) {
+            $cert = $sslCert
             $exp = $cert.NotAfter
             $remaining = [math]::Floor(($exp - (Get-Date)).TotalDays)
             $res.SslDaysRemaining = [int]$remaining
@@ -287,6 +309,99 @@ function Invoke-SnmpGetUnified {
     }
 }
 
+# SNMPv3 の Walk で読む行数の上限 (Get-SnmpV3SubtreeRows が使う)。
+# 安全のための上限で、ふつうの機器ではここまで届かない。届いたときは debug.log に 1 行残す。
+# 以前は 200 行で止めていて、MAC アドレスを 200 個より多く覚えたスイッチでは、MAC アドレスの表やポートの表が
+# 途中までしか読めず、構成図の線に親のポートの通信量が出なかった (v2c には上限が無いのに v3 だけ止まっていた)。
+# 変更するときの注意: 1 行ごとに機器へ問い合わせるので、行数に比例して時間がかかる (LAN で 1 行数ミリ秒)。
+#   SNMPv3 の決まりでは、最初の問い合わせ (Discovery) から 150 秒ほど過ぎると機器に断られることがあるため、
+#   上限を大きくしすぎないこと。
+$script:SnmpV3WalkMaxRows = 20000
+
+function Get-SnmpV3SubtreeRows {
+    <#
+    .SYNOPSIS
+        SNMPv3 で、RootOid より下の項目を、1 行ずつ (GetNext を繰り返して) 読み取ります。
+    .DESCRIPTION
+        【初心者向けの簡単な解説】
+        SNMP の表 (ポートの一覧や MAC アドレスの表など) は、「この番号の次の項目をください」(GetNext) を
+        繰り返すと、端から順に 1 行ずつ読めます。これを Walk (歩くように順に読む) と呼びます。
+        v2c はライブラリの Walk をそのまま使えますが、このライブラリ (SharpSnmpLib 7.5) の Walk には
+        SNMPv3 の暗号化の部品を渡せる形が無いため、v3 だけはここで GetNext を繰り返します。
+    .PARAMETER RootOid
+        読み始める項目の番号 (Lextm.SharpSnmpLib.ObjectIdentifier)。この番号より下だけを読みます。
+    .PARAMETER PrivacyProvider
+        New-SnmpV3PrivacyProvider で作った暗号化の部品。Report は最初の問い合わせ (Discovery) の応答、
+        Registry は利用者の一覧 (UserRegistry) です。どれも呼び出し側で作って渡します。
+    .OUTPUTS
+        OID と Data を持つオブジェクトを 1 行ずつ返します (受け取る側の @(...) で配列になります)。
+        途中で問い合わせが失敗したとき (応答が無いなど) は例外にします。受け取る側の catch で受けてください。
+    .NOTES
+        【読み終わりの判定】次のどれかで止めます。
+          - 返ってきた番号が RootOid の下でなくなった (RootOid + "." で始まらない)
+            以前の Server.ps1 の写しは「.」を付けずに比べていたため、1.3.6.1.2.1.2.2.1.1 を読むときに、
+            別の列の 1.3.6.1.2.1.2.2.1.10 まで読み込んでいた。
+          - 表の終わり (EndOfMibView) が返ってきた
+          - 番号が前に進まない (同じ番号や、前の番号が返ってきた)。おかしな機器で止まらなくなるのを防ぐ
+          - 上限 ($script:SnmpV3WalkMaxRows 行) に届いた。理由を debug.log に残す
+        【なぜ 1 か所にまとめたか】Server.ps1 の $snmpHelpersScript と、このファイルの Invoke-SnmpWalkUnified の
+        両方が v3 の Walk を持っていて、以前は片方 (このファイル) がライブラリに無い呼び方をしていたため、
+        時間のかかる処理のスレッド群 (機器の詳細の SNMP 情報) で、v3 の機器の表が黙って空になっていた。
+        今は両方がこの関数を呼ぶので、読み方を直すときはここだけ直せばよい。
+    #>
+    param(
+        $Endpoint,
+        $RootOid,
+        [string]$User,
+        $PrivacyProvider,
+        $Report,
+        $Registry,
+        [int]$Timeout = 2000
+    )
+    $rootText = $RootOid.ToString()
+    $prefix = $rootText + "."
+    $currentOid = $RootOid
+    $count = 0
+    while ($true) {
+        if ($count -ge $script:SnmpV3WalkMaxRows) {
+            # 記録先 (debug.log) は system フォルダ。このファイルは system\modules\monitoring にあるので 2 つ上になる
+            $systemDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+            try { Write-ServerLog -message "SNMPv3 walk of $rootText stopped after $count rows (limit). The rest of the table was not read." -level "WARN" -baseDir $systemDir } catch {}
+            break
+        }
+        $variableList = New-Object Collections.Generic.List[Lextm.SharpSnmpLib.Variable]
+        $variableList.Add((New-Object Lextm.SharpSnmpLib.Variable $currentOid))
+        $msgId = [Lextm.SharpSnmpLib.Messaging.Messenger]::NextMessageId
+        $reqId = [Lextm.SharpSnmpLib.Messaging.Messenger]::NextRequestId
+        $request = New-Object Lextm.SharpSnmpLib.Messaging.GetNextRequestMessage (
+            [Lextm.SharpSnmpLib.VersionCode]::V3,
+            $msgId,
+            $reqId,
+            (New-Object Lextm.SharpSnmpLib.OctetString $User),
+            $variableList,
+            $PrivacyProvider,
+            $Report
+        )
+        $response = [Lextm.SharpSnmpLib.Messaging.SnmpMessageExtension]::GetResponse($request, $Timeout, $Endpoint, $Registry)
+        $resVars = [Lextm.SharpSnmpLib.Messaging.SnmpMessageExtension]::Variables($response)
+        if ($null -eq $resVars -or $resVars.Count -eq 0) { break }
+
+        $nextVar = $resVars[0]
+        $nextOid = $nextVar.Id
+        $nextText = $nextOid.ToString()
+        if (-not $nextText.StartsWith($prefix)) { break }
+        if ($null -ne $nextVar.Data -and $nextVar.Data.TypeCode -eq [Lextm.SharpSnmpLib.SnmpType]::EndOfMibView) { break }
+        if ($nextOid.CompareTo($currentOid) -le 0) { break }
+
+        [PSCustomObject]@{
+            OID  = $nextText
+            Data = $nextVar.Data.ToString()
+        }
+        $currentOid = $nextOid
+        $count++
+    }
+}
+
 function Invoke-SnmpWalkUnified {
     <#
     .SYNOPSIS
@@ -295,13 +410,17 @@ function Invoke-SnmpWalkUnified {
         OID と Data を持つオブジェクトの配列。失敗すると空の配列を返し、例外にはしません。
     .NOTES
         引数と認証の扱いは Invoke-SnmpGetUnified と同じです。v3 の設定を直すときは両方を直してください。
+        v3 で 1 行ずつ読む処理は Get-SnmpV3SubtreeRows にあります (読み終わりの判定や上限もそこ)。
         【返し方の注意 (Get と Walk の両方)】結果は「return $result.ToArray()」で、1 行ずつ返す形にしています。
         「return ,$result.ToArray()」(先頭にカンマ) に変えないでください。カンマを付けると配列がまるごと 1 個として返り、
         呼び出し側の @(...) が「全部の行をまとめた 1 件」になります。すると foreach で 1 行ずつ読めず、
         $row.Data が全部の値をつなげた文字列になって、通信量・MAC アドレス・隣接機器などの読み取りが壊れます
         (Server.ps1 の Invoke-DeviceWalk は @(...) で受けています)。
-        Server.ps1 の $snmpHelpersScript にも同じ名前の関数があり、今はそちらが使われています。
-        2 つの返し方をそろえておかないと、片方を消してまとめたときに壊れます。
+        【どちらの関数が動くか】Server.ps1 の $snmpHelpersScript にも同じ名前の関数があります。
+          - メインのスレッドと、Ping・SNMP などの見張りのスレッド: Server.ps1 の関数 (あとから作るので、こちらより優先される)
+          - 時間のかかる処理のスレッド群 ($asyncWorkerPool。機器の詳細の SNMP 情報など): この関数
+            (スレッド群の準備 ($iss) でモジュールとして読み込んだ関数は、同じ名前の写しより優先されるため)
+        どちらも動くので、2 つの返し方と v3 の扱いをそろえておくこと。
     #>
     param(
         [string]$IP,
@@ -344,25 +463,12 @@ function Invoke-SnmpWalkUnified {
             $registry = New-Object Lextm.SharpSnmpLib.Security.UserRegistry
             $registry.Add($userObj) | Out-Null
             
-            $vList = New-Object Collections.Generic.List[Lextm.SharpSnmpLib.Variable]
-            [Lextm.SharpSnmpLib.Messaging.Messenger]::Walk(
-                [Lextm.SharpSnmpLib.VersionCode]::V3,
-                $endpoint,
-                (New-Object Lextm.SharpSnmpLib.OctetString $User),
-                $rootOid,
-                $vList,
-                $Timeout,
-                [Lextm.SharpSnmpLib.Messaging.WalkMode]::WithinSubtree,
-                $privacyProvider,
-                $report
-            ) | Out-Null
-
+            # 以前はここで、暗号化の部品を渡す形の Messenger.Walk (引数 9 個) を呼んでいた。
+            # このライブラリ (SharpSnmpLib 7.5) にはその形が無く、毎回例外 → 下の catch で空の配列になり、
+            # v3 の機器の表 (ポート・経路・CPU など) が、エラーも出ずに空になっていた。
             $result = [System.Collections.Generic.List[PSCustomObject]]::new()
-            foreach ($v in $vList) {
-                $result.Add([PSCustomObject]@{
-                    OID  = $v.Id.ToString()
-                    Data = $v.Data.ToString()
-                })
+            foreach ($row in (Get-SnmpV3SubtreeRows -Endpoint $endpoint -RootOid $rootOid -User $User -PrivacyProvider $privacyProvider -Report $report -Registry $registry -Timeout $Timeout)) {
+                $result.Add($row)
             }
             return $result.ToArray()
         } else {
@@ -898,4 +1004,5 @@ function Get-UplinkTraffic {
     }
 }
 
-Export-ModuleMember -Function Initialize-SnmpLibrary, New-SnmpV3PrivacyProvider, Test-WebAndSslEndpoint, Invoke-SnmpGetUnified, Invoke-SnmpWalkUnified, Get-SnmpSystemInfoBulk, ConvertFrom-SnmpTrapPacket, Get-SnmpTrapDisplay, Get-PortRateMap, ConvertTo-MacKey, Get-FdbPortMap, Get-UplinkTraffic
+# Get-SnmpV3SubtreeRows は Server.ps1 の $snmpHelpersScript (モジュールの外) からも呼ぶので、外へ出す。外すと v3 の Walk が動かなくなる
+Export-ModuleMember -Function Initialize-SnmpLibrary, New-SnmpV3PrivacyProvider, Test-WebAndSslEndpoint, Invoke-SnmpGetUnified, Get-SnmpV3SubtreeRows, Invoke-SnmpWalkUnified, Get-SnmpSystemInfoBulk, ConvertFrom-SnmpTrapPacket, Get-SnmpTrapDisplay, Get-PortRateMap, ConvertTo-MacKey, Get-FdbPortMap, Get-UplinkTraffic

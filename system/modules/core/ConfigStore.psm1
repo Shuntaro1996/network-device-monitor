@@ -288,20 +288,30 @@ function Backup-ConfigSnapshot {
     }
 }
 
+# スナップショット (自動の控え) のファイル名の形。一覧 (Get-ConfigSnapshots) と復元 (Restore-ConfigSnapshot) の両方で使う
+# 例: devices_20261122_133328_123.json / config_20261122_133328_123.json
+# 変更するときの注意: 2 か所で同じ形を使うこと。一覧に出るのに復元できないファイルを作らないため
+$script:SnapshotFileNamePattern = '^(devices|config)_[A-Za-z0-9_.\-]+\.json$'
+
 function Get-ConfigSnapshots {
     <#
     .SYNOPSIS
         system/backups/ 配下に保存されているスナップショット一覧を取得します。
     .OUTPUTS
         新しい順の一覧 (fileName / type / createdAt / sizeBytes)。フォルダがないときや読めないときは空の配列。
+    .NOTES
+        一覧に出すのは、スナップショットの名前の形 ($script:SnapshotFileNamePattern) に合うファイルだけです。
+        同じフォルダには、NTP サーバーの設定を変える前の控え (ntp_server_backup.json。tools\Set-NtpServer.ps1 が作る) も
+        置かれます。以前は *.json をすべて一覧に出していたため、この控えが「システム設定」として一覧のいちばん上に出て、
+        「この時点に戻す」を押すと必ず失敗していました。
     #>
     param([string]$backupDir)
     if (-not (Test-Path $backupDir)) { return @() }
     try {
-        $files = Get-ChildItem -Path $backupDir -Filter "*.json" | Sort-Object Name -Descending
+        $files = Get-ChildItem -Path $backupDir -Filter "*.json" | Where-Object { $_.Name -match $script:SnapshotFileNamePattern } | Sort-Object Name -Descending
         $arr = @(
             foreach ($f in $files) {
-                $type = if ($f.Name.StartsWith("devices_")) { "devices" } elseif ($f.Name.StartsWith("config_")) { "config" } else { "other" }
+                $type = if ($f.Name.StartsWith("devices_")) { "devices" } else { "config" }
                 [PSCustomObject]@{
                     fileName  = $f.Name
                     type      = $type
@@ -316,25 +326,29 @@ function Get-ConfigSnapshots {
     }
 }
 
-function Restore-ConfigSnapshot {
+function Read-ConfigSnapshot {
     <#
     .SYNOPSIS
-        指定されたスナップショットから設定ファイルを復元します。
-        安全のため、復元直前の現行ファイルも直前スナップショットとして自動退避します。
+        スナップショットを読み、書き戻す前に中身を確かめられるように返します (ファイルは何も変えません)。
     .OUTPUTS
-        success が $true なら restoredFile と fromSnapshot を、$false なら error を持つハッシュテーブル。
+        success が $true なら次を持つハッシュテーブル:
+          bytes (ファイルのバイト列。書き戻しにそのまま使う)、data (JSON として読んだもの)、
+          targetFileName (戻す先: "devices.json" か "config.json")
+        $false なら error を持つハッシュテーブル。
     .NOTES
-        ファイルを書き戻すだけです。動作中の監視へ反映する処理は呼び出し側 (Server.ps1) にあります。
+        なぜ読むだけの関数を分けたのか: 機器一覧の控えは、書き戻す前に「登録できない行が無いか」を確かめたい
+        (Server.ps1 の Get-DeviceListProblems)。確かめずに書き戻すと、ファイルだけ控えの内容になり、
+        動作中の一覧と食い違ってしまう。Restore-ConfigSnapshot もこの関数で読むので、名前の確かめは 1 か所だけにある。
+        変更するときの注意: ファイル名の確かめ (フォルダの外を読ませない) を外さないこと。
     #>
     param(
         [string]$snapshotFileName,
-        [string]$backupDir,
-        [string]$targetDir
+        [string]$backupDir
     )
     # ファイル名に「..\」などを含めてバックアップフォルダの外のファイルを読み込ませないよう、名前の形式を限定する
     if ([string]::IsNullOrWhiteSpace($snapshotFileName) -or
         $snapshotFileName -ne [System.IO.Path]::GetFileName($snapshotFileName) -or
-        $snapshotFileName -notmatch '^(devices|config)_[A-Za-z0-9_.\-]+\.json$' -or
+        $snapshotFileName -notmatch $script:SnapshotFileNamePattern -or
         $snapshotFileName.Contains('..')) {
         return @{ success = $false; error = "Invalid snapshot file name: $snapshotFileName" }
     }
@@ -348,26 +362,53 @@ function Restore-ConfigSnapshot {
         return @{ success = $false; error = "Unknown snapshot type" }
     }
 
-    $destPath = Join-Path $targetDir $targetFileName
     try {
         # 同一ミリ秒でのバックアップ上書き競合を防ぐため、復元元のバイト列を先にメモリへ確保
         $sourceBytes = [System.IO.File]::ReadAllBytes($sourcePath)
-        # 壊れたスナップショットで現在の設定を上書きしないよう、JSON として読めることを先に確認する
-        try {
-            $null = ([System.Text.Encoding]::UTF8.GetString($sourceBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json -ErrorAction Stop)
-        }
-        catch {
-            return @{ success = $false; error = "Snapshot file is not valid JSON: $snapshotFileName" }
-        }
+    }
+    catch {
+        return @{ success = $false; error = $_.Exception.Message }
+    }
+    # 壊れたスナップショットで現在の設定を上書きしないよう、JSON として読めることを先に確認する
+    try {
+        $data = [System.Text.Encoding]::UTF8.GetString($sourceBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch {
+        return @{ success = $false; error = "Snapshot file is not valid JSON: $snapshotFileName" }
+    }
+    return @{ success = $true; bytes = $sourceBytes; data = $data; targetFileName = $targetFileName }
+}
+
+function Restore-ConfigSnapshot {
+    <#
+    .SYNOPSIS
+        指定されたスナップショットから設定ファイルを復元します。
+        安全のため、復元直前の現行ファイルも直前スナップショットとして自動退避します。
+    .OUTPUTS
+        success が $true なら restoredFile と fromSnapshot を、$false なら error を持つハッシュテーブル。
+    .NOTES
+        ファイルを書き戻すだけです。動作中の監視へ反映する処理は呼び出し側 (Server.ps1) にあります。
+        中身を確かめてから戻したいときは、先に Read-ConfigSnapshot で読んで確かめてから呼んでください。
+    #>
+    param(
+        [string]$snapshotFileName,
+        [string]$backupDir,
+        [string]$targetDir
+    )
+    $snap = Read-ConfigSnapshot -snapshotFileName $snapshotFileName -backupDir $backupDir
+    if (-not $snap.success) { return @{ success = $false; error = $snap.error } }
+
+    $destPath = Join-Path $targetDir $snap.targetFileName
+    try {
         # 復元前に現行ファイルを安全スナップショット退避
         if (Test-Path $destPath) {
             $null = Backup-ConfigSnapshot -targetFilePath $destPath -backupDir $backupDir
         }
-        [System.IO.File]::WriteAllBytes($destPath, $sourceBytes)
-        return @{ success = $true; restoredFile = $targetFileName; fromSnapshot = $snapshotFileName }
+        [System.IO.File]::WriteAllBytes($destPath, $snap.bytes)
+        return @{ success = $true; restoredFile = $snap.targetFileName; fromSnapshot = $snapshotFileName }
     } catch {
         return @{ success = $false; error = $_.Exception.Message }
     }
 }
 
-Export-ModuleMember -Function Save-DevicesJson, Backup-ConfigSnapshot, Get-ConfigSnapshots, Restore-ConfigSnapshot
+Export-ModuleMember -Function Save-DevicesJson, Backup-ConfigSnapshot, Get-ConfigSnapshots, Read-ConfigSnapshot, Restore-ConfigSnapshot

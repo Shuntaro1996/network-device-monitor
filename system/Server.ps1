@@ -44,6 +44,12 @@
 
 $ErrorActionPreference = "Continue"
 
+# SNMP モジュールは、入れたときの PowerShell (5.1 か 7) によって置き場所が違う。
+# どちらで入れても見つかるよう、両方の置き場所をこのプロセスの探し場所に加えてから読み込む (Prerequisites.psm1 の Add-UserModulePaths)。
+# 探し場所はこのプロセスの値なので、このあと作るスレッド (SNMP の問い合わせ) からも同じように見つかる
+Import-Module (Join-Path $PSScriptRoot "modules\core\Prerequisites.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+if (Get-Command Add-UserModulePaths -ErrorAction SilentlyContinue) { Add-UserModulePaths }
+
 Import-Module SNMP -DisableNameChecking -ErrorAction SilentlyContinue
 if (-not (Get-Module -Name SNMP)) {
     if (-not (Get-Module -ListAvailable -Name SNMP)) {
@@ -357,7 +363,8 @@ $deviceTableHelpersScript = {
     #   前の機器の MAC アドレスの記録や統計が残ると、IP の重なりと誤って知らせたり、前の機器の値が出たりする。
     # 例外: 統計 (Stats) だけは空にしない。統計には「障害の通知を送ったか」(OfflineNotified) が入っていて、
     #   消すと、取り込みの前に止まっていた機器が戻っても復旧の通知が送られなくなるため。
-    #   取り込み後に登録されなかった IP の統計の行は、記録の見守りのループ (Remove-UnregisteredDeviceRows) が片付ける。
+    #   残した統計を引き継ぐかどうかは、取り込みの処理 (Server.ps1 の Import-DeviceListToSyncHash) が決める:
+    #   IP と機器の名前が前と同じなら引き継ぎ、名前が違う機器や、取り込み後の一覧に無い IP の統計は消す。
     # 変更するときの注意: 呼び出す側で $syncHash.DevicesLock を取り、このあと必ず機器を登録し直すこと
     #   (履歴の器は Initialize-DeviceLog が作り直す)。残す表を増やすときは $keepTables に足すこと。
     function Clear-DeviceTables {
@@ -367,6 +374,40 @@ $deviceTableHelpersScript = {
             $table = $syncHash[$name]
             if ($null -ne $table) { $table.Clear() }
         }
+    }
+
+    # 機器の一覧と、機器ごとの表 ($syncHash.DeviceTableNames) の今の中身を写して返す。
+    # 目的: 一覧をまるごと入れ替える取り込みの途中で思わぬエラーが起きたとき、Restore-DeviceTables で元に戻すため
+    #   (取り込みは先に表を空にするので、戻さないと機器が全部消えたままになる)。
+    # 結果: @{ devices = 機器の IP の配列; tables = @{ 表の名前 = @{ IP = 値 } } }
+    # 写すのは表の行 (IP と値の組) だけで、値の中身 (統計の入れ物など) は同じものを指す。戻すと、取り込み前と同じ入れ物に戻る。
+    # 変更するときの注意: 呼び出す側で $syncHash.DevicesLock を取ってから呼ぶこと。キーは Get-SyncTableKeys で写すこと
+    #   (監視の処理が同時に書き込むため)
+    function Copy-DeviceTables {
+        $copy = @{ devices = @($syncHash.Devices); tables = @{} }
+        foreach ($name in @($syncHash.DeviceTableNames)) {
+            $table = $syncHash[$name]
+            if ($null -eq $table) { continue }
+            $rows = @{}
+            foreach ($key in @(Get-SyncTableKeys $table)) { $rows[$key] = $table[$key] }
+            $copy.tables[$name] = $rows
+        }
+        return $copy
+    }
+
+    # Copy-DeviceTables で写した中身に、機器の一覧と機器ごとの表を戻す。入力: Copy-DeviceTables の結果
+    # 取り込みの途中で増えた行 (新しい機器の行など) は消え、写したときの行だけになる
+    # 変更するときの注意: 呼び出す側で $syncHash.DevicesLock を取ってから呼ぶこと
+    function Restore-DeviceTables {
+        param($Copy)
+        foreach ($name in @($Copy.tables.Keys)) {
+            $table = $syncHash[$name]
+            if ($null -eq $table) { continue }
+            $table.Clear()
+            $rows = $Copy.tables[$name]
+            foreach ($key in @($rows.Keys)) { $table[$key] = $rows[$key] }
+        }
+        $syncHash.Devices = @($Copy.devices)
     }
 
     # 登録されていない IP の行を、機器ごとの表からすべて消す。結果: 消した IP の数
@@ -448,9 +489,22 @@ $syncHash.SslWarnDays = 30
 $syncHash.UiMode = "detail"
 $syncHash.BwThreshMbps = 10.0
 $syncHash.EnableParentSuppression = $true
-# 構成図のグループの枠を、利用者が手で決めた大きさ (グループ名 → @{ x; y; w; h })。
-# 空なら、すべての枠が「中の機器がちょうど収まる大きさ」に自動で決まる。中身の確かめ方は ConvertTo-GroupFrameTable を参照
-$syncHash.GroupFrames = @{}
+# 構成図のグループの枠を、利用者が手で決めた大きさ。@{ name; x; y; w; h } の配列 (グループ名ごとに 1 つ)。
+# 空なら、すべての枠が「中の機器がちょうど収まる大きさ」に自動で決まる。中身の確かめ方は ConvertTo-GroupFrameList を参照
+# なぜグループ名をキーにした表ではなく配列か: PowerShell の表 (@{}) は大文字と小文字を区別しないため、
+#   "Office" と "office" の枠が 1 つにまとまってしまう。配列なら、名前の大文字と小文字をそのまま保てる
+$syncHash.GroupFrames = @()
+# 構成図に載せる「IP アドレスのない機器」(スイッチングハブ・PoE ハブ) の一覧。
+#   形: @{ id; name; kind; group; connectedTo; memo; x; y } の配列。中身の確かめ方は ConvertTo-HubList を参照
+#   id は "hub_" + 16 けたの英数字 (形の確かめは PingEngine.psm1 の Test-HubId)。機器の親 (connectedTo) には IP の代わりにこの id を書く
+# なぜ機器の一覧 ($syncHash.Devices と機器ごとの表) と分けるのか:
+#   機器の一覧は、Ping・SNMP・記録・レポートなど、ほぼすべての処理が「IP アドレス」で機器を見分けている。
+#   IP のないハブを混ぜると、それらの処理をすべて「IP でない値」に備えて直す必要があり、見張りの処理を壊すおそれがある。
+#   別の一覧にすれば見張りの処理はそのままで、構成図と親子のつながり (親の障害による通知の抑止) だけがハブを知ればよい。
+# 保存先: config.json の hubs (New-ConfigSaveObject)。設定のバックアップと控えには一緒に入り、CSV の取り込みでは消えない。
+# 変更するときの注意: 書き換えるときは一覧を丸ごと作り直して入れ替えること (Set-HubList)。
+#   別スレッド (Ping のループ) が読んでいる最中に、項目を直接書き換えないため。
+$syncHash.Hubs = @()
 
 # 暗号化パスワードを復号する。別の Windows ユーザー (SYSTEM など) で起動して復号できないときは、暗号化された形のまま残す
 # (空にすると、次の保存でパスワードが消えてしまい、正しいユーザーで起動し直しても戻せなくなるため)
@@ -478,31 +532,45 @@ function Protect-SecretOrKeep([string]$value) {
 }
 
 # ─────────────────────────────────────────
-# 構成図のグループの枠の大きさ (画面や config.json から来た値) を確かめて、保存してよい形の表にする
+# 構成図のグループの枠の大きさ (画面や config.json から来た値) を確かめて、保存してよい形の一覧にする
 # 目的: 壊れた値や極端な値で、構成図が描けなくなったり、config.json が大きくなりすぎたりするのを防ぐ。
-# 入力: { "グループ名": { x, y, w, h }, ... } の形 (JSON から読んだオブジェクト、またはハッシュテーブル)
+# 入力: 次のどちらかの形 (JSON から読んだもの、またはハッシュテーブル)
+#       - 今の形 (配列): [{ name: "グループ名", x, y, w, h }, ...]   画面はこの形で送り、config.json にもこの形で書く
+#       - 前の形 (グループ名をキーにしたもの): { "グループ名": { x, y, w, h }, ... }   前の版で保存した config.json を読むため
 #       x, y は枠の左上の位置、w, h は幅と高さ。どれも構成図の座標 (画面の拡大縮小に関係しない値)
-# 結果: 正しい項目だけを入れたハッシュテーブル。正しくない項目は黙って捨てる (1 つの誤りで全部を失わないため)
+# 結果: 正しい項目だけを入れた @{ name; x; y; w; h } の配列。正しくない項目は黙って捨てる (1 つの誤りで全部を失わないため)
+#       同じ名前 (大文字と小文字まで同じ) が 2 つあるときは、最初の 1 つを使う
+# なぜ配列か: グループ名をキーにした JSON では、大文字と小文字だけが違う名前 ("Office" と "office") を
+#   PowerShell 5.1 の ConvertFrom-Json が「同じ名前が 2 つある」として読めず、要求も config.json も読めなくなる。
+#   また PowerShell の表 (@{}) は大文字と小文字を区別しないので、2 つの枠が 1 つにまとまってしまう。
 # なぜこの範囲か: 構成図の機器の位置は、ふつう数千の範囲に収まる。100 万を超える値は操作の誤りか壊れた値とみなす。
 #   グループ名は画面で入力できる長さより十分長い 100 文字まで、グループの数は 500 個までとする。
 # 【変更するときの注意】
-# - 画面 (app.js の saveGroupFrames) が送る形と合わせること。項目名を変えるときは両方を直す。
+# - 画面 (app.js の groupFramesToList / groupFramesFromServer) の形と合わせること。項目名を変えるときは両方を直す。
+# - 結果は「return ,配列」(先頭にカンマ) で返している。カンマを外すと、PowerShell が配列をばらして返し、
+#   1 つだけのときは配列でなくなり、空のときは $null になる (config.json に配列として書けなくなる)。
 # ─────────────────────────────────────────
-function ConvertTo-GroupFrameTable($rawFrames) {
-    $result = @{}
-    if ($null -eq $rawFrames) { return $result }
-    # ハッシュテーブルなら Keys、JSON から読んだオブジェクトなら PSObject.Properties で名前を取り出す
+function ConvertTo-GroupFrameList($rawFrames) {
+    $result = [System.Collections.Generic.List[object]]::new()
+    if ($null -eq $rawFrames) { return , $result.ToArray() }
+    # 名前と値の組に直す。今の形 (配列) は各項目の name、前の形は表のキーやオブジェクトの項目名が名前になる
     $entries = if ($rawFrames -is [System.Collections.IDictionary]) {
         @($rawFrames.Keys | ForEach-Object { @{ Name = [string]$_; Value = $rawFrames[$_] } })
+    }
+    elseif ($rawFrames -is [System.Collections.IEnumerable] -and $rawFrames -isnot [string]) {
+        @($rawFrames | ForEach-Object { if ($null -ne $_) { @{ Name = [string]$_.name; Value = $_ } } })
     }
     else {
         @($rawFrames.PSObject.Properties | ForEach-Object { @{ Name = [string]$_.Name; Value = $_.Value } })
     }
+    # 名前が同じかどうかは、大文字と小文字を区別して比べる (Ordinal)。"Office" と "office" は別のグループ
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($entry in $entries) {
         if ($result.Count -ge 500) { break }
         $name = $entry.Name
         $frame = $entry.Value
         if ([string]::IsNullOrEmpty($name) -or $name.Length -gt 100 -or $null -eq $frame) { continue }
+        if ($seen.Contains($name)) { continue }
         try {
             $x = [double]$frame.x; $y = [double]$frame.y; $w = [double]$frame.w; $h = [double]$frame.h
         }
@@ -513,10 +581,367 @@ function ConvertTo-GroupFrameTable($rawFrames) {
             if ([double]::IsNaN($v) -or [double]::IsInfinity($v) -or [math]::Abs($v) -gt 1000000) { $ok = $false }
         }
         if (-not $ok -or $w -le 0 -or $h -le 0) { continue }
+        [void]$seen.Add($name)
         # 小数点以下は 1 けたで十分 (見た目に差が出ない)。config.json を読みやすく保つため丸める
-        $result[$name] = @{ x = [math]::Round($x, 1); y = [math]::Round($y, 1); w = [math]::Round($w, 1); h = [math]::Round($h, 1) }
+        $result.Add(@{ name = $name; x = [math]::Round($x, 1); y = [math]::Round($y, 1); w = [math]::Round($w, 1); h = [math]::Round($h, 1) })
     }
-    return $result
+    return , $result.ToArray()
+}
+
+# ─────────────────────────────────────────
+# グループ名に使えない名前かどうかを確かめる
+# 入力: グループ名  結果: 使えない名前なら画面に出す理由の文、使える名前なら $null
+# なぜ使えない名前があるのか: 画面 (app.js) は、グループ名を JavaScript の「名前と値の表 (オブジェクト)」の名前として使う。
+#   "constructor" や "toString" などは、その表がもともと持っている名前と同じなので、グループの一覧を作るところで
+#   取り違えが起き、構成図が描けなくなる (エラーで枠が出ない)。登録の入口で断って、その名前が入らないようにする。
+# 大文字と小文字は区別する (-ccontains)。JavaScript の名前は区別されるので、"Constructor" は問題なく使える。
+# なぜここ (設定の読み込みより前) にあるのか: 起動時に config.json を読むとき、IP のない機器 (ハブ) のグループ名も
+#   この関数で確かめる (ConvertTo-HubList)。PowerShell は実行がたどり着いた所で関数を作るので、読み込みより前に置く必要がある。
+# 変更するときの注意:
+#   - 一覧は app.js の RESERVED_GROUP_NAMES と同じにすること (tests\BulkAction.Tests.ps1 が両方を比べる)。
+#   - 使う場所: 機器の登録・編集・一括登録・一括のグループ変更・並べ替え、取り込みの確認 (Get-DeviceRecordProblem)、
+#     IP のない機器 (ハブ) の読み込みと登録・編集 (ConvertTo-HubList / Get-HubRecordProblem)
+# ─────────────────────────────────────────
+function Get-GroupNameProblem([string]$name) {
+    $reserved = @('__proto__', 'constructor', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
+        'toLocaleString', 'toString', 'valueOf', '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__')
+    $trimmed = if ($null -eq $name) { "" } else { $name.Trim() }
+    if ($reserved -ccontains $trimmed) {
+        return "グループ名「$trimmed」は使えません (画面の内部で使う名前と同じため、構成図が描けなくなります)。別の名前にしてください。"
+    }
+    return $null
+}
+
+# ═════════════════════════════════════════
+# IP アドレスのない機器 (スイッチングハブ・PoE ハブ) の一覧を扱う関数
+# ═════════════════════════════════════════
+# 【初心者向けの簡単な解説】
+# 構成図に「通り道の機器」として載せる、IP アドレスを持たないハブの登録・確かめ・保存をまとめています。
+# ハブは Ping で見張らず、構成図に表示するのと、機器の親 (上流) として使うだけです。
+# 一覧は $syncHash.Hubs (上の説明を参照) にあり、config.json の hubs に保存します。
+# 使う場所: 起動時と設定の復元 (Import-ConfigToSyncHash)、ハブの API (api\Hubs.ps1)、
+#   機器の削除と IP の変更 (api\Devices.ps1。親として書かれた値を直す)、構成図の位置の保存 (api\Devices.ps1)
+# 項目:
+#   id          見分ける名前 ("hub_" + 16 けたの英数字。PingEngine.psm1 の Test-HubId)
+#   name        表示名 (1〜100 文字)
+#   kind        種類。"switch" (スイッチングハブ)・"poe" (PoE ハブ)・"poeplus" (PoE+ ハブ)。Test-HubKind で確かめる
+#   ports       ポート数 (1〜256)。$null なら数を決めていない (つなげる数に上限なし)
+#   group       構成図のグループ (機器と同じ決まり。使えない名前は Get-GroupNameProblem)
+#   connectedTo 親 (上流) の機器。IP アドレスかハブの id を「,」区切りで 2 つまで (機器の connectedTo と同じ形)
+#   memo        メモ (500 文字まで。置き場所や型番など)
+#   x, y        構成図の位置 (まだ置いていなければ $null)
+# 【ポートの数え方】ケーブル 1 本がポートを 1 つ使うとみなし、「上の機器への線 (このハブの親の数)」と
+#   「下の機器やハブからの線 (このハブを親にしているものの数)」を足す (Get-HubPortsUsed)。一時停止中の機器も、
+#   ケーブルはつながっているので数える。ポート数を決めたハブには、この数を超えて線をつなげない
+#   (ハブの登録・編集、機器の登録・編集、構成図のリンク追加。CSV やバックアップの取り込みは止めずに受け入れ、画面で知らせる)。
+# 【変更するときの注意】項目を増やすときは、ConvertTo-HubList・New-HubRecord・Get-HubRecordProblem と、
+#   画面 (app.js の hubToTopologyItem・ハブの登録フォーム) を合わせて直すこと。
+#   種類を増やすときは Test-HubKind と、画面の HUB_KIND_LABELS・index.html の選択肢を合わせて直すこと。
+
+# ハブの種類の名前が正しいかを返す。大文字と小文字は区別する (画面が送るのは小文字だけ)
+function Test-HubKind([string]$kind) {
+    return (@('switch', 'poe', 'poeplus') -ccontains $kind)
+}
+
+# ポート数の値を確かめる。1〜256 の整数なら [int] で、空や正しくない値なら $null (「数を決めていない」扱い) を返す
+# なぜ 256 までか: ふつうのハブは 4〜48 ポート。桁の打ち間違い (8 → 800 など) を受け付けないため
+# 小数 (8.5 など) や文字は正しくない値とする
+function ConvertTo-HubPortCount($value) {
+    if ($null -eq $value) { return $null }
+    $text = ([string]$value).Trim()
+    if ($text -eq '') { return $null }
+    $n = 0
+    if (-not [int]::TryParse($text, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) { return $null }
+    if ($n -lt 1 -or $n -gt 256) { return $null }
+    return $n
+}
+
+# 親の一覧の文字 ("10.0.0.1, hub_...") を、空の値と重なりを除いた配列にする。順番はそのまま。
+# 結果は「return ,配列」で返す (呼ぶ側で @() に包まないこと。包むと配列の中に配列が入る)
+function Split-HubParentList([string]$text) {
+    $list = [System.Collections.Generic.List[string]]::new()
+    foreach ($p in ([string]$text).Split(',')) {
+        $t = $p.Trim()
+        if ($t -and -not $list.Contains($t)) { $list.Add($t) }
+    }
+    return , $list.ToArray()
+}
+
+# 構成図の位置の値を確かめる。数で、極端でなければ小数 1 けたに丸めて返す。そうでなければ $null (「まだ置いていない」扱い)
+# なぜ必要か: 壊れた値 (文字や無限大) が入ると、構成図の描画がその機器で止まるため。範囲は ConvertTo-GroupFrameList と同じ。
+function ConvertTo-HubCoordinate($value) {
+    if ($null -eq $value) { return $null }
+    $d = 0.0
+    if (-not [double]::TryParse([string]$value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$d)) { return $null }
+    if ([double]::IsNaN($d) -or [double]::IsInfinity($d) -or [math]::Abs($d) -gt 1000000) { return $null }
+    return [math]::Round($d, 1)
+}
+
+# ─────────────────────────────────────────
+# ハブの一覧 (config.json やバックアップから読んだもの) を確かめて、保存してよい形にする
+# 目的: 手で書き換えた config.json や古いバックアップの壊れた値で、構成図が描けなくなったり起動が止まったりするのを防ぐ。
+# 入力: JSON から読んだ配列 (1 件だけのオブジェクトでもよい)
+# 結果: 正しい項目だけを @{ ... } にした配列。正しくない項目は黙って捨てる (1 件の誤りで全部を失わないため)
+#   - id の形が違うもの・名前が空のもの・同じ id の 2 件目は捨てる。201 件目からは捨てる (構成図が重くなりすぎないため)
+#   - 名前の改行などの目に見えない文字は空白にする。名前は 100 文字、メモは 500 文字で切る。種類が分からなければ "switch" にする
+#   - ポート数が 1〜256 の整数でなければ「数を決めていない ($null)」にする。つながっている数より少なくても直さない
+#     (どの線を外すかは利用者にしか決められないため。画面が「ポート数を超えています」と知らせる)
+#   - 使えないグループ名や長すぎるグループ名は「グループなし」にする
+#   - 親は IP アドレスかハブの id の形のものだけを、2 つまで残す。自分自身は外す。
+#     登録されているかどうかは確かめない (起動時は機器の一覧より先に設定を読むため)。
+#     画面と見張りの処理は、見つからない親を無視する
+# 【変更するときの注意】結果は「return ,配列」で返す (ConvertTo-GroupFrameList と同じ理由)
+# ─────────────────────────────────────────
+function ConvertTo-HubList($rawHubs) {
+    $ipv4Regex = '^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$'
+    $result = [System.Collections.Generic.List[object]]::new()
+    if ($null -eq $rawHubs) { return , $result.ToArray() }
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($h in @($rawHubs)) {
+        if ($result.Count -ge 200) { break }
+        if ($null -eq $h) { continue }
+        $id = ([string]$h.id).Trim()
+        if (-not (Test-HubId $id) -or $seen.Contains($id)) { continue }
+        # 改行などの目に見えない文字は空白に置き換える (登録の API は断るが、手で書き換えたファイルには入りうるため)
+        $name = (([string]$h.name) -replace '[\x00-\x1f\x7f]', ' ').Trim()
+        if ($name.Length -eq 0) { continue }
+        if ($name.Length -gt 100) { $name = $name.Substring(0, 100) }
+        $kind = [string]$h.kind
+        if (-not (Test-HubKind $kind)) { $kind = 'switch' }
+        $group = ([string]$h.group).Trim()
+        if ($group.Length -gt 100 -or (Get-GroupNameProblem $group)) { $group = '' }
+        $memo = [string]$h.memo
+        if ($memo.Length -gt 500) { $memo = $memo.Substring(0, 500) }
+        $parents = [System.Collections.Generic.List[string]]::new()
+        foreach ($p in (Split-HubParentList ([string]$h.connectedTo))) {
+            if ($parents.Count -ge 2) { break }
+            if ($p -ne $id -and ($p -match $ipv4Regex -or (Test-HubId $p))) { $parents.Add($p) }
+        }
+        [void]$seen.Add($id)
+        $result.Add(@{
+                id          = $id
+                name        = $name
+                kind        = $kind
+                ports       = ConvertTo-HubPortCount $h.ports
+                group       = $group
+                connectedTo = ($parents -join ',')
+                memo        = $memo
+                x           = ConvertTo-HubCoordinate $h.x
+                y           = ConvertTo-HubCoordinate $h.y
+            })
+    }
+    return , $result.ToArray()
+}
+
+# ─────────────────────────────────────────
+# 親をたどって自分に戻ってくるか (親子のつながりが輪になるか) を調べる
+# 入力: SelfId = 自分 (ハブの id)、ParentIds = これから設定する親の一覧
+# 結果: 輪になるなら $true
+# たどり方: ハブなら $syncHash.Hubs の connectedTo、機器なら $syncHash.ConnectedTo を、その親としてたどる。
+#   一度たどったものは覚えておき、二度たどらない (すでに輪になっている古いつながりがあっても止まらないように)。
+# なぜ断るのか: 輪になると「どれがいちばん上か」が決まらず、止まった場所の推定や階層ツリー整列の結果がおかしくなるため。
+# ─────────────────────────────────────────
+function Test-TopologyParentLoop {
+    param([string]$SelfId, [string[]]$ParentIds)
+    $hubMap = @{}
+    foreach ($h in @($syncHash.Hubs)) { if ($null -ne $h) { $hubMap[[string]$h.id] = $h } }
+    $visited = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $queue = [System.Collections.Generic.Queue[string]]::new()
+    foreach ($p in @($ParentIds)) { if ($p) { $queue.Enqueue([string]$p) } }
+    while ($queue.Count -gt 0) {
+        $id = $queue.Dequeue()
+        if ($id -ceq $SelfId) { return $true }
+        if (-not $visited.Add($id)) { continue }
+        $parentText = if ($hubMap.ContainsKey($id)) { [string]$hubMap[$id].connectedTo }
+        elseif ($syncHash.ConnectedTo.ContainsKey($id)) { [string]$syncHash.ConnectedTo[$id] }
+        else { '' }
+        foreach ($p in (Split-HubParentList $parentText)) { $queue.Enqueue($p) }
+    }
+    return $false
+}
+
+# ─────────────────────────────────────────
+# ハブのポートを、いくつ使っているかを数える
+# 入力: HubId = ハブの id、ExcludeId = 数えない機器かハブ (いまつなぎ直そうとしているもの。無ければ "")、
+#       ParentCount = このハブの親 (上の機器への線) の数。省略すると今の登録の数を使う (編集で親を変えるときは新しい数を渡す)
+# 結果: 使っているポートの数 = 上の機器への線の数 + このハブを親にしている機器とハブの数
+# なぜ ExcludeId があるのか: 機器の編集では、その機器が前からこのハブにつながっていることがある。
+#   そのまま数えると、つなぎ直さないだけの編集でも「1 本増える」と数えてしまい、満杯のハブの下の機器を編集できなくなる
+# ─────────────────────────────────────────
+function Get-HubPortsUsed {
+    param([string]$HubId, [string]$ExcludeId = '', $ParentCount = $null)
+    $count = 0
+    foreach ($ip in @($syncHash.Devices)) {
+        if ($ExcludeId -and $ip -ceq $ExcludeId) { continue }
+        if ((Split-HubParentList ([string]$syncHash.ConnectedTo[$ip])) -ccontains $HubId) { $count++ }
+    }
+    $self = $null
+    foreach ($h in @($syncHash.Hubs)) {
+        if ($null -eq $h) { continue }
+        if ([string]$h.id -ceq $HubId) { $self = $h }
+        if ($ExcludeId -and [string]$h.id -ceq $ExcludeId) { continue }
+        if ((Split-HubParentList ([string]$h.connectedTo)) -ccontains $HubId) { $count++ }
+    }
+    if ($null -ne $ParentCount) { $count += [int]$ParentCount }
+    elseif ($null -ne $self) { $count += (Split-HubParentList ([string]$self.connectedTo)).Count }
+    return $count
+}
+
+# ─────────────────────────────────────────
+# 機器かハブ (ChildId) の親を NewParentIds にしたとき、親のハブのポートに空きがあるかを確かめる
+# 入力: ChildId = つなぐ機器の IP かハブの id (新しく登録するときは "")、NewParentIds = 新しい親の一覧
+# 結果: 空きの無いハブがあれば画面に出す理由の文、無ければ $null
+# ポート数を決めていないハブ (ports が $null) と、ハブでない親 (IP のある機器) は確かめない
+# 使う場所: 機器の登録・編集 (api\Devices.ps1)、ハブの登録・編集 (Get-HubRecordProblem)
+#   構成図のリンク追加も、この 2 つの API を通るので、ここで止まる
+# ─────────────────────────────────────────
+function Get-HubPortProblem {
+    param([string]$ChildId, [string[]]$NewParentIds)
+    foreach ($p in @($NewParentIds)) {
+        if (-not (Test-HubId $p)) { continue }
+        $hub = @($syncHash.Hubs | Where-Object { $null -ne $_ -and [string]$_.id -ceq $p })[0]
+        if ($null -eq $hub -or $null -eq $hub.ports) { continue }
+        $used = Get-HubPortsUsed -HubId $p -ExcludeId $ChildId
+        if ($used + 1 -gt [int]$hub.ports) {
+            return "「$($hub.name)」のポートに空きがありません ($($hub.ports) ポートのうち $used ポートを使っています)。ほかの線を外すか、ハブのポート数を見直してください"
+        }
+    }
+    return $null
+}
+
+# ─────────────────────────────────────────
+# 画面から届いたハブ 1 台分 (登録・編集) に、登録できない値が入っていないかを確かめる
+# 入力: Payload = { name, kind, ports, group, connectedTo, memo }、SelfId = 編集のときは自分の id (新しく登録するときは "")
+# 結果: 問題があれば画面に出す理由の文、無ければ $null
+# ConvertTo-HubList (読み込み) と違って、値を黙って直さずに理由を返す。利用者が入力を直せるようにするため。
+# 親は、登録済みの機器の IP か、登録済みのハブの id でなければ断る (消された機器を親にしないため)。
+# ポート数: 空なら「決めていない」。決めるときは、このハブにつながっている数 (上と下の線の合計) 以上にすること。
+#   親にしたハブのポートに空きがなければ断る (Get-HubPortProblem)。
+# ─────────────────────────────────────────
+function Get-HubRecordProblem {
+    param($Payload, [string]$SelfId = '')
+    if ($null -eq $Payload) { return "送られた内容が読めません" }
+    $name = ([string]$Payload.name).Trim()
+    if (-not $name) { return "名前を入れてください" }
+    if ($name.Length -gt 100) { return "名前は 100 文字までにしてください" }
+    # 改行などの目に見えない文字は断る (操作履歴 audit.log の 1 行が途中で切れて、読み取れなくなるため)
+    if ($name -match '[\x00-\x1f\x7f]') { return "名前に改行などの文字は使えません" }
+    if (-not (Test-HubKind ([string]$Payload.kind))) { return "種類は「スイッチングハブ」「PoE ハブ」「PoE+ ハブ」から選んでください" }
+    # ポート数は、空 (決めない) か 1〜256 の整数。送られた値が数として読めないときは、黙って「決めない」にせず断る
+    $portsGiven = ($null -ne $Payload.ports -and ([string]$Payload.ports).Trim() -ne '')
+    $ports = ConvertTo-HubPortCount $Payload.ports
+    if ($portsGiven -and $null -eq $ports) { return "ポート数は 1〜256 の数で入れてください (決めないときは空にします)" }
+    $group = ([string]$Payload.group).Trim()
+    if ($group.Length -gt 100) { return "グループ名は 100 文字までにしてください" }
+    $groupProblem = Get-GroupNameProblem $group
+    if ($groupProblem) { return $groupProblem }
+    if (([string]$Payload.memo).Length -gt 500) { return "メモは 500 文字までにしてください" }
+
+    $parents = Split-HubParentList ([string]$Payload.connectedTo)
+    if ($parents.Count -gt 2) { return "親の機器は 2 つまでにしてください" }
+    $hubIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($h in @($syncHash.Hubs)) { if ($null -ne $h) { [void]$hubIds.Add([string]$h.id) } }
+    foreach ($p in $parents) {
+        if ($SelfId -and $p -ceq $SelfId) { return "自分自身を親にはできません" }
+        if (-not (@($syncHash.Devices) -contains $p) -and -not $hubIds.Contains($p)) {
+            $shown = if ($p.Length -gt 40) { $p.Substring(0, 40) + "…" } else { $p }
+            return "親の機器「$shown」が見つかりません (消された可能性があります)。画面を開き直してから選び直してください"
+        }
+    }
+    if ($SelfId -and (Test-TopologyParentLoop -SelfId $SelfId -ParentIds $parents)) {
+        return "親子のつながりが輪になるため、この親は選べません (この機器の下にある機器を親にしようとしています)"
+    }
+    # このハブ自身のポート: 上の機器への線 (新しい親の数) と、下につながっている数の合計が、ポート数を超えないこと
+    # (新しく登録するハブには、まだ下につながっているものは無い)
+    if ($null -ne $ports) {
+        $used = if ($SelfId) { Get-HubPortsUsed -HubId $SelfId -ParentCount $parents.Count } else { $parents.Count }
+        if ($used -gt $ports) {
+            return "ポート数 ($ports) が、このハブにつながっている線の数 ($used) より少なくなっています。先に構成図で線を外すか、ポート数を増やしてください"
+        }
+    }
+    # 親にしたハブのポートに空きがあること
+    $parentPortProblem = Get-HubPortProblem -ChildId $SelfId -NewParentIds $parents
+    if ($parentPortProblem) { return $parentPortProblem }
+    return $null
+}
+
+# 画面から届いた内容で、保存する形のハブ 1 台分を作る。値の確かめは先に Get-HubRecordProblem で済ませておくこと
+# 入力: Payload、Id (新しく登録するときは New-HubId で作った値)、X / Y (編集のときは今の位置を引き継ぐ)
+function New-HubRecord {
+    param($Payload, [string]$Id, $X = $null, $Y = $null)
+    return @{
+        id          = $Id
+        name        = ([string]$Payload.name).Trim()
+        kind        = [string]$Payload.kind
+        ports       = ConvertTo-HubPortCount $Payload.ports   # 空なら $null (ポート数を決めていない)
+        group       = ([string]$Payload.group).Trim()
+        connectedTo = ((Split-HubParentList ([string]$Payload.connectedTo)) -join ',')
+        memo        = [string]$Payload.memo
+        x           = ConvertTo-HubCoordinate $X
+        y           = ConvertTo-HubCoordinate $Y
+    }
+}
+
+# 新しいハブの id を作る。"hub_" + 16 けたの英数字 (Guid の一部)。今の一覧と重ならないものを返す
+function New-HubId {
+    $existing = @($syncHash.Hubs | ForEach-Object { [string]$_.id })
+    do { $id = "hub_" + [Guid]::NewGuid().ToString('N').Substring(0, 16) } while ($existing -contains $id)
+    return $id
+}
+
+# ─────────────────────────────────────────
+# ハブの一覧を入れ替えて、config.json に保存する
+# 入力: Hubs = 新しい一覧 (配列)  結果: 保存できたら $true、できなければ $false
+#   保存できなくても、動作中の一覧は新しいままにする (画面の表示と合わせるため)。再起動すると元に戻るので、呼ぶ側で利用者に知らせること
+# なぜ一覧を丸ごと入れ替えるのか: Ping のループ (別スレッド) が同じ一覧を読んでいるため。
+#   項目を直接書き換えると、読んでいる途中の値が半分だけ変わることがある。入れ替えなら、読む側は古いか新しいかのどちらかを見る
+# ─────────────────────────────────────────
+function Set-HubList {
+    param($Hubs)
+    $syncHash.Hubs = @($Hubs | Where-Object { $null -ne $_ })
+    try {
+        Save-ConfigJsonSafely (New-ConfigSaveObject)
+        return $true
+    }
+    catch {
+        Write-Host "Failed to save hubs to config.json: $_" -ForegroundColor Red
+        try { [System.IO.File]::AppendAllText((Join-Path $PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Failed to save hubs to config.json: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {}
+        return $false
+    }
+}
+
+# ─────────────────────────────────────────
+# ハブの親 (connectedTo) に書かれた値を、まとめて消す・付け替える
+# 使う場所: 機器の削除 (消した機器を親にしていたハブから外す)、機器の IP の変更 (新しい IP に付け替える)、
+#   ハブの削除 (消したハブを親にしていたハブから外す)
+# 入力: Map = 古い値 → 新しい値 の表。新しい値が "" なら消す
+# 結果: どれかのハブを直したら、一覧を入れ替えて保存し $true を返す。直すものが無ければ何もせず $false
+# 機器の親 ($syncHash.ConnectedTo) は直さない。機器の側は、それぞれの処理 (api\Devices.ps1 / api\Hubs.ps1) が直す
+# ─────────────────────────────────────────
+function Update-HubParentReferences {
+    param([hashtable]$Map)
+    $changed = $false
+    $newList = foreach ($h in @($syncHash.Hubs)) {
+        if ($null -eq $h) { continue }
+        $parents = Split-HubParentList ([string]$h.connectedTo)
+        $updated = [System.Collections.Generic.List[string]]::new()
+        foreach ($p in $parents) {
+            $v = if ($Map.ContainsKey($p)) { [string]$Map[$p] } else { $p }
+            if ($v -and $v -ne $h.id -and -not $updated.Contains($v)) { $updated.Add($v) }
+        }
+        $newText = $updated -join ','
+        if ($newText -ne [string]$h.connectedTo) {
+            $changed = $true
+            $copy = @{}
+            foreach ($k in $h.Keys) { $copy[$k] = $h[$k] }
+            $copy.connectedTo = $newText
+            $copy
+        }
+        else { $h }
+    }
+    if (-not $changed) { return $false }
+    $null = Set-HubList -Hubs @($newList)
+    return $true
 }
 
 # config.json の内容を $syncHash へ反映する (起動時とスナップショット復元時の共通処理)
@@ -559,7 +984,9 @@ if ($null -ne $savedConfig.sslWarnDays) { $syncHash.SslWarnDays = [int]$savedCon
     if ($null -ne $savedConfig.uiMode) { $syncHash.UiMode = [string]$savedConfig.uiMode }
     if ($null -ne $savedConfig.bwThreshMbps) { $syncHash.BwThreshMbps = [double]$savedConfig.bwThreshMbps }
     if ($null -ne $savedConfig.enableParentSuppression) { $syncHash.EnableParentSuppression = [bool]$savedConfig.enableParentSuppression }
-    if ($null -ne $savedConfig.groupFrames) { $syncHash.GroupFrames = ConvertTo-GroupFrameTable $savedConfig.groupFrames }
+    if ($null -ne $savedConfig.groupFrames) { $syncHash.GroupFrames = ConvertTo-GroupFrameList $savedConfig.groupFrames }
+    # IP のない機器 (ハブ)。項目が無い古い設定やバックアップを読んだときは、今の一覧をそのまま残す (ほかの項目と同じ決まり)
+    if ($null -ne $savedConfig.hubs) { $syncHash.Hubs = ConvertTo-HubList $savedConfig.hubs }
     if ($null -ne $savedConfig.autoShutdownOnDisconnect) {
         $syncHash.AutoShutdownOnDisconnect = [bool]$savedConfig.autoShutdownOnDisconnect
         # ファイルに書かれていた値を覚えておく (保存のたびに消えないように。環境変数で一時的に変えた値は保存しない)
@@ -619,7 +1046,11 @@ if (Test-Path -LiteralPath $syncHash.BackupDir) {
 # 【変更するときの注意】
 # - パスワードの暗号化はここで行う。設定の保存と一括復元のどちらから来ても、平文でファイルに書かないため。
 #   暗号化できないときは例外になり、ファイルには触らない。
-# - Out-File と Move-Item の -ErrorAction Stop は消さないこと。消すと失敗しても例外にならず、成功に見える。
+# - Move-Item の -ErrorAction Stop は消さないこと。消すと失敗しても例外にならず、成功に見える。
+# - 書き出しは [System.IO.File]::WriteAllText と [System.Text.Encoding]::UTF8 (先頭に目印 BOM の付く UTF-8) で行う。
+#   以前の Out-File -Encoding UTF8 は、5.1 では目印が付き、PowerShell 7 では付かないため、
+#   起動した PowerShell によってファイルの形が変わっていた (機器の一覧の保存 Save-DevicesJson と同じ書き方にそろえた)。
+#   WriteAllText は失敗すると例外になるので、失敗が成功に見えることはない。
 function Save-ConfigJsonSafely($configData, [switch]$AlwaysSnapshot) {
     # 起動時に config.json を読めなかったときは、読めなかっただけの正しいファイルを上書きしないよう保存しない
     if ($syncHash.ConfigLoadFailed) {
@@ -638,7 +1069,7 @@ function Save-ConfigJsonSafely($configData, [switch]$AlwaysSnapshot) {
     }
 $tmpFile = "$configFileJson.$([Guid]::NewGuid().ToString('N')).tmp"
     try {
-        $configData | ConvertTo-Json -Depth 5 | Out-File -FilePath $tmpFile -Encoding UTF8 -ErrorAction Stop
+        [System.IO.File]::WriteAllText($tmpFile, ($configData | ConvertTo-Json -Depth 5), [System.Text.Encoding]::UTF8)
         Move-Item -LiteralPath $tmpFile -Destination $configFileJson -Force -ErrorAction Stop
     }
     finally {
@@ -692,6 +1123,7 @@ function New-ConfigSaveObject {
         bwThreshMbps             = $syncHash.BwThreshMbps
         enableParentSuppression  = $syncHash.EnableParentSuppression
         groupFrames              = $syncHash.GroupFrames
+        hubs                     = @($syncHash.Hubs)   # IP のない機器 (ハブ)。@() は 0 件・1 件でも配列として書くため
     }
     # 画面に項目がない無人運用の設定は、config.json に書かれていた値をそのまま保つ
     # (以前は保存のたびに消え、次の再起動で「ブラウザを閉じたら終了」に戻っていた)
@@ -914,28 +1346,50 @@ function Test-WebAndSslEndpoint {
         
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     try {
-        if (-not ("TrustAllCertsPolicy" -as [type])) {
+        # 【証明書の受け取り役 (NdmCertCapture)】
+        # 目的: 接続のときに相手から届いた証明書を覚えておき、あとで期限を読む。自己署名証明書も受け入れる (検証はしない)。
+        # なぜ必要か: PowerShell 7 (.NET の新しい版) では、接続のあとに $req.ServicePoint.Certificate を読んでも
+        #   常に空になり、証明書の期限が出なかった。接続のときの確認の呼び出し (ServerCertificateValidationCallback) には
+        #   7 でも 5.1 でも証明書が渡されるので、そこで受け取る。
+        # なぜ C# で書くのか: PowerShell のスクリプトブロックを確認の呼び出しに使うと、別スレッドで呼ばれたときに止まることがある。
+        #   C# のクラスなら、どのスレッドから呼ばれても動く。
+        # 変更するときの注意: 同じクラスを SnmpService.psm1 の Test-WebAndSslEndpoint でも定義している。
+        #   同じプロセスで中身の違う同じ名前のクラスは作れないので、2 か所の C# の文は同じにすること
+        #   (tests\SslCertificate.Tests.ps1 が同じであることを確かめる)
+        if (-not ("NdmCertCapture" -as [type])) {
             Add-Type -TypeDefinition @"
-using System.Net;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
-public static class TrustAllCertsPolicy {
-    public static RemoteCertificateValidationCallback Callback = delegate(object s, X509Certificate c, X509Chain ch, SslPolicyErrors e) { return true; };
+public class NdmCertCapture {
+    public X509Certificate2 Certificate;
+    public bool Accept(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors) {
+        if (certificate != null) { Certificate = new X509Certificate2(certificate); }
+        return true;
+    }
+    public RemoteCertificateValidationCallback GetCallback() { return Accept; }
 }
 "@ -ErrorAction SilentlyContinue
         }
+        $certCapture = New-Object NdmCertCapture
         $req = [System.Net.HttpWebRequest]::Create($url)
         $req.Timeout = $timeoutMs
         $req.AllowAutoRedirect = $true
-        $req.ServerCertificateValidationCallback = [TrustAllCertsPolicy]::Callback # Accept self-signed for inspection (Runspace-safe C# delegate)
+        $req.ServerCertificateValidationCallback = $certCapture.GetCallback() # 自己署名証明書も許可し、届いた証明書を覚える
         $resp = $req.GetResponse()
         $sw.Stop()
         $res.Success = $true
         $res.StatusCode = [int]$resp.StatusCode
         $res.ResponseTimeMs = [int]$sw.ElapsedMilliseconds
 
-        if ($url.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase) -and $req.ServicePoint.Certificate) {
-            $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($req.ServicePoint.Certificate)
+        # 期限を読む証明書: 受け取り役が覚えたもの。無いときは ServicePoint のもの (5.1 で前の接続を使い回したときは、
+        #   確認の呼び出しが起きず受け取り役が空になるが、ServicePoint には証明書が残っている)
+        $sslCert = $null
+        if ($url.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
+            if ($null -ne $certCapture.Certificate) { $sslCert = $certCapture.Certificate }
+            elseif ($req.ServicePoint.Certificate) { $sslCert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($req.ServicePoint.Certificate) }
+        }
+        if ($null -ne $sslCert) {
+            $cert = $sslCert
             $exp = $cert.NotAfter
             $remaining = [math]::Floor(($exp - (Get-Date)).TotalDays)
             $res.SslDaysRemaining = [int]$remaining
@@ -1072,6 +1526,151 @@ function Set-DeviceRecordInSyncHash($d) {
     return $ip
 }
 
+# ─────────────────────────────────────────
+# 取り込むファイルの機器 1 台分に、登録できない値が入っていないかを確かめる
+# 入力: 機器 1 台分 (JSON から読んだもの)  結果: 問題があれば理由の文、無ければ $null
+# 確かめること: IP アドレスがあり形が正しいこと、ポート番号が数であること、グループ名が使える名前であること。
+#   どれも Set-DeviceRecordInSyncHash で読み込むときに例外になったり (ポート番号)、画面が壊れたり (グループ名) するもの。
+# なぜ先に確かめるのか: 一覧の取り込みは、今の機器の一覧を空にしてから入れ直す。途中の行で例外になると、
+#   以前はそこで止まり、機器が 1 台も無い状態になって監視が止まり、次の保存で空の devices.json が書かれていた。
+# 変更するときの注意: Set-DeviceRecordInSyncHash で例外になりうる変換 ([int] など) を足したら、ここにも確かめを足すこと
+# ─────────────────────────────────────────
+function Get-DeviceRecordProblem($d) {
+    $ipRegex = '^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$'
+    $ip = ([string]$d.ip).Trim()
+    if ([string]::IsNullOrWhiteSpace($ip)) { return "IP アドレスがありません" }
+    if ($ip -notmatch $ipRegex) { return "IP アドレスの形が正しくありません" }
+    if ($null -ne $d.port) {
+        try { $null = [int]$d.port }
+        catch {
+            # 理由の文に入れる値は 40 文字までにする (長い値で、画面の知らせが読めなくなるのを防ぐ)
+            $shown = [string]$d.port
+            if ($shown.Length -gt 40) { $shown = $shown.Substring(0, 40) + "…" }
+            return "ポート番号「$shown」が数ではありません"
+        }
+    }
+    if ($null -ne $d.group) {
+        $groupProblem = Get-GroupNameProblem ([string]$d.group)
+        if ($groupProblem) { return $groupProblem }
+    }
+    return $null
+}
+
+# 取り込む機器の一覧から、問題のある行をすべて探す
+# 入力: 機器の一覧 (配列)  結果: 問題のある行の配列。1 件ずつ @{ row = 何番目か (1 から); ip = その行の IP; reason = 理由 }
+# 中身が空 ($null) の行は数えるが、問題にはしない (書き出しの形によって紛れ込むことがあり、取り込みでも読み飛ばすため)
+function Get-DeviceListProblems($items) {
+    $problems = [System.Collections.Generic.List[object]]::new()
+    $rowNo = 0
+    foreach ($item in @($items)) {
+        $rowNo++
+        if ($null -eq $item) { continue }
+        $reason = Get-DeviceRecordProblem $item
+        if ($reason) { $problems.Add(@{ row = $rowNo; ip = ([string]$item.ip).Trim(); reason = $reason }) }
+    }
+    return , $problems.ToArray()
+}
+
+# 問題のある行の一覧から、画面に出す文を作る。入力: Get-DeviceListProblems の結果  結果: 文 (改行入り)
+# 行は 10 件まで並べ、残りは件数だけ書く (alert やお知らせが画面に収まるように)
+# 画面は、この文を alert か showToast (中で escapeHTML を通す) で出す。HTML として入れないこと
+function New-DeviceListProblemMessage($problems) {
+    $list = @($problems)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add("取り込みをやめました。登録できない行が $($list.Count) 行あるため、機器の一覧は何も変えていません。")
+    $lines.Add("ファイルを直してから、もう一度取り込んでください。")
+    foreach ($p in @($list | Select-Object -First 10)) {
+        $ipText = [string]$p.ip
+        if ($ipText.Length -gt 40) { $ipText = $ipText.Substring(0, 40) + "…" }
+        $ipPart = if ($ipText) { " (IP: $ipText)" } else { "" }
+        $lines.Add("・$($p.row) 番目の機器$($ipPart): $($p.reason)")
+    }
+    if ($list.Count -gt 10) { $lines.Add("…ほか $($list.Count - 10) 行") }
+    return ($lines -join "`n")
+}
+
+# ─────────────────────────────────────────
+# 機器の一覧を、取り込んだ内容にまるごと入れ替える (一覧の取り込み・バックアップからの復元・控えへの巻き戻しの共通の処理)
+# 入力: -Items 機器の一覧 (JSON から読んだ配列)。-ProtectRemotePassword を付けると、平文のリモート接続パスワードを暗号化する
+# 結果:
+#   - 問題のある行があったとき: @{ ok = $false; problems = 問題の一覧; message = 画面に出す文 }。何も変えない
+#   - 入れ替えたとき: @{ ok = $true; count = 取り込んだ台数 }
+#   - 入れ替えの途中で思わぬエラーが起きたとき: 元の一覧と表に戻してから、例外を投げる (API の共通の受け皿が 500 で返す)
+# 【機器が消えないようにするしくみ (2 段構え)】
+#   1. 先に全部の行を確かめる (Get-DeviceListProblems)。1 行でも問題があれば、表には触らずに理由を返す。
+#   2. 入れ替える前に今の中身を写し (Copy-DeviceTables)、途中で例外になったら写しに戻す (Restore-DeviceTables)。
+#   以前は 1 行のエラーで、表を空にしたまま止まり、機器が全部消えて監視が止まっていた。
+# 【統計を引き継ぐかどうか】
+#   取り込みの前と後で「IP アドレス」と「機器の名前」が両方同じなら同じ機器とみなし、統計 (障害の回数・通知を送ったか など) を引き継ぐ。
+#   名前が違えば別の機器とみなし、統計を消して新しく作る (前の機器の障害の記録や、復旧の通知が新しい機器に付かないように)。
+#   名前は大文字と小文字まで同じときだけ「同じ」とする。取り込み後の一覧に無い IP の統計は、ここで消す。
+#   なぜ名前なのか: どのファイルにも必ず入っている項目だから (MAC アドレスは、まだ調べていない機器では空のため使えない)。
+# 変更するときの注意:
+#   - $syncHash.DevicesLock はこの中で取るので、呼ぶ側で取らなくてよい (取っていても、同じスレッドなので止まらない)。
+#   - 保存 (Save-DevicesJson) は呼ぶ側で行う。
+# ─────────────────────────────────────────
+function Import-DeviceListToSyncHash {
+    param($Items, [switch]$ProtectRemotePassword)
+    $list = @($Items)
+    $problems = Get-DeviceListProblems $list
+    if ($problems.Count -gt 0) {
+        return @{ ok = $false; problems = $problems; message = (New-DeviceListProblemMessage $problems) }
+    }
+
+    [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
+    try {
+        $before = Copy-DeviceTables
+        # 取り込み前の、登録されている機器の名前 (統計を引き継ぐかどうかの判断に使う)
+        $oldNames = @{}
+        foreach ($oldIp in @($syncHash.Devices)) {
+            if ($oldIp -and $syncHash.DeviceName.ContainsKey($oldIp)) { $oldNames[[string]$oldIp] = [string]$syncHash.DeviceName[$oldIp] }
+        }
+        try {
+            # 機器の一覧と、機器ごとの表 ($syncHash.DeviceTableNames) をすべて空にしてから入れ直す (統計だけは残す。Clear-DeviceTables を参照)
+            $syncHash.Devices = @()
+            Clear-DeviceTables
+
+            $newArr = [System.Collections.Generic.List[string]]::new()
+            $newSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($item in $list) {
+                if ($null -eq $item) { continue }
+                # 同じ IP が複数行あると、同じ機器が二重に監視・表示されるため最初の 1 件だけ使う
+                if ($newSet.Contains(([string]$item.ip).Trim())) { continue }
+                # 起動時と同じ全項目を読み込む (以前は監視方式・ポート・保守連絡先等が読み込まれず消えていた)
+                $ip = Set-DeviceRecordInSyncHash $item
+                if (-not $ip) { continue }
+                $newArr.Add($ip)
+                [void]$newSet.Add($ip)
+                # 平文で渡されたリモート接続パスワードは、メモリに持つ前に暗号化する (機器一覧の取り込み)
+                if ($ProtectRemotePassword -and $syncHash.Remote.ContainsKey($ip)) {
+                    $rHash = $syncHash.Remote[$ip]
+                    if ($rHash.ContainsKey('password') -and -not [string]::IsNullOrWhiteSpace($rHash['password'])) {
+                        $rHash['password'] = Protect-SecretString ([string]$rHash['password'])
+                    }
+                }
+                # IP と名前が前と同じ機器だけ、統計を引き継ぐ。違えば消して、下の Initialize-DeviceLog に新しく作らせる
+                $sameDevice = $oldNames.ContainsKey($ip) -and ([string]$syncHash.DeviceName[$ip] -ceq $oldNames[$ip])
+                if (-not $sameDevice -and $syncHash.Stats.ContainsKey($ip)) { $syncHash.Stats.Remove($ip) }
+                if ($syncHash.IsMonitored[$ip]) { Initialize-DeviceLog -ip $ip }
+            }
+            # 取り込み後の一覧に無い IP の統計は、もう使わないので消す
+            foreach ($statsIp in @(Get-SyncTableKeys $syncHash.Stats)) {
+                if (-not $newSet.Contains([string]$statsIp)) { $syncHash.Stats.Remove($statsIp) }
+            }
+            $syncHash.Devices = $newArr.ToArray()
+        }
+        catch {
+            $reason = $_.Exception.Message
+            Restore-DeviceTables $before
+            throw "取り込みの途中でエラーになったため、取り込む前の機器の一覧に戻しました (何も変わっていません)。理由: $reason"
+        }
+    }
+    finally {
+        [System.Threading.Monitor]::Exit($syncHash.DevicesLock)
+    }
+    return @{ ok = $true; count = @($syncHash.Devices).Count }
+}
+
 $cleanLines = [System.Collections.Generic.List[string]]::new()
 if (Test-Path $devicesFileJson) {
     try {
@@ -1135,7 +1734,9 @@ elseif (Test-Path $devicesFileTxt) {
         }
     }
     if ($migratedArray.Count -gt 0) {
-        $migratedArray | ConvertTo-Json -Depth 5 -Compress | Out-File -FilePath $devicesFileJson -Encoding UTF8
+        # 目印 (BOM) の付く UTF-8 で書く。Out-File -Encoding UTF8 は 5.1 と PowerShell 7 で目印の有無が変わるため、
+        # 機器の一覧の保存 (Save-DevicesJson) と同じ書き方にそろえている
+        [System.IO.File]::WriteAllText($devicesFileJson, (ConvertTo-Json -InputObject @($migratedArray) -Depth 5 -Compress), [System.Text.Encoding]::UTF8)
     }
 }
 $syncHash.Devices = $cleanLines.ToArray()
@@ -1336,51 +1937,12 @@ $snmpHelpersScript = {
                 $registry = New-Object Lextm.SharpSnmpLib.Security.UserRegistry
                 $registry.Add($userObj) | Out-Null
                 
-                $currentOid = $rootOid
-                $keepWalking = $true
-                $safetyLimit = 200
-                $count = 0
-                
-                while ($keepWalking -and $count -lt $safetyLimit) {
-                    $count++
-                    $variableList = New-Object Collections.Generic.List[Lextm.SharpSnmpLib.Variable]
-                    $variableList.Add($(New-Object Lextm.SharpSnmpLib.Variable $currentOid))
-                    
-                    $msgId = [Lextm.SharpSnmpLib.Messaging.Messenger]::NextMessageId
-                    $reqId = [Lextm.SharpSnmpLib.Messaging.Messenger]::NextRequestId
-                    
-                    $request = New-Object Lextm.SharpSnmpLib.Messaging.GetNextRequestMessage (
-                        [Lextm.SharpSnmpLib.VersionCode]::V3,
-                        $msgId,
-                        $reqId,
-                        (New-Object Lextm.SharpSnmpLib.OctetString $User),
-                        $variableList,
-                        $privacyProvider,
-                        $report
-                    )
-                    
-                    $response = [Lextm.SharpSnmpLib.Messaging.SnmpMessageExtension]::GetResponse($request, $Timeout, $endpoint, $registry)
-                    $resVars = [Lextm.SharpSnmpLib.Messaging.SnmpMessageExtension]::Variables($response)
-                    
-                    if ($resVars.Count -eq 0) {
-                        $keepWalking = $false
-                    }
-                    else {
-                        $nextVar = $resVars[0]
-                        $nextOid = $nextVar.Id
-                        
-                        if ($nextOid.ToString().StartsWith($rootOid.ToString())) {
-                            New-Object PSObject -Property @{
-                                OID  = $nextOid.ToString()
-                                Data = $nextVar.Data.ToString()
-                            }
-                            $currentOid = $nextOid
-                        }
-                        else {
-                            $keepWalking = $false
-                        }
-                    }
-                }
+                # 1 行ずつ (GetNext を繰り返して) 読む処理は、SnmpService.psm1 の Get-SnmpV3SubtreeRows にまとめてある
+                # (このスクリプトの先頭で読み込んでいる)。読み終わりの判定と、読む行数の上限もそこで決めている。
+                # 以前はここに同じ処理の写しがあり、200 行で黙って止めていたため、MAC アドレスを 200 個より多く覚えた
+                # v3 のスイッチでは、MAC アドレスの表やポートの表が途中までしか読めず、構成図の線に親のポートの通信量が出なかった。
+                # 結果は 1 行ずつ返るので、そのままこの関数の結果になる (途中で失敗したときは、そこまでの行が残る)
+                Get-SnmpV3SubtreeRows -Endpoint $endpoint -RootOid $rootOid -User $User -PrivacyProvider $privacyProvider -Report $report -Registry $registry -Timeout $Timeout
             }
             catch {
                 Write-Verbose "SNMPv3 Walk Error for ${IP}: $($_.ToString())"
@@ -1467,6 +2029,10 @@ if ($syncHash.LogRetentionDays -gt 0) {
 # 機器ごとの記録の入れ物 (履歴、統計、ログの CSV ファイル) を用意する。入力は機器の IP アドレス。
 # 機器の追加や監視の再開のときに呼ばれる。すでにある入れ物は作り直さないので、くり返し呼んでも統計は消えない。
 # 一時停止中の機器は、ログファイルを作らないために何もしない。
+# 統計の入れ物 ($syncHash.Stats) を作るのは、この関数だけにしている。
+#   Ping の処理は、ここで作る項目 (RecentResults など) が全部そろっている前提で書き込む。
+#   以前は IP の変更の処理が項目の足りない入れ物を別に作っていて、監視を再開すると Ping の処理ごと止まっていた。
+# 変更するときの注意: 統計の項目を増やすときは、ここに足す。ほかの場所で入れ物を作らないこと
 function Initialize-DeviceLog {
     param([string]$ip)
     
@@ -1575,6 +2141,8 @@ $pingScript = {
     # 通知 (Webhook/メール) 送信用に作った PowerShell を、送信が終わったら片付けるための一覧
     # (以前は作りっぱなしで、通知1回ごとに約3MBが解放されずに残り、機器が不安定で通知が続くとメモリを使い続けていた)
     $alertJobs = [System.Collections.ArrayList]::new()
+    # 統計の更新でエラーになった機器の IP。debug.log へは機器ごとに最初の 1 回だけ書くために使う (下の「統計の更新」の catch)
+    $statsErrorLogged = @{}
 
     while ($syncHash.Running) {
         $syncHash.LastPingLoopUtc = [DateTime]::UtcNow
@@ -1884,7 +2452,12 @@ $pingScript = {
                     if ($syncHash.EnableParentSuppression -and $syncHash.ConnectedTo.ContainsKey($ip)) {
                         $parentStr = [string]$syncHash.ConnectedTo[$ip]
                         if (![string]::IsNullOrWhiteSpace($parentStr)) {
-                            $parentIps = $parentStr -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+                            # 親が IP のないハブのときは、ハブの上の IP のある機器を親として判定する
+                            # (例: スイッチ → ハブ → カメラ なら、スイッチが止まったときにカメラの通知を止める)。
+                            # Resolve-ParentDeviceIps は PingEngine.psm1 にあり、このスレッドの先頭で読み込んでいる。
+                            # 上に IP のある機器がいないハブだけが親なら、一覧は空になり、通知は止めない。
+                            # 注意: 結果を @() で包まないこと (関数が「,配列」で返すので、包むと配列の中に配列が入り、数が 1 になる)
+                            $parentIps = Resolve-ParentDeviceIps -ParentIds ($parentStr -split ',') -Hubs $syncHash.Hubs
                             if ($parentIps.Count -gt 0) {
                                 # 親が「障害 (Failed/Error/Offline)」と確認できた場合だけ抑制する
                                 # (以前は Warning・Paused・削除済みの親も「ダウン」扱いになり、子機器の本物の障害通知が出なかった)
@@ -2078,6 +2651,19 @@ if ($syncHash.WebhookEnabled) {
                         else {
                             $stats.CurrentOutageSec = ((Get-Date) - $stats.OutageStartTime).TotalSeconds
                         }
+                    }
+                }
+                catch {
+                    # 【1 台の統計の更新に失敗しても、ほかの機器の監視は続ける】
+                    # 以前はここに catch が無く、1 台の統計のエラー (入れ物の項目が足りないなど) が Ping の処理の外まで伝わり、
+                    #   処理そのものが終わっていた。そうなると全部の機器の状態の更新と障害の通知が止まり、
+                    #   Watchdog がサーバーを再起動するまで戻らなかった。
+                    # ここで受け止めるので、失敗した機器のこの回の統計が 1 回分抜けるだけで、次の機器へ進む。
+                    # 同じ機器のエラーは最初の 1 回だけ debug.log に書く (毎秒同じ行が増え続けないようにするため)。
+                    # 変更するときの注意: ここで throw し直さないこと。統計の入れ物は Initialize-DeviceLog だけで作ること
+                    if (-not $statsErrorLogged.ContainsKey($ip)) {
+                        $statsErrorLogged[$ip] = $true
+                        try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Ping stats update error for ${ip} (monitoring continues): $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {}
                     }
                 }
                 finally {
@@ -3099,6 +3685,10 @@ $snmpDetailScriptBlock = {
             $parent = $candidates[$ip]
             if ($syncHash.ConnectedTo.ContainsKey($ip)) {
                 $curr = $syncHash.ConnectedTo[$ip]
+                # 利用者が IP のないハブ (id は "hub_" で始まる) を親にした機器は、自動で付け替えない。
+                # 安いハブは LLDP などの知らせをそのまま通すので、機器からはハブの上のスイッチが「隣」に見え、
+                # 付け替えるとハブが構成図の通り道から外れてしまうため
+                if ([string]$curr -match '(^|,)\s*hub_') { continue }
                 if ([string]::IsNullOrWhiteSpace($curr) -or $curr -ne $parent) {
                     # Verify no loop creation
                     $loop = $false
@@ -3574,20 +4164,23 @@ $obrAsyncResult = $obrPipeline.InvokeAsync()
 $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
 $iss.Variables.Add(([System.Management.Automation.Runspaces.SessionStateVariableEntry]::new("syncHash", $syncHash, $null)))
 $iss.Variables.Add(([System.Management.Automation.Runspaces.SessionStateVariableEntry]::new("ReportsDir", $ReportsDir, $null)))
-$iss.Commands.Add(([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new("Write-JsonResponse", ${function:Write-JsonResponse}.ToString())))
-$iss.Commands.Add(([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new("Invoke-SnmpGetUnified", ${function:Invoke-SnmpGetUnified}.ToString())))
-$iss.Commands.Add(([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new("Invoke-SnmpWalkUnified", ${function:Invoke-SnmpWalkUnified}.ToString())))
+# 【このスレッド群で使える関数】下で読み込む 3 つのモジュールの関数を使う。
+# 以前はここで、Server.ps1 の関数の写し (Write-JsonResponse・Invoke-SnmpGetUnified・Invoke-SnmpWalkUnified・
+# Log-Audit・Test-WebAndSslEndpoint) も足していた。しかし $iss では、モジュールとして読み込んだ関数が、
+# 同じ名前の写しより必ず優先される (足した順番によらない。PowerShell 5.1 で確かめた)。
+# 5 つともモジュールに同じ名前の関数があるため、写しは一度も使われておらず、消した。
+# 【変更するときの注意】
+# - ここで Server.ps1 の関数を写しても、モジュールに同じ名前の関数があれば使われない。
+#   別スレッドの動きを変えたいときは、モジュールの関数を直すこと。
+# - 機器の詳細の SNMP 情報など、ここで動く SNMP の問い合わせは SnmpService.psm1 の Invoke-SnmpGetUnified /
+#   Invoke-SnmpWalkUnified を使う (Server.ps1 の $snmpHelpersScript の同じ名前の関数ではない)。
 # Webhook / メール送信関数は AlertManager.psm1 から読み込む
 $iss.ImportPSModule(@((Join-Path $PSScriptRoot "modules\monitoring\AlertManager.psm1")))
-$iss.Commands.Add(([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new("Log-Audit", ${function:Log-Audit}.ToString())))
-$iss.Commands.Add(([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new("Test-WebAndSslEndpoint", ${function:Test-WebAndSslEndpoint}.ToString())))
-# Log-Audit は内部で AppLog\Log-Audit を呼ぶため、別スレッド側にも Common.psm1 (AppLog.psm1 などをまとめて読み込む入口) を読み込む
+# 操作履歴 (Log-Audit) と応答の部品 (Write-JsonResponse) のため、Common.psm1 (AppLog.psm1 などをまとめて読み込む入口) を読み込む
 # (読み込まないと「モジュール 'Common' を読み込めません」で失敗し、リモート操作などで操作履歴が残らず、
 #  エラー処理でも同じ失敗が起きて画面へ結果が返らずタイムアウトしていた)
 $iss.ImportPSModule(@((Join-Path $PSScriptRoot "modules\core\Common.psm1")))
-# 上で写した SNMP の問い合わせ (Invoke-SnmpGetUnified など) は、中で SNMPv3 の暗号化の部品を選ぶ
-# New-SnmpV3PrivacyProvider を呼ぶ。この関数は SnmpService.psm1 にしかなく、Common.psm1 には含まれない。
-# 読み込まないと、別スレッドで動く SNMPv3 の機器の問い合わせ (機器の詳細の SNMP 情報など) が「関数が見つからない」で失敗する
+# SNMP の問い合わせ (Invoke-SnmpGetUnified など) と、Web / SSL の確認 (Test-WebAndSslEndpoint) のため、SnmpService.psm1 を読み込む
 $iss.ImportPSModule(@((Join-Path $PSScriptRoot "modules\monitoring\SnmpService.psm1")))
 
 $asyncWorkerPool = [runspacefactory]::CreateRunspacePool(1, 10, $iss, $Host)

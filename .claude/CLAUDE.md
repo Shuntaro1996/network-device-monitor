@@ -31,6 +31,7 @@ Windows 専用のネットワーク機器監視ツール。PowerShell 製の HTT
   - PowerShell ツールは pwsh 7 で動くため、`powershell.exe` を明示的に呼ぶ。
 - 全体のテスト：`system\tests\Run-Tests.bat`。E2E のテストは標準で実行される。UI のテストは `-All` か `-IncludeUI` を付けたときだけ実行される。
 - コピーでの全テスト：`system\tests\Run-InCopy.ps1`。一時フォルダのコピーで実行し、`devices.json` と `config.json` は使わない。合否は終了コードで返す。
+- アプリ（サーバー）は 5.1 と PowerShell 7 の両方で動く。テストが起動するサーバーを 7 で動かすときは `Run-InCopy.ps1 -ServerShell pwsh`（テスト自体は 5.1）。サーバーを起動するテストを足すときは、起動する PowerShell を環境変数 `NDM_TEST_SERVER_SHELL` で切り替えられるようにする。5.1 と 7 の違いへの対応は `system/docs/SPECIFICATION.md` の 1.2 にまとめている。
 - 個別のテスト：
   ```
   powershell.exe -NoProfile -ExecutionPolicy Bypass -Command 'Import-Module Pester -RequiredVersion 3.4.0; Invoke-Pester -Script system\tests\RemoteExec.Tests.ps1 -PassThru -Quiet'

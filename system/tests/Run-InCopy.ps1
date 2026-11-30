@@ -19,6 +19,9 @@
 #   -Filter を付けると、名前が一致するテストファイルだけを実行します (E2E と画面テストは追加しません)。
 #     例: -Filter "Monitor.Tests.ps1"
 #
+#   -ServerShell pwsh を付けると、テストが起動するサーバーを PowerShell 7 で動かします (テスト自体は 5.1 で動きます)。
+#     例: -ServerShell pwsh
+#
 # 【変更するときの注意】
 # - コピーしないものを減らすと、実機の情報を使ってテストが動くおそれがあります。
 # - 最後の削除は、自分で作った一時フォルダであることを確かめてから行っています。この確認は外さないでください。
@@ -26,7 +29,9 @@
 #   (pwsh 7 では一部のテストが動きません)。
 # ==============================================================================
 param(
-    [string]$Filter = ""
+    [string]$Filter = "",
+    # テストが起動するサーバーを動かす PowerShell (Run-Tests.ps1 の -ServerShell へそのまま渡す)。省略すると 5.1
+    [string]$ServerShell = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -57,6 +62,7 @@ try {
     $runTests = Join-Path $copyRoot "system\tests\Run-Tests.ps1"
     # 外側の @() は外さないこと。if の結果は要素が 1 つだと文字列になり、そのまま渡すと 1 文字ずつの引数に分かれて起動に失敗する
     $testArgs = @(if ($Filter) { "-Filter", $Filter } else { "-All" })
+    if ($ServerShell) { $testArgs += @("-ServerShell", $ServerShell) }
     Write-Host "[INFO] Running tests in a temporary copy: $copyRoot" -ForegroundColor Gray
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $runTests @testArgs
     $exitCode = $LASTEXITCODE

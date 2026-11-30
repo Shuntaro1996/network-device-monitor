@@ -32,6 +32,26 @@ $script:rxObrStainfo = [regex]::new(
     [System.Text.RegularExpressions.RegexOptions]::Compiled
 )
 $script:rxObrSsidBssid = [regex]::new('^(?<name>.*)\((?<bssid>[^()]*)\)$', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+# チャンネルの文字「36 (5GHz) 40MHz」から、周波数帯の数字 (5 や 2.4) を取り出す正規表現。「40MHz」(チャンネルの幅) は読まない
+$script:rxObrBand = [regex]::new('(?<value>\d+(?:\.\d+)?)\s*GHz', [System.Text.RegularExpressions.RegexOptions]'Compiled, IgnoreCase, CultureInvariant')
+
+function Get-ObrFrequencyBand {
+    <#
+    .SYNOPSIS
+        OBR のチャンネルの文字から、接続している周波数帯 (「2.4GHz」「5GHz」など) を取り出します。
+    .DESCRIPTION
+        入力: Channel = 状態ページのチャンネルの文字 (例: "36 (5GHz) 40MHz")
+        結果: 周波数帯の文字 (例: "5GHz")。書かれていないとき (未接続など) は空の文字
+        なぜチャンネルの番号から推測しないか: 1〜13 などの番号は 2.4GHz 帯と 6GHz 帯の両方にあり、番号だけでは決められない。
+          間違った周波数帯を記録に残すより、「不明」(空) のほうが安全なため。
+        変更するときの注意: CSV への記録 (Write-ObrHistoryRows) と履歴の画面 (Get-ObrHistoryView) の両方が、この関数を使う。
+    #>
+    param([string]$Channel)
+    if ([string]::IsNullOrEmpty($Channel)) { return "" }
+    $match = $script:rxObrBand.Match($Channel)
+    if (-not $match.Success) { return "" }
+    return $match.Groups['value'].Value + "GHz"
+}
 
 function ConvertFrom-ObrStatusHtml {
     <#
@@ -202,7 +222,8 @@ function Write-ObrHistoryRows {
         [Parameter(Mandatory = $true)][string]$SessionDir,
         [Parameter(Mandatory = $true)][object[]]$Rows
     )
-    $header = "確認日時,IPアドレス,機器名,状態,SSID,アクセスポイント,チャンネル,電波強度_dBm,通信速度`r`n"
+    # 周波数帯は、Excel などで列の位置を決めて使っている人が困らないよう、いちばん右に足している (前の列の位置は変えない)
+    $header = "確認日時,IPアドレス,機器名,状態,SSID,アクセスポイント,チャンネル,電波強度_dBm,通信速度,周波数帯`r`n"
     $withBom = [System.Text.UTF8Encoding]::new($true)
     $noBom = [System.Text.UTF8Encoding]::new($false)
     try {
@@ -227,7 +248,8 @@ function Write-ObrHistoryRows {
                     (ConvertTo-ObrCsvCell $row.bssid),
                     (ConvertTo-ObrCsvCell $row.channel),
                     (ConvertTo-ObrCsvCell $row.signalDbm),
-                    (ConvertTo-ObrCsvCell $row.txBitrate)
+                    (ConvertTo-ObrCsvCell $row.txBitrate),
+                    (ConvertTo-ObrCsvCell (Get-ObrFrequencyBand $row.channel))
                 )
                 $lines.Add([string]::Join(",", $cells))
             }
@@ -282,11 +304,12 @@ function Get-ObrSmallerValue {
 
 function Merge-ObrHistoryPoints {
     # 隣り合う 2 点を 1 点にまとめる。切断の点 (値なし) はグラフの途切れとして残し、それ以外は低いほうの電波の時刻を使う
+    # 周波数帯 (band) は、選んだ時刻のものを使う (時刻と周波数帯が食い違わないようにするため)
     param([hashtable]$First, [hashtable]$Second)
     if ($null -eq $First.signal -and $null -eq $First.rate) { return $First }
     if ($null -eq $Second.signal -and $null -eq $Second.rate) { return $Second }
-    $time = if ($null -ne $Second.signal -and ($null -eq $First.signal -or $Second.signal -lt $First.signal)) { $Second.t } else { $First.t }
-    return @{ t = $time; signal = (Get-ObrSmallerValue $First.signal $Second.signal); rate = (Get-ObrSmallerValue $First.rate $Second.rate) }
+    $source = if ($null -ne $Second.signal -and ($null -eq $First.signal -or $Second.signal -lt $First.signal)) { $Second } else { $First }
+    return @{ t = $source.t; signal = (Get-ObrSmallerValue $First.signal $Second.signal); rate = (Get-ObrSmallerValue $First.rate $Second.rate); band = $source.band }
 }
 
 function Get-ObrHistoryView {
@@ -305,7 +328,10 @@ function Get-ObrHistoryView {
         再確認に 5 分かかるログイン失敗でも誤らないよう、5 分より長くしてください。
     .OUTPUTS
         rowCount (行数) / firstAt / lastAt / thinned (間引いたか) / olderDiscarded (古い記録が消えたか) /
-        points (グラフの点。t / signal / rate) / events (出来事) / eventsTotal (省略前の出来事の数) を持つハッシュテーブル。
+        points (グラフの点。t / signal / rate / band) / events (出来事) / eventsTotal (省略前の出来事の数) /
+        bands (接続中の記録の、周波数帯ごとの件数。{ band, count } を多い順に並べたもの) /
+        lastBand / lastChannel (最後に接続していたときの周波数帯とチャンネル) を持つハッシュテーブル。
+        周波数帯が読めなかったときの band / lastBand は空の文字。
     #>
     param(
         [Parameter(Mandatory = $true)][string]$SessionDir,
@@ -334,9 +360,15 @@ function Get-ObrHistoryView {
     $bucketTime = ""
     $bucketSignal = $null
     $bucketRate = $null
+    $bucketBand = ""        # グラフの点の時刻 ($bucketTime) のときの周波数帯
     $bucketHasOutage = $false
     $lastRateText = $null  # 通信速度は同じ値が続くことが多いので、前の行と同じなら読み直さない
     $lastRateValue = $null
+    # 周波数帯は「周波数帯」の列ではなくチャンネルの列から読む。列を足す前に記録した CSV でも出せるようにするため
+    $lastChannelText = $null   # 最後に接続していたときのチャンネル (CSV の文字のまま)。前の行と同じなら読み直さない
+    $lastBand = ""             # 最後に接続していたときの周波数帯
+    $lastApBand = ""           # $lastBssid のアクセスポイントにつながっていたときの周波数帯 (AP の切り替えの「前」に出す)
+    $bandCounts = @{}          # 周波数帯ごとの、接続中の記録の件数
     $stateEventTypes = @{ Disconnected = 'disconnected'; Unreachable = 'unreachable'; LoginFailed = 'loginFailed' }
 
     foreach ($path in $paths) {
@@ -376,19 +408,27 @@ function Get-ObrHistoryView {
                         $lastRateValue = ConvertTo-ObrMbps $lastRateText
                     }
                     $rate = $lastRateValue
+                    if ($fields[6] -cne $lastChannelText) {
+                        $lastChannelText = $fields[6]
+                        $lastBand = Get-ObrFrequencyBand $lastChannelText
+                    }
+                    $bandCounts[$lastBand] = 1 + [int]$bandCounts[$lastBand]
                 }
-                if ($bucketCount -eq 0) { $bucketTime = $time; $bucketSignal = $null; $bucketRate = $null; $bucketHasOutage = $false }
+                if ($bucketCount -eq 0) {
+                    $bucketTime = $time; $bucketSignal = $null; $bucketRate = $null; $bucketHasOutage = $false
+                    $bucketBand = if ($state -eq 'Connected') { $lastBand } else { "" }
+                }
                 if ($state -ne 'Connected') {
                     # 区間内の最初の切断の時刻で、値なしの点にする
-                    if (-not $bucketHasOutage) { $bucketTime = $time; $bucketSignal = $null; $bucketRate = $null; $bucketHasOutage = $true }
+                    if (-not $bucketHasOutage) { $bucketTime = $time; $bucketSignal = $null; $bucketRate = $null; $bucketBand = ""; $bucketHasOutage = $true }
                 }
                 elseif (-not $bucketHasOutage) {
-                    if ($null -ne $signal -and ($null -eq $bucketSignal -or $signal -lt $bucketSignal)) { $bucketSignal = $signal; $bucketTime = $time }
+                    if ($null -ne $signal -and ($null -eq $bucketSignal -or $signal -lt $bucketSignal)) { $bucketSignal = $signal; $bucketTime = $time; $bucketBand = $lastBand }
                     if ($null -ne $rate -and ($null -eq $bucketRate -or $rate -lt $bucketRate)) { $bucketRate = $rate }
                 }
                 $bucketCount++
                 if ($bucketCount -ge $bucketSize) {
-                    $points.Add(@{ t = $bucketTime; signal = $bucketSignal; rate = $bucketRate })
+                    $points.Add(@{ t = $bucketTime; signal = $bucketSignal; rate = $bucketRate; band = $bucketBand })
                     $bucketCount = 0
                     if ($points.Count -ge $MaxPoints) {
                         # 点が上限に届いたら、隣どうしを 1 点にまとめて半分にする
@@ -414,7 +454,7 @@ function Get-ObrHistoryView {
                     if ($state -eq 'Connected') {
                         # 記録の最初の行が接続中なのは「復旧」ではないので、何か起きていたときだけ出す
                         if ($previousState -ne "") {
-                            $events.Add(@{ time = $time; type = 'recovered'; ssid = (ConvertFrom-ObrCsvCell $fields[4]); bssid = (ConvertFrom-ObrCsvCell $fields[5]); signalDbm = $signal; txBitrate = (ConvertFrom-ObrCsvCell $fields[8]) })
+                            $events.Add(@{ time = $time; type = 'recovered'; ssid = (ConvertFrom-ObrCsvCell $fields[4]); bssid = (ConvertFrom-ObrCsvCell $fields[5]); band = $lastBand; signalDbm = $signal; txBitrate = (ConvertFrom-ObrCsvCell $fields[8]) })
                             $eventsTotal++
                         }
                     }
@@ -427,10 +467,11 @@ function Get-ObrHistoryView {
                 }
                 if ($state -eq 'Connected' -and $fields[5] -ne "") {
                     if ($lastBssid -ne "" -and $fields[5] -cne $lastBssid) {
-                        $events.Add(@{ time = $time; type = 'roamed'; ssid = (ConvertFrom-ObrCsvCell $fields[4]); fromBssid = (ConvertFrom-ObrCsvCell $lastBssid); toBssid = (ConvertFrom-ObrCsvCell $fields[5]); signalDbm = $signal })
+                        $events.Add(@{ time = $time; type = 'roamed'; ssid = (ConvertFrom-ObrCsvCell $fields[4]); fromBssid = (ConvertFrom-ObrCsvCell $lastBssid); toBssid = (ConvertFrom-ObrCsvCell $fields[5]); fromBand = $lastApBand; toBand = $lastBand; signalDbm = $signal })
                         $eventsTotal++
                     }
                     $lastBssid = $fields[5]
+                    $lastApBand = $lastBand
                 }
                 # 不安定な機器で出来事が増え続けてもメモリを使いすぎないよう、新しいものだけ残す
                 if ($events.Count -gt ($MaxEvents * 2)) { $events.RemoveRange(0, $events.Count - $MaxEvents) }
@@ -443,7 +484,7 @@ function Get-ObrHistoryView {
         }
     }
 
-    if ($bucketCount -gt 0) { $points.Add(@{ t = $bucketTime; signal = $bucketSignal; rate = $bucketRate }) }
+    if ($bucketCount -gt 0) { $points.Add(@{ t = $bucketTime; signal = $bucketSignal; rate = $bucketRate; band = $bucketBand }) }
     # 最後の記録が新しければ今も続いているので、今までの長さを表示する
     # 記録が止まっている (監視の停止や機器の設定変更など) ときは今の状態が分からないので、最後の記録までの長さにする
     if ($null -ne $openEvent) {
@@ -459,6 +500,12 @@ function Get-ObrHistoryView {
     }
     if ($events.Count -gt $MaxEvents) { $events.RemoveRange(0, $events.Count - $MaxEvents) }
 
+    # 周波数帯の内訳。件数の多い順 (同じ件数なら名前順) に並べ、1 つだけでも JSON で配列になるよう List から配列にする
+    $bands = [System.Collections.Generic.List[hashtable]]::new()
+    foreach ($name in ($bandCounts.Keys | Sort-Object @{ Expression = { $bandCounts[$_] }; Descending = $true }, @{ Expression = { $_ } })) {
+        $bands.Add(@{ band = $name; count = $bandCounts[$name] })
+    }
+
     return @{
         rowCount       = $rowCount
         firstAt        = $firstAt
@@ -468,7 +515,10 @@ function Get-ObrHistoryView {
         points         = $points.ToArray()
         events         = $events.ToArray()
         eventsTotal    = $eventsTotal
+        bands          = $bands.ToArray()
+        lastBand       = $lastBand
+        lastChannel    = if ($null -ne $lastChannelText) { ConvertFrom-ObrCsvCell $lastChannelText } else { "" }
     }
 }
 
-Export-ModuleMember -Function ConvertFrom-ObrStatusHtml, Get-ObrWirelessStatus, Get-ObrHistoryPaths, Rename-ObrHistoryFiles, Write-ObrHistoryRows, Get-ObrHistoryView
+Export-ModuleMember -Function ConvertFrom-ObrStatusHtml, Get-ObrFrequencyBand, Get-ObrWirelessStatus,Get-ObrHistoryPaths, Rename-ObrHistoryFiles, Write-ObrHistoryRows, Get-ObrHistoryView

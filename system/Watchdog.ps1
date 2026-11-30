@@ -32,6 +32,24 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $serverScript = Join-Path $scriptDir "Server.ps1"
 $debugLog = Join-Path $scriptDir "debug.log"
 
+# 【サーバーを起動する PowerShell】
+# 目的: この見張り (Watchdog) と同じ PowerShell でサーバーを起動する。
+#   Start-Monitor.bat が Windows PowerShell 5.1 で起動したら 5.1、PowerShell 7 (pwsh) で起動したら 7 でサーバーも動く。
+# 結果: 起動するプログラムの場所。7 のときは、今動いている 7 と同じフォルダ ($PSHOME) の pwsh.exe。
+#   見つからないとき (普通は起きない) は、名前で pwsh を探し、それも無ければ 5.1 (powershell.exe) を使う。
+# なぜか: 以前は 5.1 の powershell.exe を名前で指定していたので、7 で起動しても、サーバーだけは 5.1 で動いていた。
+# 変更するときの注意: 5.1 には PSEdition が "Desktop"、7 には "Core" と入っている。5.1 のときは今までどおり powershell.exe を使う
+function Get-ServerShellPath {
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        $sameShell = Join-Path $PSHOME 'pwsh.exe'
+        if ([System.IO.File]::Exists($sameShell)) { return $sameShell }
+        $pwshCmd = Get-Command pwsh -ErrorAction SilentlyContinue
+        if ($pwshCmd) { return $pwshCmd.Source }
+    }
+    return 'powershell.exe'
+}
+$serverShell = Get-ServerShellPath
+
 # If invoked from Start-Monitor.bat with -RunPreflight, execute BOM check and Prerequisite check in-process
 # to avoid spawning multiple separate powershell.exe processes (saves ~1.5s startup time).
 if ($RunPreflight) {
@@ -92,7 +110,7 @@ finally {
     }
 }
 
-Write-WatchdogLog "Watchdog started (Target: http://localhost:$Port/api/health, Interval: ${CheckIntervalSec}s)" "Green"
+Write-WatchdogLog "Watchdog started (Target: http://localhost:$Port/api/health, Interval: ${CheckIntervalSec}s, PowerShell $($PSVersionTable.PSVersion))" "Green"
 
 $crashCount = 0
 $browserLaunched = $false
@@ -104,7 +122,8 @@ while ($true) {
     # 見張る番号とサーバーの番号を必ずそろえるため、-Port を渡す
     # (渡さないとサーバーは 8081 で動き、指定した番号を見張り続けて「応答なし」と判断し、再起動を繰り返す)
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName = "powershell.exe"
+    # この見張りと同じ PowerShell (5.1 か 7) で起動する (上の Get-ServerShellPath を参照)
+    $psi.FileName = $serverShell
     $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$serverScript`" -Port $Port"
     $psi.WorkingDirectory = $scriptDir
     $psi.UseShellExecute = $false

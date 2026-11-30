@@ -60,18 +60,21 @@ Register-ApiRoute "GET" "/api/config" {
 
 Register-ApiRoute "POST" "/api/topology/group-frames" {
     # 【構成図のグループの枠の大きさの保存】
-    # 入力: { frames: { "グループ名": { x, y, w, h }, ... } }  (手で大きさを決めた枠の全部。送らなかったグループは自動の大きさに戻る)
-    #        空の {} を送ると、すべての枠が自動の大きさに戻る (「階層ツリー整列」のとき)
+    # 入力: { frames: [{ name: "グループ名", x, y, w, h }, ...] }  (手で大きさを決めた枠の全部。送らなかったグループは自動の大きさに戻る)
+    #        空の [] を送ると、すべての枠が自動の大きさに戻る (「階層ツリー整列」のとき)
+    #        前の版の形 ({ frames: { "グループ名": {...} } }) も受け取れる
     # 結果: 成功なら { status: "success", groupFrames } / 本文の形が違うとき 400 / 保存に失敗したら 500
     # なぜ全部を送る形か: 1 つずつ足す形だと、グループの名前を変えたあとの古い枠が残り続けるため。
     #   画面が今のグループの枠だけを送り直すので、古い枠は自然に消える。
-    # 変更するときの注意: 値の確かめは ConvertTo-GroupFrameTable (Server.ps1) で行う。ここで値をそのまま使わないこと
+    # なぜ配列か: 大文字と小文字だけが違うグループ名 ("Office" と "office") があると、グループ名をキーにした JSON は
+    #   PowerShell 5.1 で読めず (同じ名前が 2 つあるとみなされる)、それからはどの枠の保存も 400 で失敗していた。
+    # 変更するときの注意: 値の確かめは ConvertTo-GroupFrameList (Server.ps1) で行う。ここで値をそのまま使わないこと
     $payload = try { Read-JsonRequestBody $request } catch { $null }
     if ($null -eq $payload -or $null -eq $payload.PSObject.Properties['frames'] -or $null -eq $payload.frames) {
         Write-JsonResponse $response @{ status = "error"; error = "frames がありません" } 400
         continue
     }
-    $syncHash.GroupFrames = ConvertTo-GroupFrameTable $payload.frames
+    $syncHash.GroupFrames = ConvertTo-GroupFrameList $payload.frames
     try {
         Save-ConfigJsonSafely (New-ConfigSaveObject)
         Write-JsonResponse $response @{ status = "success"; groupFrames = $syncHash.GroupFrames }
@@ -300,61 +303,49 @@ Register-ApiRoute "GET" "/api/config/export" {
 Register-ApiRoute "POST" "/api/config/import" {
     # Restore from full backup JSON
     # 【バックアップからの復元】書き出したファイルから、設定と機器一覧を戻す
-    # 入力: { systemConfig, devices } のどちらか、または両方  結果: 成功時は message 付き / どちらも無いとき 400
-    # 機器一覧は入れ替えになる。ただし有効な機器が 1 台も無ければ、今の機器一覧はそのまま残す
+    # 入力: { systemConfig, devices } のどちらか、または両方
+    # 結果: 成功時は message 付き / どちらも無いとき 400
+    #       / 機器の一覧に登録できない行が 1 行でもあるとき 400 { error: 理由の文, invalidRows: [...] }。このときは設定も機器も何も変えない
+    # 機器一覧は入れ替えになる。ただし機器が 1 台も無ければ、今の機器一覧はそのまま残す
     # 日本語のメッセージが Base64 になっているのは、文字コードの問題を避けるための以前からの書き方
     $payload = Read-JsonRequestBody $request
-    
+
     if ($null -ne $payload -and ($null -ne $payload.devices -or $null -ne $payload.systemConfig)) {
+        # 以前のバージョンで書き出したバックアップは機器一覧が {"value":[...]} で包まれているので取り出す
+        $importDevices = $payload.devices
+        if ($null -ne $importDevices -and $null -ne $importDevices.PSObject.Properties['value']) { $importDevices = $importDevices.value }
+        $importDevices = @($importDevices | Where-Object { $null -ne $_ })
+
+        # 0. 機器の一覧を先に確かめる。1 行でも登録できない行があれば、設定も含めて何も変えずに断る
+        #    (設定だけ戻って機器は戻らない、という半端な状態にしないため)
+        $deviceProblems = Get-DeviceListProblems $importDevices
+        if ($deviceProblems.Count -gt 0) {
+            Write-JsonResponse $response @{ error = (New-DeviceListProblemMessage $deviceProblems); invalidRows = $deviceProblems } 400
+            continue
+        }
+
         # 1. Restore config.json if present
+        #    設定には IP のない機器 (ハブ、systemConfig.hubs) も入っている。Import-ConfigToSyncHash が読み込み、
+        #    下の Save-ConfigJsonSafely で config.json に書く。ハブの項目が無い古いバックアップなら、今のハブをそのまま残す
         if ($null -ne $payload.systemConfig) {
             $cfg = $payload.systemConfig
             # 起動時と同じ全項目を反映する (以前はメール・Syslog・警告しきい値・親機器抑制などが反映されず、
             # ファイルにだけ書かれて次の設定保存で失われていた)
             Import-ConfigToSyncHash $cfg
 
-            Save-ConfigJsonSafely $cfg -AlwaysSnapshot
+            # ファイルには、届いた内容そのものではなく、反映したあとの動作中の設定 (New-ConfigSaveObject) を書く。
+            # なぜか: 古いバックアップには、あとから増えた項目 (構成図の枠の大きさ groupFrames など) が無い。
+            #   Import-ConfigToSyncHash は無い項目を今の値のまま残すので、届いた内容をそのまま書くと、
+            #   画面には今の枠が出ているのに、ファイルには枠が無い状態になり、再起動すると枠が消えていた。
+            #   動作中の設定から書けば、画面とファイルの中身がそろう (通常の設定の保存と同じ書き方)
+            Save-ConfigJsonSafely (New-ConfigSaveObject) -AlwaysSnapshot
         }
-        
-        # 2. Restore devices.json if present
-        # 以前のバージョンで書き出したバックアップは機器一覧が {"value":[...]} で包まれているので取り出す
-        $importDevices = $payload.devices
-        if ($null -ne $importDevices -and $null -ne $importDevices.PSObject.Properties['value']) { $importDevices = $importDevices.value }
-        $importDevices = @($importDevices | Where-Object { $null -ne $_ })
-        if ($importDevices.Count -gt 0) {
-            $validPayload = [System.Collections.Generic.List[object]]::new()
-            $ipRegex = '^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$'
-            foreach ($item in $importDevices) {
-                if ($item.ip -and $item.ip.Trim() -match $ipRegex) {
-                    $validPayload.Add($item)
-                }
-            }
-            
-            if ($validPayload.Count -gt 0) {
-                [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
-                try {
-                    # 機器の一覧と、機器ごとの表 ($syncHash.DeviceTableNames) をすべて空にしてから入れ直す。
-                    # Clear-DeviceTables は Server.ps1 の $deviceTableHelpersScript にある。
-                    # 表の名前をここに並べないこと (以前は並べていて、MAC アドレスの記録やリモート管理の設定などが消し漏れていた)
-                    $syncHash.Devices = @()
-                    Clear-DeviceTables
 
-                    $newArr = [System.Collections.Generic.List[string]]::new()
-                    foreach ($item in $validPayload) {
-                        # 同じIPが複数行あると二重に監視・表示されるため最初の1件だけ使う
-                        if ($newArr.Contains(([string]$item.ip).Trim())) { continue }
-                        $ip = Set-DeviceRecordInSyncHash $item
-                        if (-not $ip) { continue }
-                        $newArr.Add($ip)
-                        if ($syncHash.IsMonitored[$ip]) { Initialize-DeviceLog -ip $ip }
-                    }
-                    $syncHash.Devices = $newArr.ToArray()
-                }
-                finally {
-                    [System.Threading.Monitor]::Exit($syncHash.DevicesLock)
-                }
-                Save-DevicesJson
-            }
+        # 2. Restore devices.json if present
+        # 入れ替えの処理 (途中で失敗したときの巻き戻し・統計を引き継ぐかどうか) は Server.ps1 の Import-DeviceListToSyncHash にある
+        if ($importDevices.Count -gt 0) {
+            $importResult = Import-DeviceListToSyncHash -Items $importDevices
+            if ($importResult.ok) { Save-DevicesJson }
         }
         Write-JsonResponse $response @{ status = "success"; message = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String("6Kit5a6a44Go5qmf5Zmo5oOF5aCx44KS5q2j5bi444Gr5b6p5YWD44GX44G+44GX44Gf44CC")) }
     }
@@ -447,41 +438,47 @@ Register-ApiRoute "GET" "/api/snapshots/list" {
 
 Register-ApiRoute "POST" "/api/snapshots/restore" {
     # 【設定の控えからの復元】ファイルを控えの内容に戻し、動作中の設定にも読み込み直す
-    # 入力: { fileName }  結果: { status, message, restoredFile } / fileName が無いとき 400、復元に失敗したら 500
-    # 注意: ファイルを戻したあとの読み込み直しに失敗しても、成功を返す。その場合は再起動で反映される
+    # 入力: { fileName }
+    # 結果: { status, message, restoredFile }
+    #       / fileName が無いとき 400
+    #       / 機器一覧の控えに登録できない行があるとき 400 { error: 理由の文, invalidRows }。このときはファイルも何も変えない
+    #       / 復元に失敗したら 500
+    # 機器一覧の控え: 書き戻す前に中身を確かめ (Read-ConfigSnapshot → Get-DeviceListProblems)、
+    #   問題が無ければ書き戻して、一覧の取り込みと同じ処理 (Import-DeviceListToSyncHash) で入れ替える。
+    #   入れ替えの途中で失敗したら、動作中の一覧は元に戻るので、ファイルも動作中の一覧で書き直してそろえる。
+    # 設定の控え: 書き戻して読み込み直したあと、動作中の設定 (New-ConfigSaveObject) でファイルを書き直す。
+    #   古い控えに無い項目 (構成図の枠の大きさなど) は今の値のまま残るので、それもファイルに書いて、画面とファイルをそろえる
+    #   (以前は控えの内容のままで、再起動すると枠が消えていた)
+    # 注意: 設定の読み込み直しに失敗しても、成功を返す。その場合は再起動で反映される
     $payload = Read-JsonRequestBody $request
     if ($null -eq $payload.fileName) {
         Write-JsonResponse $response @{ error = "fileName is required" } 400
     }
     else {
+        # 機器一覧の控えなら、書き戻す前に中身を確かめる (読めない控えは、下の Restore-ConfigSnapshot がエラーを返す)
+        $snap = Read-ConfigSnapshot -snapshotFileName $payload.fileName -backupDir $syncHash.BackupDir
+        $snapDevices = $null
+        if ($snap.success -and $snap.targetFileName -eq "devices.json") {
+            $snapDevices = @($snap.data | Where-Object { $null -ne $_ })
+            $snapProblems = Get-DeviceListProblems $snapDevices
+            if ($snapProblems.Count -gt 0) {
+                Write-JsonResponse $response @{ error = (New-DeviceListProblemMessage $snapProblems); invalidRows = $snapProblems } 400
+                continue
+            }
+        }
+
         $res = Restore-ConfigSnapshot -snapshotFileName $payload.fileName -backupDir $syncHash.BackupDir -targetDir $ServerRoot
+        $reloadError = $null
         if ($res.success) {
-            if ($res.restoredFile -eq "devices.json") {
+            if ($res.restoredFile -eq "devices.json" -and $null -ne $snapDevices) {
                 try {
-                    $devJson = Join-Path $ServerRoot "devices.json"
-                    if (Test-Path -LiteralPath $devJson) {
-                        $rawDev = [System.IO.File]::ReadAllText($devJson, [System.Text.Encoding]::UTF8)
-                        $loadedDevs = if (-not [string]::IsNullOrWhiteSpace($rawDev)) { $rawDev | ConvertFrom-Json } else { @() }
-                        [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
-                        try {
-                            $restoredIps = [System.Collections.Generic.List[string]]::new()
-                            foreach ($d in $loadedDevs) {
-                                # 同じIPが複数行あると二重に監視・表示されるため最初の1件だけ使う
-                                if ($restoredIps.Contains(([string]$d.ip).Trim())) { continue }
-                                $rIp = Set-DeviceRecordInSyncHash $d
-                                if (-not $rIp) { continue }
-                                $restoredIps.Add($rIp)
-                                # 監視統計・履歴の器を用意 (復元で増えた機器も監視ループが扱えるように)
-                                if ($syncHash.IsMonitored[$rIp]) { Initialize-DeviceLog -ip $rIp }
-                            }
-                            $syncHash.Devices = $restoredIps.ToArray()
-                        }
-                        finally {
-                            [System.Threading.Monitor]::Exit($syncHash.DevicesLock)
-                        }
-                    }
+                    $null = Import-DeviceListToSyncHash -Items $snapDevices
                 }
-                catch {}
+                catch {
+                    # 動作中の一覧は取り込む前に戻っている。ファイルだけ控えの内容だと食い違うので、動作中の一覧で書き直す
+                    $reloadError = $_.Exception.Message
+                    try { Save-DevicesJson } catch {}
+                }
             }
             if ($res.restoredFile -eq "config.json") {
                 try {
@@ -490,13 +487,19 @@ Register-ApiRoute "POST" "/api/snapshots/restore" {
                         $rawCfg = [System.IO.File]::ReadAllText($cfgJsonPath, [System.Text.Encoding]::UTF8)
                         if (-not [string]::IsNullOrWhiteSpace($rawCfg)) {
                             Import-ConfigToSyncHash ($rawCfg | ConvertFrom-Json)
+                            Save-ConfigJsonSafely (New-ConfigSaveObject)
                         }
                     }
                 }
                 catch {}
             }
             Log-Audit -action "CONFIG_ROLLBACK" -target $payload.fileName -details "Restored configuration from snapshot: $($payload.fileName)" -clientIp $request.RemoteEndPoint.Address.ToString() -reportsDirectory $ReportsDir
-            Write-JsonResponse $response @{ status = "success"; message = "Restored from $($payload.fileName)"; restoredFile = $res.restoredFile }
+            if ($reloadError) {
+                Write-JsonResponse $response @{ error = $reloadError } 500
+            }
+            else {
+                Write-JsonResponse $response @{ status = "success"; message = "Restored from $($payload.fileName)"; restoredFile = $res.restoredFile }
+            }
         }
         else {
             Write-JsonResponse $response @{ error = $res.error } 500

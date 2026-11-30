@@ -201,6 +201,24 @@ function Enable-NtpServerSetting {
     }
 }
 
+function Get-NtpServiceRestoreAction {
+    <#
+    .SYNOPSIS
+        NTP サーバーをやめるとき、Windows Time サービスをどうするかを決めます (Disable-NtpServerSetting から使います)。
+    .PARAMETER StartType
+        戻す起動のしかた (Automatic / Manual / Disabled)。
+    .OUTPUTS
+        'Stop' (止める) か 'Restart' (起動し直して、戻した設定を読み込ませる)。
+    .NOTES
+        なぜ分けるか: 起動のしかたを「無効」にしても、動いているサービスはそのまま動き続け、
+        NTP サーバーの設定のまま時刻を配り続けるため。無効にするときだけは止めます。
+        Windows の設定を変えない関数なので、テストから直接呼んで確かめられます (tests\NtpServer.Tests.ps1)。
+    #>
+    param([string]$StartType)
+    if ($StartType -eq 'Disabled') { return 'Stop' }
+    return 'Restart'
+}
+
 function Disable-NtpServerSetting {
     <#
     .SYNOPSIS
@@ -212,7 +230,11 @@ function Disable-NtpServerSetting {
         (LocalClockDispersion は後から足した項目なので、古いファイルには無いことがある)。戻し終えたらファイルを消します。
     .NOTES
         -WhatIf を付けると、何も変えずに、変える内容だけを表示します。
-        この PC 自身が時刻を合わせる働き (インターネットなどから時刻をもらう) は、サービスを止めないので続きます。
+        サービスの扱いは、戻す起動のしかたで変わります (Get-NtpServiceRestoreAction)。
+          - 元が「自動」か「手動」: 起動し直して、戻した設定を読み込ませる。この PC 自身が時刻を合わせる働き
+            (インターネットなどから時刻をもらう) は続きます。
+          - 元が「無効」: サービスを止める。止めないと、動いているサービスが NTP サーバーの設定のまま時刻を
+            配り続けます (以前は止めておらず、再起動するまで配り続けていた)。
     #>
     [CmdletBinding(SupportsShouldProcess = $true)]
     param([Parameter(Mandatory = $true)][string]$BackupPath)
@@ -241,9 +263,15 @@ function Disable-NtpServerSetting {
             Remove-NetFirewallRule -Name $script:FirewallRuleName -ErrorAction Stop
         }
     }
-    if ($PSCmdlet.ShouldProcess("W32Time", "サービスの起動のしかたを「$($restore.serviceStartType)」に戻して、起動し直す")) {
+    $serviceAction = Get-NtpServiceRestoreAction -StartType $restore.serviceStartType
+    $serviceActionText = if ($serviceAction -eq 'Stop') { "止める" } else { "起動し直す" }
+    if ($PSCmdlet.ShouldProcess("W32Time", "サービスの起動のしかたを「$($restore.serviceStartType)」に戻して、$serviceActionText")) {
         Set-Service -Name W32Time -StartupType $restore.serviceStartType -ErrorAction Stop
-        if ($restore.serviceStartType -ne 'Disabled') {
+        if ($serviceAction -eq 'Stop') {
+            # 「無効」にしても、動いているサービスは止まらない。止めないと、戻す前の設定のまま時刻を配り続ける
+            Stop-Service -Name W32Time -Force -ErrorAction Stop
+        }
+        else {
             Restart-Service -Name W32Time -Force -ErrorAction Stop
             & w32tm.exe /config /update | Out-Null
         }
@@ -253,4 +281,4 @@ function Disable-NtpServerSetting {
     }
 }
 
-Export-ModuleMember -Function Get-NtpServerConfig, ConvertFrom-W32tmStatusText, Get-NtpLocalAddressList, Get-NtpServerStatus, Enable-NtpServerSetting, Disable-NtpServerSetting
+Export-ModuleMember -Function Get-NtpServerConfig, ConvertFrom-W32tmStatusText, Get-NtpLocalAddressList, Get-NtpServerStatus, Enable-NtpServerSetting, Get-NtpServiceRestoreAction, Disable-NtpServerSetting

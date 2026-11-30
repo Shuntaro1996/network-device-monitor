@@ -14,11 +14,26 @@ param(
     [switch]$IncludeE2E,
     [switch]$IncludeUI,
     [switch]$All,
-    [switch]$NoExit
+    [switch]$NoExit,
+    # テストが起動するサーバー (Server.ps1) を動かす PowerShell。省略すると Windows PowerShell 5.1 (powershell.exe)。
+    # "pwsh" と書くと PowerShell 7 で動かす (テストそのものは、いつも 5.1 と Pester 3.4.0 で動かす)。
+    [string]$ServerShell = ""
 )
 
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+# ── サーバーを動かす PowerShell の切り替え ─────────────────────────────────────
+# サーバーを起動するテスト (BulkAction・E2E-Lifecycle など) は、環境変数 NDM_TEST_SERVER_SHELL があればその PowerShell で、
+# 無ければ 5.1 (powershell.exe) でサーバーを起動する。環境変数はこのプロセスの中だけの値で、PC の設定は変えない。
+# 変更するときの注意: サーバーを起動するテストを増やしたら、同じように NDM_TEST_SERVER_SHELL を見ること
+#   (tests\PowerShell7.Tests.ps1 が、見ていないテストを見つける)
+if ($ServerShell) {
+    $shellCmd = Get-Command $ServerShell -ErrorAction SilentlyContinue
+    if (-not $shellCmd) { throw "ServerShell '$ServerShell' was not found." }
+    $env:NDM_TEST_SERVER_SHELL = $shellCmd.Source
+    Write-Host "[INFO] Test servers run on: $($shellCmd.Source)" -ForegroundColor Gray
+}
 
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host "  Network Device Monitor - Automated Test Suite" -ForegroundColor Cyan

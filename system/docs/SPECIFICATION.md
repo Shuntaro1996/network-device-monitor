@@ -38,6 +38,7 @@
    - [5.3 超高頻度モード（0.1s）状態退避・復元仕様](#53-超高頻度モード01s状態退避復元仕様)
    - [5.4 Chart.js リアルタイムグラフとメモリ管理](#54-chartjs-リアルタイムグラフとメモリ管理)
    - [5.5 クライアント・ライフサイクル管理](#55-クライアントライフサイクル管理)
+   - [5.6 IP アドレスのない機器（スイッチングハブ・PoE ハブ）と止まった場所の推定](#56-ip-アドレスのない機器スイッチングハブpoe-ハブと止まった場所の推定)
 6. [アラート・通知・監査ログ仕様](#6-アラート通知監査ログ仕様)
    - [6.1 アラート判定フロー](#61-アラート判定フロー)
    - [6.2 Webhook 通知ペイロード仕様](#62-webhook-通知ペイロード仕様)
@@ -57,7 +58,7 @@
 ## 1. システム概要と全体アーキテクチャ
 
 ### 1.1 システム目的と特徴
-本システムは、Windows環境において専用エージェントを導入することなく、PowerShell 5.1/7+ および標準Web技術を用いて以下の機能を提供するエンタープライズ向けネットワーク機器監視・可視化ソリューションです。
+本システムは、Windows環境において専用エージェントを導入することなく、Windows PowerShell 5.1 または PowerShell 7 および標準Web技術を用いて以下の機能を提供するエンタープライズ向けネットワーク機器監視・可視化ソリューションです。
 
 1. **超低遅延・高精度監視**: 最短 100ms（0.1秒）周期のPingによるミリ秒単位の瞬断・遅延・ジッター検知。
 2. **SNMP v1/v2c/v3 トラフィック・エラー監視**: 64bitカウンタ対応のリアルタイム帯域（Mbps）およびIFエラー（CRC/Discard）の自動収集。
@@ -67,8 +68,8 @@
 
 ### 1.2 技術スタック
 * **バックエンド**:
-  * PowerShell 5.1 / PowerShell 7+
-  * .NET Framework (`System.Net.HttpListener`, `System.Net.Sockets.UdpClient`, `System.Threading`, `System.Management.Automation.Runspaces`)
+  * Windows PowerShell 5.1（.NET Framework）/ PowerShell 7（.NET。7.7 で動作を確認）。どちらで起動しても同じように動く（下の「PowerShell 5.1 と 7 の違いへの対応」）
+  * .NET (`System.Net.HttpListener`, `System.Net.Sockets.UdpClient`, `System.Threading`, `System.Management.Automation.Runspaces`)
   * C# インラインP/Invoke（高精度タイマー `QueryPerformanceCounter`, `Iphlpapi.dll` ICMP API）
 * **フロントエンド**:
   * HTML5 / CSS3 (CSS Variables, Flexbox/Grid, Glassmorphism UI)
@@ -78,6 +79,15 @@
 * **外部バイナリ**:
   * `iperf3.exe` (v3.18 64bit)
   * `tracert.exe` (Windows 標準)
+
+#### PowerShell 5.1 と 7 の違いへの対応
+5.1 と 7 は中で使う .NET の版が違い、同じ書き方でも結果が変わるところがある。次のように、どちらで起動しても同じ結果になるようにしている。
+* **起動する PowerShell**: `Start-Monitor.bat` は Windows に最初から入っている 5.1（`powershell`）で `Watchdog.ps1` を起動し、5.1 が見つからない PC では 7（`pwsh`）で起動する（どちらも無ければ案内を出して終わる）。`Watchdog.ps1` は自分と同じ PowerShell でサーバーを起動する（`Get-ServerShellPath`。7 のときは `$PSHOME\pwsh.exe`）。以前は `powershell.exe` を名前で指定していて、7 で起動してもサーバーだけは 5.1 で動いていた。
+* **SNMP モジュールの置き場所**: `Install-Module -Scope CurrentUser` で入る場所は、5.1 が `ドキュメント\WindowsPowerShell\Modules`、7 が `ドキュメント\PowerShell\Modules` で、どちらももう一方を探さない。`Add-UserModulePaths`（`Prerequisites.psm1`）が、両方をこのプロセスの `$env:PSModulePath` の末尾に加える（PC の設定は変えない）。呼ぶ場所は `Server.ps1` の先頭、`tools\Check-Prerequisites.ps1`、`Test-SystemPrerequisites`。
+* **SSL 証明書の期限**: 7 では接続のあとに `$req.ServicePoint.Certificate` を読んでも常に空になる。`Test-WebAndSslEndpoint`（`Server.ps1` と `SnmpService.psm1` の 2 か所）は、接続のときの確認の呼び出し（`ServerCertificateValidationCallback`）で証明書を受け取る C# のクラス `NdmCertCapture` を使う。受け取れなかったとき（5.1 で前の接続を使い回したとき）だけ `ServicePoint` の証明書を使う。2 か所の C# の文は同じにする（同じプロセスで中身の違う同じ名前のクラスは作れない）。
+* **ファイルの文字コード**: `Out-File -Encoding UTF8` は 5.1 では目印（BOM）を付け、7 では付けない。`config.json` は `devices.json` と同じく `[System.IO.File]::WriteAllText` と `[System.Text.Encoding]::UTF8`（BOM 付き）で書く。ファイルを読むときは `Get-Content` に文字コードを指定するか、`[System.IO.File]::ReadAllText(..., UTF8)` を使う（5.1 の `Get-Content` は指定しないと Shift_JIS で読む）。監視の記録の CSV は、どちらでも `[System.Text.Encoding]::GetEncoding(932)`（Shift_JIS）で書く。
+* **JSON の日付**: 7 の `ConvertFrom-Json` は、`2026-11-24T20:42:53Z` のような日時の形の文字を、自動で日時の値に変える（5.1 は文字のまま）。サーバーが読み返すファイルや画面から届く本文に、文字として扱いたい日時を `T` を含む形で入れないこと（今は応答の `timestamp` だけで、読み返していない）。
+* **テスト**: テストそのものは 5.1 と Pester 3.4.0 で動かす。サーバーを 7 で動かして確かめるときは `Run-Tests.ps1` / `Run-InCopy.ps1` に `-ServerShell pwsh` を付ける（サーバーを起動するテストは環境変数 `NDM_TEST_SERVER_SHELL` を見る）。`tests\PowerShell7.Tests.ps1` は、7 が入っている PC では毎回、見張りとサーバーを 7 で起動して主な機能を確かめる。
 
 ---
 
@@ -327,9 +337,19 @@ flowchart LR
   "syslogEnabled": true,
   "syslogPort": 514,
   "trapPort": 162,
-  "autoShutdownOnDisconnect": true
+  "autoShutdownOnDisconnect": true,
+  "hubs": [
+    { "id": "hub_3f2a9c1b7d4e5f60", "name": "1 番線 PoE ハブ", "kind": "poe", "ports": 8, "group": "ホーム",
+      "connectedTo": "192.168.1.2", "memo": "ホーム端の盤内", "x": -190.0, "y": 0.0 }
+  ]
 }
 ```
+
+* **`hubs`**: 構成図に「通り道の機器」として載せる、IP アドレスのない機器（スイッチングハブ・PoE ハブ）の一覧（§5.6）。機器の一覧（`devices.json`）とは分けて、ここに保存する。
+  * `id`: `hub_` + 16 けたの英数字（小文字）。形は `Test-HubId`（`PingEngine.psm1`）と画面の `isHubId` で確かめる。機器の `connectedTo` には、IP アドレスの代わりにこの `id` を書く（「`-`」を使わないのは、画面が線の名前 `edge-子-親` を「`-`」で分けて読むため）。
+  * `name`（1〜100 文字。改行などの見えない文字は不可）、`kind`（`switch` = スイッチングハブ / `poe` = PoE ハブ / `poeplus` = PoE+ ハブ。`Test-HubKind` と画面の `HUB_KIND_LABELS`）、`ports`（ポート数 1〜256。`null` なら決めていない＝つなげる数に上限なし）、`group`、`connectedTo`（親の IP かハブの `id` を「,」区切りで 2 つまで）、`memo`（500 文字まで）、`x` / `y`（構成図の位置。未配置は `null`）。
+  * 読み込むときは `ConvertTo-HubList`（`Server.ps1`）が確かめ、正しくない項目は黙って捨てる（id の形が違う・名前が空・同じ id の 2 件目・201 件目以降）。種類が分からなければ `switch`、ポート数が 1〜256 の整数でなければ `null`、使えないグループ名は「グループなし」、親は IP かハブの id の形のものだけ残す。つながっている数がポート数を超えていても直さない（画面で知らせる）。親が登録済みかどうかは確かめない（起動時は機器の一覧より先に設定を読むため。画面と見張りの処理は、見つからない親を無視する）。
+  * なぜ機器の一覧と分けたか: Ping・SNMP・記録・レポートなど、ほぼすべての処理が IP アドレスで機器を見分けているため。分ければ見張りの処理はそのままで、構成図と親子のつながりだけがハブを知ればよい。CSV の取り込み（機器の一覧の入れ替え）でハブが消えないのも、この分け方による。設定のバックアップと設定の控えには一緒に入る。
 
 ---
 
@@ -446,6 +466,9 @@ flowchart TD
 * **超高頻度モード（100ms / 0.1秒）**:
   特定の重要機器（`highFreqTargetIps`）のみを対象に100ms周期で極限計測。それ以外の機器は「直前の正常生存色・遅延・トラフィック」をキャッシュから維持し、無駄なICMPストームとCPU負荷を防止。
   ダッシュボードの遅延推移グラフ（`dashboard-unified-canvas`）には、対象外の有効な機器（5.0s間隔）も点線（`borderDash: [6,4]`）で描画し、凡例に `(5.0s)` を付ける。カードを表示しない機器も、グラフ用の履歴は `pushLatencyHistory()` で記録する。
+* **統計の入れ物とエラーの受け止め**:
+  機器ごとの統計（`$syncHash.Stats[IP]`。直近 30 回の結果 `RecentResults`・遅延 `RecentLatencies`・瞬断の明細 `OutageEvents` など）を作るのは `Initialize-DeviceLog` だけ。Ping の処理は、そこで作る項目がそろっている前提で書き込む。一時停止中の機器には作らず、監視を始めるとき（追加・再開・IP の変更で監視を続けるとき）に作る。
+  1 台の統計の更新でエラーになっても、その回のその機器の統計を飛ばして次の機器へ進み、Ping の処理は止めない。エラーは機器ごとに最初の 1 回だけ `debug.log` に `Ping stats update error for <IP> (monitoring continues)` と書く。以前は受け止めておらず、1 台のエラーで全機器の状態の更新と通知が止まり、Watchdog の再起動まで戻らなかった。
 
 ---
 
@@ -571,6 +594,10 @@ sequenceDiagram
 * **表示**: 機器カードと構成図のノード。接続中は 1 行目に SSID、2 行目に電波の強さ（カードでは「/ 接続 <txBitrate>」も）を出す。カードでは欄の幅で折り返し、ノードでは半角 17 文字分（全角は 2 文字分）で切り詰める。`txBitrate` はリンク速度（電波で出せる上限）なので「接続速度」と表記し、通信量（Tx/Rx）とは区別する。構成図のノードでは通信量の表示位置に無線状況を出し、通信量はツールチップと線の数字に残す。`Disconnected` は画面のアラートと音で通知する（Webhook・メールは送らない）。
 * **履歴**: 確認結果を記録専用スレッドがセッションフォルダの `obr_wireless_<IP>.csv`（UTF-8 BOM 付き、10MB で `_1` へ切り替え）に追記する。2 回目以降の切り替えでは `_1` の古い記録が消えるので、目印の `obr_wireless_<IP>.discarded` を作る。機器の IP アドレスを変更すると、これらのファイル名も変更して履歴を引き継ぐ（変更先に同名のファイルがあるときは上書きしない）。確認は機器ごとに最大 8 台まで同時に行うので、応答の遅い機器があっても他の機器の 10 秒間隔は保たれる（同じ機器の確認が 10 秒で終わらないときは、終わってから次を始める）。`loggingEnabled` が false のときは記録しない。パスワード未設定・復号不可の状態は確認していないので記録しない。
 * **履歴画面**: 機器カードの無線の表示を押すと、今回の起動分の履歴をモーダルで表示する。`GET /api/obr/history?ip=<IP>` が `obr_wireless_<IP>_1.csv` と `obr_wireless_<IP>.csv` を古い順に別スレッドで読み、`points`（`t`、`signal`、`rate`）と `events`（`disconnected` / `recovered` / `roamed` / `unreachable` / `loginFailed`）を返す。`points` は最大 2,000 点に間引き、区間の最小値をその時刻で残す。区間内に切断などがあるときは、グラフが途切れるよう値なしの点にする。`events` は間引く前の全行で判定し、最新 500 件を返す。最後の出来事は、最後の記録が 10 分以内なら `ongoing: true` で現在までの長さを返し、それより古ければ確認が止まったとみなして `ongoing: false` で最後の記録までの長さを返す。古い記録が消えているときは `olderDiscarded: true` を返し、画面に表示する。自動更新はせず、「更新」ボタンで読み直す。
+* **周波数帯**: チャンネルの文字（例: `36 (5GHz) 40MHz`）から `Get-ObrFrequencyBand` で「〜GHz」を取り出す。書かれていないときは空（画面では「不明」）にし、チャンネルの番号からは推測しない（1〜13 などの番号は 2.4GHz 帯と 6GHz 帯の両方にあるため）。
+  * CSV: `obr_wireless_<IP>.csv` のいちばん右の `周波数帯` の列に書く（前からある 9 列の位置は変えない）。接続していない行は空。
+  * API: `/api/obr/history` は、`points[].band`（間引いたときは、残した時刻の周波数帯。値なしの点では空）、`recovered` の `band`、`roamed` の `fromBand`（前のアクセスポイントに最後につながっていたときのもの）/ `toBand`、`bands`（接続中の記録の件数。`{ band, count }` を多い順。間引く前の全行で数える）、`lastBand` / `lastChannel`（最後に接続していたときのもの）を返す。読むのは `周波数帯` ではなくチャンネルの列なので、列を足す前の 9 列の CSV でも値が出る。
+  * 画面: 無線履歴の上の行（`describeObrBands`）、出来事の一覧（`describeObrEvent`）、グラフのツールチップ。
 * **注意**: OBR との通信は平文の HTTP。ログイン回数を減らすため、状態ページを読めるあいだは再ログインしない。
 
 ### 3.6.1 SNMP Trap 受信エンジン
@@ -589,6 +616,7 @@ SNMP 詳細収集 Runspace（`$snmpDetailScriptBlock`）が、以下のプロト
 4. **IP-to-Physical ARP Table**: `.1.3.6.1.2.1.4.22.1.2` (MAC-to-IP)
 
 隣接機器のIPが監視対象一覧（`$syncHash.Devices`）に含まれている場合、自動的に `connectedTo` フィールドを更新してトポロジー図に結線を描画します。
+ただし、親に IP のないハブ（`hub_...`。§5.6）を選んだ機器は付け替えない（ハブが LLDP をそのまま通し、ハブの上のスイッチが隣に見えるため）。
 
 #### 3.7.1 線の通信量（親のポートの値）
 構成図の線（子 → 最初の親）には、親の機器の「子がつながっているポート」の SNMP の値を出す。計算の部品は `SnmpService.psm1`（`Get-PortRateMap` / `ConvertTo-MacKey` / `Get-FdbPortMap` / `Get-UplinkTraffic`）にあり、テストは `tests/Monitor.Tests.ps1` の 8d。
@@ -621,6 +649,7 @@ Ping監視Runspace（`$pingScript`）内で、約10秒周期でOSの近隣キャ
   | ファイル | 内容 |
   |---|---|
   | `Devices.ps1` | 機器の一覧・登録・編集・削除・並べ替え・一括操作、全機器の状態、画像のアップロード |
+  | `Hubs.ps1` | IP のない機器（スイッチングハブ・PoE ハブ）の登録・編集・削除（§5.6） |
   | `DeviceRemote.ps1` | リモート操作とログの取得、機器の設定のバックアップ |
   | `DeviceSnmp.ps1` | SNMP で取得する機器の詳細 |
   | `Settings.ps1` | 設定の読み書き・書き出し・取り込み、通知のテスト、控えからの復元 |
@@ -685,18 +714,21 @@ Ping監視Runspace（`$pingScript`）内で、約10秒周期でOSの近隣キャ
 
 | メソッド | URL | 説明 | スレッドセーフティ |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/devices` | 登録機器一覧（`devices.json`）の取得 | スナップショット読込 |
-| `POST`| `/api/device` | 単一機器の新規追加 | `DevicesLock` 排他制御 |
-| `POST`| `/api/devices/bulk` | 複数機器の一括追加・更新（送られた項目だけ更新し、省略した項目は登録済みの値を保つ。中身に問題がある行は飛ばし、その数を結果の `skipped` で返す。CSV インポートも使用） | `DevicesLock` 排他制御 |
-| `POST`| `/api/device/edit` | 機器設定の編集（IP変更、アイコン、接続先等） | `DevicesLock` 排他制御 |
+| `GET` | `/api/devices` | 登録機器一覧（`devices.json`）の取得。`hubs` に IP のない機器（ハブ）の一覧も返す（1 件でも配列。§5.6） | スナップショット読込 |
+| `POST`| `/api/hub` | IP のない機器（ハブ）の登録。本文は `{ name, kind, ports, group, connectedTo, memo }`（`ports` は空なら決めない）。`id` はサーバーが作り、`{ status, hub }` を返す。名前が空・種類が `switch` / `poe` / `poeplus` 以外・ポート数が 1〜256 の整数でない・使えないグループ名・登録されていない親・親が 3 つ以上・親にしたハブのポートに空きが無い・200 台を超えるときは `400`。`config.json` に保存できなければ `500`（動作中は登録済み） | `config.json` に保存（`Set-HubList`） |
+| `POST`| `/api/hub/edit` | ハブの編集。本文は `{ id, name, kind, ports, group, connectedTo, memo }`（送った内容で置き換える。`ports` を送らないと「決めていない」になる）。位置は引き継ぎ、グループを変えたときだけ消す（機器の編集と同じ）。自分自身や、親子が輪になる親（`Test-TopologyParentLoop`）、ポート数を今つながっている線の数より少なくする変更、空きの無いハブを親にする変更は `400`。`id` の形が違うと `400`、見つからないと `404` | `config.json` に保存 |
+| `POST`| `/api/hub/delete` | ハブの削除。本文は `{ id }`。消したハブを親にしていた機器（`devices.json`）とハブ（`config.json`）から、その親を外す（自動ではつなぎ直さない）。見つからないと `404` | `DevicesLock` 排他制御 + `config.json` に保存 |
+| `POST`| `/api/device` | 単一機器の新規追加。親にポート数を決めたハブを選び、ハブに空きが無いときは何も変えずに `400`（`Get-HubPortProblem`。§5.6） | `DevicesLock` 排他制御 |
+| `POST`| `/api/devices/bulk` | 複数機器の一括追加・更新（送られた項目だけ更新し、省略した項目は登録済みの値を保つ。中身に問題がある行（数でない `port`、暗号化できないパスワード、使えないグループ名など）は何も変えずに飛ばし、その数を `skipped`、IP の一覧を `skippedIps`、IP と理由の組を `skippedDetails`（`[{ ip, reason }]`）で返す。全部の行を飛ばしても `200` なので、画面は `skipped` を確かめて「登録できなかった機器」を理由つきで知らせる（`describeBulkSkipped`）。CSV インポートも使用） | `DevicesLock` 排他制御 |
+| `POST`| `/api/device/edit` | 機器設定の編集（IP変更、アイコン、接続先等）。構成図のリンク追加・削除もこれを使う。親にポート数を決めたハブを選び、ハブに空きが無いときは何も変えずに `400`（前からそのハブにつながっている機器の線は数えない） | `DevicesLock` 排他制御 |
 | `POST`| `/api/device/toggle` | 単一機器の監視有効/無効の切り替え | `DevicesLock` 排他制御 |
 | `POST`| `/api/device/upload-image` | 機器アイコン用画像のアップロード（png/jpg/gif/webp/bmp/ico のみ・10MB まで。ファイル名は `X-File-Name` に URL エンコードして渡す） | ファイル保存 (`public/uploads`) |
-| `POST`| `/api/devices/delete` | 機器の削除および関連履歴CSVのクリーンアップ | `DevicesLock` 排他制御 |
+| `POST`| `/api/devices/delete` | 機器の削除および関連履歴CSVのクリーンアップ。消した機器は、ほかの機器とハブの親（`connectedTo`）からも外す（ハブは `Update-HubParentReferences` で `config.json` も保存） | `DevicesLock` 排他制御 |
 | `POST`| `/api/devices/reorder` | 機器の並び順（表示順序）の保存。管理画面の行のドラッグと「グループ内を並べ替え」（名前順・種類順・IP アドレス順。`app.js` の `sortDevicesWithinGroups`）の両方がこれで保存する。グループの並び順と所属グループは変えずに送る | `DevicesLock` 排他制御 |
-| `POST`| `/api/devices/positions`| トポロジー図上の座標（x, y）の一括保存 | `DevicesLock` 排他制御 |
+| `POST`| `/api/devices/positions`| トポロジー図上の座標（x, y）の一括保存。`ip` にハブの `id` が来たときは、ハブの位置として `config.json` に保存する（画面が機器とハブを 1 回で送れるように）。登録されていない IP・ハブの id は捨てる。ハブの位置を保存できなかったときは `500` | `DevicesLock` 排他制御 |
 | `POST`| `/api/devices/bulk-action`| 選択機器の一括操作（`action`: `pause`・`disable` / `resume`・`enable` / `delete` / `change-group`。知らない名前は 400） | `DevicesLock` 排他制御 |
 | `GET` | `/api/reports/compare` | 期間の比較。`fromA` / `toA` / `fromB` / `toB`（`yyyy-MM-dd`）の 2 つの期間について、各監視記録の `_checkpoint.json` を機器ごとに集計して返す。日付が不正なときは 400 | 別スレッドで集計（`PeriodCompare.psm1`） |
-| `POST`| `/api/devices/import` | 機器設定のインポート（JSONによる一括復元） | `DevicesLock` 排他制御 |
+| `POST`| `/api/devices/import` | 機器設定のインポート（JSONによる一括復元。今の一覧をまるごと入れ替える）。登録できない行が 1 行でもあれば何も変えずに `400`（`error` に理由の文、`invalidRows` に `[{ row, ip, reason }]`）。入れ替えは `Import-DeviceListToSyncHash`（下の「機器一覧の取り込み」を参照） | `DevicesLock` 排他制御 |
 
 #### `POST /api/device/edit` リクエスト例
 ```json
@@ -715,6 +747,10 @@ Ping監視Runspace（`$pingScript`）内で、約10秒周期でOSの近隣キャ
 }
 ```
 
+IP を変えるとき、ほかの機器とハブの親（`connectedTo`）に書かれた古い IP は、新しい IP に付け替える（ハブは `Update-HubParentReferences`）。親に IP のないハブ（`hub_...`）を選ぶこともできる。
+
+IP を変えるとき、メモリ上の履歴（`History`）と統計（`Stats`）は、あれば新しい IP へ移す。無いとき（一時停止のまま登録した機器など）はここでは作らず、監視するときに `Initialize-DeviceLog` が作る（統計の入れ物を作るのは `Initialize-DeviceLog` だけ。3.1 を参照）。以前はここで項目の足りない統計を作っていて、そのあと監視を再開すると Ping の処理が止まっていた。
+
 ---
 
 ### 4.4 システム設定・バックアップ系 API
@@ -723,11 +759,11 @@ Ping監視Runspace（`$pingScript`）内で、約10秒周期でOSの近隣キャ
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/config` | 現在のシステム設定取得 | 即時応答 |
 | `POST`| `/api/config` | システム設定の更新（周期、閾値、通知先等） | 即時反映 & JSON保存 |
-| `POST`| `/api/topology/group-frames` | 構成図のグループの枠を手で決めた大きさの保存。本文は `{ frames: { "グループ名": { x, y, w, h } } }` で、届いた一覧で丸ごと置き換える（空の `{}` ですべて自動の大きさに戻る）。値は `ConvertTo-GroupFrameTable` で確かめ、正しくない項目は捨てる。`frames` が無いと `400`、保存の失敗は `500` | 即時反映 & config.json の `groupFrames` に保存 |
+| `POST`| `/api/topology/group-frames` | 構成図のグループの枠を手で決めた大きさの保存。本文は `{ frames: [{ name: "グループ名", x, y, w, h }, ...] }` の配列で、届いた一覧で丸ごと置き換える（空の `[]` ですべて自動の大きさに戻る）。配列にしているのは、大文字と小文字だけが違うグループ名（`Office` と `office`）を別々に保存するため（グループ名をキーにした JSON は PowerShell 5.1 で読めない）。前の版の形（`{ "グループ名": {...} }`）も読める。値は `ConvertTo-GroupFrameList` で確かめ、正しくない項目は捨てる。`frames` が無いと `400`、保存の失敗は `500` | 即時反映 & config.json の `groupFrames` に保存 |
 | `GET` | `/api/config/export` | 設定＋機器情報のフルバックアップJSON生成・ダウンロード | 即時ダウンロード |
-| `POST`| `/api/config/import` | バックアップJSONからの完全リストア | `DevicesLock` 排他制御 |
-| `GET` | `/api/snapshots/list` | 自動/手動作成された機器構成スナップショット一覧 | 即時応答 |
-| `POST`| `/api/snapshots/restore` | 指定スナップショットからの機器構成ロールバック | `DevicesLock` 排他制御 |
+| `POST`| `/api/config/import` | バックアップJSONからの完全リストア。機器の一覧を先に確かめ、登録できない行があれば設定も機器も変えずに `400`（`invalidRows` 付き）。設定は反映したあと、届いた内容ではなく動作中の設定（`New-ConfigSaveObject`）で `config.json` を書く（古いバックアップに無い `groupFrames` なども今の値のまま保存し、画面とファイルをそろえる） | `DevicesLock` 排他制御 |
+| `GET` | `/api/snapshots/list` | 自動/手動作成された機器構成スナップショット一覧（`system\backups` の中で、名前が `devices_*.json` / `config_*.json` の形のファイルだけ。同じフォルダの NTP の控え `ntp_server_backup.json` は出さない） | 即時応答 |
+| `POST`| `/api/snapshots/restore` | 指定スナップショットからの機器構成ロールバック。機器一覧の控えは、書き戻す前に中身を確かめ（`Read-ConfigSnapshot`）、登録できない行があればファイルも変えずに `400`（`invalidRows` 付き）。問題が無ければ書き戻して `Import-DeviceListToSyncHash` で入れ替える。設定の控えは、書き戻して読み込み直したあと、動作中の設定で `config.json` を書き直す | `DevicesLock` 排他制御 |
 | `POST`| `/api/config-backup/run` | 機器コンフィグSSH/TFTP自動取得（将来拡張用） | 非同期実行 |
 | `GET` | `/api/config-backup/list` | 取得済みの機器コンフィグの一覧 | 即時応答 |
 | `GET` | `/api/config-backup/diff` | `?f1=...&f2=...` で指定した 2 つの機器コンフィグの差分 | 即時応答 |
@@ -769,7 +805,7 @@ Ping監視Runspace（`$pingScript`）内で、約10秒周期でOSの近隣キャ
 | `GET` | `/api/ip-conflicts` | 検出中のIPアドレス競合（MACアドレス不一致・急変）情報一覧取得 |
 | `GET` | `/api/audit-logs` | 操作監査ログ（`audit.log`）の取得 |
 | `GET` | `/api/history` | 指定機器の過去ログ取得（日本語・英語ヘッダー自動正規化返却） |
-| `GET` | `/api/obr/history` | 指定した OBR の無線履歴（グラフの点と出来事の一覧）を取得 |
+| `GET` | `/api/obr/history` | 指定した OBR の無線履歴（グラフの点・出来事の一覧・周波数帯の内訳）を取得 |
 | `GET` | `/api/device/ports` | `?ip=親&child=子` 親の機器のポートの一覧（`index` / `name` / `tx` / `rx`）と、子の自動のポート（`autoPort`）。監視が集めた値を返すだけで、機器へは問い合わせない |
 | `GET` | `/api/device/logs` | 取得済みの機器ログの一覧 |
 | `GET` | `/api/device/log-download` | `?file=...` で指定した機器ログのダウンロード |
@@ -790,14 +826,19 @@ Ping監視Runspace（`$pingScript`）内で、約10秒周期でOSの近隣キャ
 * **ダッシュボード画面 (`view-dashboard`)**:
   * グループ別タブ切り替え、機器ステータスカード一覧、ヒートマップタイムライン、Chart.js 遅延推移グラフ、サマリー統計。
 * **システムトポロジー画面 (`view-topology`)**:
-  * Vis-network による Packet Tracer 風グラフィカル結線図、ドラッグ＆ドロップ接続、右クリックコンテキストメニュー、機器詳細編集モーダル。
-  * **グループの枠**: ふだんは中の機器がちょうど収まる大きさ（自動の枠）。枠の端（上下左右・四隅、画面上で 8px の幅）をドラッグすると大きさを変えられ、`config.json` の `groupFrames`（`/api/topology/group-frames`）に保存する。描く枠は「手で決めた枠」と「自動の枠」の両方を囲む最小の長方形なので、自動の枠より小さくはならず、機器を枠の外へ動かすとその分だけ広がる。[Alt] でのグループの移動では枠も一緒に動く。「階層ツリー整列」ですべての枠を自動の大きさに戻す。計算は `app.js` の `computeGroupRects`。
+  * Vis-network による Packet Tracer 風グラフィカル結線図、ドラッグ＆ドロップ接続、右クリックコンテキストメニュー、機器設定のパネル。
+  * **機器設定のパネル (`#topology-edit-panel`)**: 機器（ノード）をクリックすると（vis-network の `selectNode`）、構成図の右に開く（`openTopologyEditPanel`）。直せるのは機器名・グループ・親機器 2 つ（`topo-parent-ip` / `topo-connected-to-2`）・アイコン。保存は `/api/device/edit`（IP は変えない。送らない項目は今の値が残る）。
+    * 親の欄は `fillParentOptions` で作り（監視中の機器とハブだけ）、今の親が一時停止中の機器のときは `keepParentOption` で「— 一時停止中」の選択肢を足す。足さないと、名前だけ直して保存したときに親とのつながりが消えるため。消した機器やハブは足さない（サーバーが親から外しているので、足すと書き戻してしまう）。2 つ目の欄が無いと、リンク追加で作った 2 本目の親が保存で消えるため、2 つ目の欄も置く。
+    * 閉じるのは、×、何もない所や線のクリック（`deselectNode` で、選ばれている機器が無いとき）、ハブのクリック、保存の成功。別の機器のクリックでは、閉じずにその機器へ切り替える（`deselectNode` は新しい機器の `selectNode` のあとにも来るため、選ばれている機器があるときは閉じない）。ドラッグだけでは開かない。リンク追加・削除の操作中は開かない。
+  * **最初から隠してある部品の出し方**: `index.html` で最初から `class="hidden"`（`display: none !important`）の部品は、`style.display` では出せない（`!important` が勝つ）。出し入れは `setElementShown(el, shown)`（`hidden` の付け外しと `style.display` を空に戻す）で行う。以前はこれが原因で、機器設定のパネル・画像のアップロード欄・MTR の実行中の表示が出なかった（2026-11-28 修正）。`tests/app-functions.check.js` が、`style.display` だけで出そうとしている所を探して知らせる。
+  * **グループの枠**: ふだんは中の機器がちょうど収まる大きさ（自動の枠）。枠の端（上下左右・四隅、画面上で 8px の幅）をドラッグすると大きさを変えられ、`config.json` の `groupFrames`（`[{ name, x, y, w, h }]` の配列。`/api/topology/group-frames`）に保存する。描く枠は「手で決めた枠」と「自動の枠」の両方を囲む最小の長方形なので、自動の枠より小さくはならず、機器を枠の外へ動かすとその分だけ広がる。[Alt] でのグループの移動では枠も一緒に動く。「階層ツリー整列」ですべての枠を自動の大きさに戻す。計算は `app.js` の `computeGroupRects`。
 * **IPerf3 計測画面 (`view-iperf`)**:
   * サーバー/クライアント切り替え、リアルタイム折れ線グラフ、コンソールリアルタイムストリーミング出力、設定プリセット。
 * **Syslog / 監査ログ画面 (`view-syslog`)**:
   * ファシリティ/セベリティ色分けテーブル、リアルタイム受信、フィルタリング検索。
 * **機器・システム管理画面 (`view-manage`)**:
   * 機器一覧テーブル、CSV/JSON一括インポート・エクスポート、監視パラメータ設定、通知先設定。
+  * **機器の編集フォーム (`#device-form`)**: 中身を入れるのは `openDeviceModal(device)` だけ（一覧の ✎、構成図の右クリックの「機器の編集」、詳細画面からの「機器の編集へ」のどれも、これを呼ぶ）。親の欄は 2 つ（`dev-parent-ip` / `dev-connected-to-2`）で、構成図の機器設定のパネルと同じく `keepParentOption` で一時停止中の親を残す。保存は 2 つの欄の値を、空と重複を除いて「,」でつないで `connectedTo` に入れる。新しい機器の登録では、2 つの欄とも「なし」に戻す。以前は親の欄が 1 つだけで、保存すると 2 本目の親と一時停止中の親が消えていた。また右クリックの「機器の編集」が別の入れ方で一部の項目しか入れず、前に編集した機器の親・Web URL・SNMPv3・リモート管理などの値が残って、保存でその値になっていた（2026-11-28 修正）。
   * **グループ内の並べ替え**: 一覧の上のボタンで、グループの中の機器を名前順（`Intl.Collator('ja', { numeric: true })`。漢字は読みではなく文字コードの順になる）・種類順（`DEVICE_TYPE_SORT_ORDER`: cloud → router/switch → bridge → ap → server → camera → decoder → controller → pc → その他、同じ種類は名前順）・IP アドレス順（4 つの数を順に比較）に並べ替え、確認のあと登録順として保存する（表示だけの切り替えではない）。行のドラッグでの並べ替えも引き続き使える。
 * **文字の大きさ (読みやすさ)**: 基準の文字は 17px（`html { font-size: 106.25% }`）。文字と余白は主に `rem` で書くので、基準を変えると全体のつり合いを保ったまま大きさが変わる。補足の文字も 0.72rem（約 12px）未満にはしない（`style.css` の末尾「読みやすさの調整」）。グラフの目盛りと凡例は 11〜12px。機器の詳細の画面は最大幅 1120px で、タブは折り返して全部を表示する。
 
@@ -881,6 +922,30 @@ stateDiagram-v2
   `document.addEventListener('visibilitychange')` および `window.addEventListener('focus')` により、タブがバックグラウンドから復帰した瞬間に即座にハートビートを再送し、サーバー側のタイムアウト（60秒）を確実にリセット。
 * **安全な終了ビーコン (`navigator.sendBeacon`)**:
   ブラウザのタブ/ウィンドウが閉じられた際、`beforeunload` / `pagehide` イベントで `/api/shutdown` を送信し、サーバープロセスを安全に終了・ログ保存。
+
+---
+
+### 5.6 IP アドレスのない機器（スイッチングハブ・PoE ハブ）と止まった場所の推定
+IP アドレスを持たないハブ（スイッチングハブ・PoE ハブ・PoE+ ハブ）を、構成図に「通り道の機器」として載せる。Ping では見張らない。保存先は `config.json` の `hubs`（§2.2）、API は §4.3（`/api/hub` など）、処理は `Server.ps1` の「IP アドレスのない機器」の関数群と `api/Hubs.ps1`。テストは `tests/Hubs.Tests.ps1` と `tests/app-functions.check.js`。
+
+* **登録（管理画面の「IP のない機器 (ハブ)」の欄）**: 名前・種類（スイッチングハブ / PoE ハブ / PoE+ ハブ）・ポート数（任意）・グループ・親の機器（2 つまで）・メモを入れて 1 台ずつ登録・編集・削除する（`renderHubList` / `openHubForm`）。構成図の右クリックの「機器の編集」でも、この欄が開く。ダッシュボードのカード・遅延のグラフ・レポート・期間の比較には出さない（測っていないため）。CSV の取り込み・書き出しにも含めない。
+* **親子のつながり**: 機器とハブのどちらも、親に機器とハブのどちらでも選べる（「親の機器」の選択肢の「IP のない機器 (ハブ)」のまとまり。`fillParentOptions`）。構成図の「リンク追加」「リンク削除」もハブに使える（`saveTopologyParents`）。親が輪になるハブの編集は断る。機器の親が輪になるかは確かめない（今までと同じ）が、たどる処理はどれも、一度たどったものを二度たどらないので止まらない。
+* **ポート数**: ケーブル 1 本がポートを 1 つ使うとみなし、「上の機器への線（ハブの親の数）」と「下の機器やハブからの線（そのハブを親にしているものの数）」を足した数を使っているポートとする（サーバー `Get-HubPortsUsed` / 画面 `countHubPortsUsed`。一時停止中の機器も数える）。ポート数を決めたハブには、この数を超えて線をつなげない。
+  * 確かめる場所: ハブの登録・編集（自分のポートと、親にしたハブのポート。`Get-HubRecordProblem`）、機器の登録・編集（`Get-HubPortProblem`）。構成図の「リンク追加」はこの API を通るので止まり、画面も先に確かめて「空きがありません」と知らせる（`getHubLinkPortError`）。編集中の機器が前からつながっているハブの線は数えない（つなぎ直さないだけの編集を断らないため）。
+  * 「親の機器」の選択肢では、空きの無いハブを選べなくし「空きなし」と添える（`fillParentOptions`）。
+  * ポート数を、今つながっている数より少なくはできない（どの線を外すかは利用者が決める）。
+  * CSV・バックアップ・控えからの取り込みでは確かめない（取り込みを止めないため）。超えているときは、管理画面の一覧に赤で「ポート数を超えています」、構成図の絵に赤で「9/8」のように出す。
+* **構成図の表示**: 構成図の処理は機器を「`ip` を名前にした点」として扱うので、ハブを同じ形（`ip` = ハブの `id`、`isHub: true`、`hubPorts`）に直して機器と並べる（`hubToTopologyItem` / `getTopologyItems`）。絵は機器と同じ大きさで、枠を点線・色を薄くし、「IP なし・見張りなし」と書く（`createHubNodeSvg`）。種類の横に、ポート数を決めたハブは「5/8」のように使っている数を出す。PoE ハブと PoE+ ハブは電気のしるし（稲妻）を付け、PoE+ ハブは稲妻の右に「+」を付ける。グループの枠に入り、位置は `/api/devices/positions` で保存する。「階層ツリー整列」では、ハブはスイッチと同じ段から始め、親の 1 段下に並ぶ。
+* **線**: ハブには状態も通信量も無いので、線の色と数字は機器の側で決める。機器 → ハブの線は機器自身の通信量、ハブ → 上の機器の線は「↑- / ↓-」。親がハブの機器は「親のポート」を選べない（ハブに SNMP が無いため。保存済みの手動のポートは消さない）。
+* **経路トレース**: 経路の調査（traceroute）はハブを見つけられないが、地点と地点の間を構成図の線でたどるとき（`computeFullTracePath`）にハブを通るので、通り道のハブも光る。ハブ自身には経路トレースのメニューを出さない（IP アドレスが無いため）。
+* **親の障害による通知の抑止**: 親がハブのときは、ハブの上の IP のある機器を親として判定する（`Resolve-ParentDeviceIps`。画面の `isAlertSuppressed` も `resolveParentDeviceIps` で同じ判定）。例: スイッチ → ハブ → カメラ で、スイッチが止まったらカメラの通知を止める。上に IP のある機器がいないハブだけが親なら、通知は止めない。
+* **自動の親の付け替え（§3.7）**: ハブを親にした機器は、LLDP などで見つけた隣の機器に付け替えない（安いハブは LLDP をそのまま通すので、ハブの上のスイッチが隣に見え、付け替えるとハブが通り道から外れるため）。
+* **止まった場所の推定（`computeSuspectedHubs`）**: 次の 3 つがそろったハブを「原因の可能性」として、赤い点線と「⚠ 原因の可能性」の文字で示し、そのハブにつながる線も赤い点線にする。画面に出すだけで、通知は増やさない（止まった機器の通知はこれまでどおり届くため）。
+  1. ハブの「すぐ下の IP のある機器」（間にハブだけをはさむ機器も含む）が 2 台以上ある。一時停止中の機器と、まだ状態がわからない機器は数えない。1 台だけのときは、その機器自身の故障と見分けられないので推定しない。
+  2. それらがすべて止まっている（`Failed` / `Error` / `Offline`）。
+  3. ハブの上の IP のある機器のうち 1 台でも動いている（`Success` / `Warning`）。上に機器が登録されていないハブは推定しない（上が動いているかを確かめられないため。監視している PC 自身のネットワークが切れたときに、すべてのハブが赤くならないようにする意味もある）。
+  ハブの下にさらにハブがあり、どちらも条件に合うときは両方を示す。結果は状態が届くたびに作り直して `suspectedHubIds` に持ち、線の色を決める処理（1 秒に何十回も呼ばれる）はこの結果を使う。
+  「原因の可能性」の文字はカードの上の端に書く。線の真ん中の札（OFFLINE など）は、親子の間隔の半分の所＝カードの下の端に重なるため、下に書くと隠れてしまう。
 
 ---
 
@@ -1024,7 +1089,7 @@ while ($syncHash.Running) {
 ### 7.5 セキュリティ・堅牢化設計
 * **Path Traversal 防御**: 静的ファイル配信時、リクエストパスの正規化（`GetFullPath`）を行い、`publicDir` 外へのディレクトリトラバーサルアクセスを `403 Forbidden` で遮断。
 * **IPアドレス形式の厳格検証**: すべてのAPI入力において、正規表現 `^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$` によるIPv4形式検証を実施。
-* **SNMPv3 暗号化通信**: 認証は MD5 / SHA、暗号化は DES / AES（128 ビット）に対応する。方式の選択は `SnmpService.psm1` の `New-SnmpV3PrivacyProvider` の 1 か所で行う。暗号化を指定されたのに暗号化できないとき（認証なし、または AES192 / AES256 など対応していない方式）は、暗号化なしで送らず例外にして、その機器の問い合わせをやめ、理由を `debug.log` に残す。
+* **SNMPv3 暗号化通信**: 認証は MD5 / SHA、暗号化は DES / AES（128 ビット）に対応する。方式の選択は `SnmpService.psm1` の `New-SnmpV3PrivacyProvider` の 1 か所で行う。表をまとめて読む Walk は、ライブラリ (SharpSnmpLib 7.5) の Walk に暗号化の部品を渡せる形が無いため、`SnmpService.psm1` の `Get-SnmpV3SubtreeRows` で GetNext を 1 行ずつ繰り返して読む（`Server.ps1` の写しと時間のかかる処理のスレッド群の両方がこれを使う）。読む行数の上限は 20,000 行で、届いたときは `debug.log` に残す（以前は 200 行で黙って止めていて、MAC アドレスを多く覚えた v3 のスイッチで、親のポートの通信量が構成図に出なかった）。暗号化を指定されたのに暗号化できないとき（認証なし、または AES192 / AES256 など対応していない方式）は、暗号化なしで送らず例外にして、その機器の問い合わせをやめ、理由を `debug.log` に残す。
 * **接続元の制限（このPC以外の拒否）**: `http://localhost:<port>/` で待ち受けていても、HTTP.sys は `Host: localhost` と書かれた要求をネットワーク側からも受け取るため、全リクエスト（画面と `/api/*`）をルーティング前に `Test-ClientAddressAllowed`（`AccessGuard.psm1`）で検査する。接続元アドレスがループバック（`127.0.0.0/8`, `::1`, `::ffff:127.0.0.1` など）以外の場合は `403`（`status: FORBIDDEN_CLIENT`）で遮断する。同じPCの LAN 側アドレス宛ての接続も遮断対象。同じPC上の他のユーザーからの接続は、次の認証で防ぐ。
 * **認証（合言葉）**: 全リクエスト（`/api/health` を除く）に合言葉を求め、なければ API は `401`（`status: UNAUTHORIZED`）、画面は `401` の案内ページを返す。合言葉は `Get-AppAuthToken` が初回に作り（ランダムな 32 バイト）、`%LOCALAPPDATA%\NetworkDeviceMonitor\auth_token.txt` に保存する（Windows のユーザーごとのフォルダで、Git の管理対象にもならない）。`Watchdog.ps1` がブラウザを `/?auth=<合言葉>` で開くと、サーバーはクッキー `NDM_Auth`（`HttpOnly` / `SameSite=Strict` / 1 年）を設定して `/` へ移動させる。ブラウザ以外のプログラムは `X-NDM-Auth` ヘッダーで渡す。起動中に `Start-Monitor.bat` を実行すると、2 つ目のサーバーを起動せず、既定のブラウザで画面を開いて終わる。同じ Windows ユーザーで動くプログラムと管理者は合言葉を読めるので防げない。`/?auth=` の URL はブラウザの履歴に残る。
 * **操作の制限**: `POST /api/system/install-module` は `SNMP` のみインストールする（それ以外は失敗を返す）。`/api/shutdown` は `POST` のみ受け付ける。`/api/iperf` の追加オプションは `ConvertTo-SafeIperfOptions`（`IperfRunner.psm1`）で検査し、PC 内のファイルを扱うオプション（`-F` / `--file` / `-I` / `--pidfile` / `--logfile`。まとめ書きや省略形を含む）を取り除く。
@@ -1035,6 +1100,11 @@ while ($syncHash.Running) {
   * WinRM: 実行スクリプトは固定文とし、接続先・認証情報・コマンドは環境変数（`NDM_REMOTE_HOST/USER/PASS/CMD`）で渡して `[ScriptBlock]::Create()` で生成。コマンド文字列が監視PC側の構文として解釈されることはない。
   * Custom: 仕様として監視PC上で `cmd.exe` によりコマンドを実行するため、上記の接続元の制限と CSRF 防御が前提となる。置換変数は `{ip}` / `{name}` / `{user}` / `{port}`（`{command}` は置換しない）。コマンドで使う置換変数の値に `& | > < ^ " % ! ( )` または改行があるときは、実行せず `UNSAFE_VALUE` を返す（無害化は、パイプで 2 回解釈されると外れるなど確実でないため）。置換は 1 回だけ行うので、値の中の置換変数は置き換えない。
 * **パスワードの暗号化の失敗**: `Protect-SecretString` は暗号化に失敗すると例外にし、平文を返さない。API の処理では `500` のエラーになる。`Save-DevicesJson` は保存をやめて `$false` を返し、今の `devices.json` を残す。起動時の読み込みだけは、残りの機器を読めなくなるのを防ぐため `Protect-SecretOrKeep` で読んだ値を保持して起動を続ける（この場合も、保存のときに暗号化できなければ保存しない）。
+* **機器一覧の取り込み（入れ替え）**: 機器一覧の取り込み（`/api/devices/import`）・バックアップからの復元（`/api/config/import`）・控えへの巻き戻し（`/api/snapshots/restore`）は、どれも `Server.ps1` の `Import-DeviceListToSyncHash` で一覧を入れ替える。
+  * **先に全部の行を確かめる**: `Get-DeviceListProblems`（1 行ずつは `Get-DeviceRecordProblem`）で、IP アドレスが無い・形が正しくない、ポート番号が数でない、使えないグループ名、の行を探す。1 行でもあれば、表には触らずに理由を返す（API は `400`。文は `New-DeviceListProblemMessage` が作り、10 行まで並べる）。中身が空（`null`）の行は数えるが問題にしない。
+  * **途中で失敗したら元に戻す**: 入れ替える前に、機器の一覧と機器ごとの表を写し（`Copy-DeviceTables`）、途中で例外になったら写しに戻して（`Restore-DeviceTables`）からエラーにする（API は `500`）。以前は 1 行のエラーで、表を空にしたまま止まり、機器が全部消えて監視が止まり、次の保存で空の `devices.json` が書かれていた。
+  * **統計を引き継ぐかどうか**: 取り込みの前と後で「IP アドレス」と「機器の名前」が両方同じ（名前は大文字と小文字まで同じ）なら同じ機器とみなし、統計（障害の回数・明細、障害の通知を送ったか `OfflineNotified` など）を引き継ぐ。名前が違えば別の機器とみなして統計を消し、新しく作る（前の機器の障害の記録が出たり、新しい機器の最初の応答で復旧の通知が送られたりしないように）。名前を省いた機器は前も後も IP が名前になるので、同じ機器として扱う。取り込み後の一覧に無い IP の統計は消す。名前を使うのは、どのファイルにも必ず入っている項目だから（MAC アドレスは、まだ調べていない機器では空）。なお、記録の CSV ファイルは IP ごとのファイルなので、同じセッションの中では前の機器の行のあとに続けて書かれる。
+* **使えないグループ名**: `__proto__`・`constructor`・`hasOwnProperty`・`isPrototypeOf`・`propertyIsEnumerable`・`toLocaleString`・`toString`・`valueOf`・`__defineGetter__`・`__defineSetter__`・`__lookupGetter__`・`__lookupSetter__` はグループ名に使えない（大文字と小文字は区別する。`Constructor` は使える）。画面はグループ名を JavaScript のオブジェクトの名前として使うので、これらの名前だとオブジェクトがもともと持っている名前とぶつかり、構成図が描けなくなるため。サーバーは `Get-GroupNameProblem` で、機器の登録（`/api/device`）・編集・一括登録（その行を飛ばす）・一括のグループ変更・並べ替え・取り込みの確かめのどれでも断る（`400`）。画面も `getGroupNameError`（一覧は `RESERVED_GROUP_NAMES`）で送る前に知らせる。2 つの一覧は同じにする（`tests\BulkAction.Tests.ps1` が比べる）。起動時に読む `devices.json` に、すでにこの名前が入っていても断らない。
 * **設定の保存の失敗**: `Save-ConfigJsonSafely` は保存できないとき（暗号化の失敗、ファイルの置き換えの失敗、起動時に `config.json` を開けなかったとき）に例外にする。`POST /api/config` はファイルへ保存してから応答し、失敗すると `500` と `error` を返す（動いているサーバーには反映済みで、再起動すると元に戻る）。`POST /api/config/import` も `500` を返す。パスワード（`smtpPass`）の暗号化はこの関数で行うので、平文のバックアップを復元しても平文では保存しない。
 * **リモート実行の非同期化**: `/api/device/remote-exec` と `/api/device/fetch-log` の実行本体は `Start-BackgroundScript`（`$asyncWorkerPool`, 最大10並列）で行い、HTTP 受付ループ・`/api/health` を最大300秒のコマンド実行中もブロックしない（Watchdog による誤った強制再起動を防止）。
 * **入力値・異常系の堅牢化**: `timeoutSec` は `[int]::TryParse` で検証し、数値以外・範囲外（1〜300秒以外）は既定値（remote-exec: 15秒 / fetch-log: 20秒）に戻す。CSRF ガードは `Test-ApiRequestAllowed` が使えない（`AccessGuard.psm1` 読み込み失敗）場合も例外で落ちず、`Origin` / `Sec-Fetch-Site` 付きのブラウザ要求は遮断、ヘッダーなしのクライアント（Watchdog）は許可する。
@@ -1074,7 +1144,8 @@ NetworkDeviceMonitor/
     │   │                           #   有効: W32Time の NtpServer の Enabled=1・AnnounceFlags=5 (閉じたネットワークでも自分の時計で配る)・
     │   │                           #         LocalClockDispersion=0 (自分の時計で配るとき誤差の見込みを 0 秒と伝え、ntpd / chrony 系の機器に断られないように。初期値 10 秒)・
     │   │                           #         サービスを自動起動・ファイアウォールで UDP 123 の受信を LocalSubnet だけ許可 (全プロファイル)
-    │   │                           #   やめる: system\backups\ntp_server_backup.json に残した元の値に戻す (無ければ Windows の初期値)
+    │   │                           #   やめる: system\backups\ntp_server_backup.json に残した元の値に戻す (無ければ Windows の初期値)。
+    │   │                           #         元のサービスが「無効」なら止める (止めないと、動いているサービスが時刻を配り続けるため)
     │   └── Start-BandwidthServer.ps1 # 帯域計測の受け側を起動
     ├── docs/                 # 資料
     │   ├── SPECIFICATION.md        # システム完全技術仕様書 (本書)

@@ -75,6 +75,12 @@ function Remove-DevicesFromSyncHash {
             $syncHash.ConnectedTo[$ctKey] = ($remaining -join ',')
         }
     }
+
+    # IP のない機器 (ハブ) の親からも、消した機器を外す (残ると、構成図でハブの上の線が消えた機器を指し続ける)。
+    # ハブは config.json に保存しているので、直したときは Update-HubParentReferences (Server.ps1) が config.json も保存する
+    $removeMap = @{}
+    foreach ($removedIp in $Ips) { $removeMap[$removedIp] = '' }
+    $null = Update-HubParentReferences -Map $removeMap
 }
 
 Register-ApiRoute "GET" "/api/devices" {
@@ -118,7 +124,10 @@ Register-ApiRoute "GET" "/api/devices" {
             })
         }
     }
-    Write-JsonResponse $response @{ devices = $devArr.ToArray() }
+    # hubs: IP のない機器 (スイッチングハブ・PoE ハブ) の一覧。構成図と「親の機器」の選択肢に使う (中身は Server.ps1 の ConvertTo-HubList の説明を参照)。
+    #   機器の一覧と同じ応答で返すのは、画面が機器とハブを同じときに読み直し、親子のつながりが食い違わないようにするため。
+    #   @() は 0 件・1 件でも配列として返すため
+    Write-JsonResponse $response @{ devices = $devArr.ToArray(); hubs = @($syncHash.Hubs) }
 }
 
 Register-ApiRoute "GET" "/api/status" {
@@ -369,10 +378,23 @@ Register-ApiRoute "POST" "/api/device" {
         $comm = if ($payload.community) { $payload.community.Trim() } else { "public" }
         $name = if ($payload.name) { $payload.name.Trim() } else { $ip }
         $group = if ($null -ne $payload.group) { $payload.group.Trim() } else { "" }
+        # 使えないグループ名 ("constructor" など。画面の構成図が描けなくなる) は、何も変えずに断る (Server.ps1 の Get-GroupNameProblem)
+        $groupProblem = Get-GroupNameProblem $group
+        if ($groupProblem) {
+            Write-JsonResponse $response @{ error = $groupProblem } 400
+            continue
+        }
         $enabled = if ($null -ne $payload.enabled) { [bool]$payload.enabled } else { $true }
         $image = if ($payload.image) { $payload.image.Trim() } else { "" }
         $connectedTo = if ($payload.connectedTo) { $payload.connectedTo.Trim() } else { "" }
-        
+        # 親に IP のないハブ (ポート数を決めたもの) を選んだときは、ハブのポートに空きがなければ、何も変えずに断る
+        # (Server.ps1 の Get-HubPortProblem)。同じ IP の機器を上書きするときは、その機器の今の線は数えない
+        $hubPortProblem = Get-HubPortProblem -ChildId $ip -NewParentIds (Split-HubParentList $connectedTo)
+        if ($hubPortProblem) {
+            Write-JsonResponse $response @{ error = $hubPortProblem } 400
+            continue
+        }
+
         # SNMPv3 parameters
         $snmpVersion = if ($payload.snmpVersion) { $payload.snmpVersion.Trim() } else { "v2c" }
         $snmpUser = if ($payload.snmpUser) { $payload.snmpUser.Trim() } else { "" }
@@ -450,9 +472,12 @@ Register-ApiRoute "POST" "/api/device" {
 
 Register-ApiRoute "POST" "/api/devices/bulk" {
     # 【機器の一括登録・更新】複数台をまとめて登録する。登録済みの機器は上書きする
-    # 入力: 機器の配列 (形は /api/device と同じ)  結果: 成功 { status: "success" } / 本文が無いとき 400
+    # 入力: 機器の配列 (形は /api/device と同じ)  結果: 成功 { status: "success", skipped, skippedIps } / 本文が無いとき 400
     # /api/device と違い、送らなかった項目は今の値を残す。IP の形が不正な行は、エラーにせず飛ばす
-    # 中身に問題がある行 (数値でない port など) も飛ばし、その数を結果の skipped で返す
+    # 中身に問題がある行 (数値でない port、暗号化できないパスワードなど) も飛ばし、その数を skipped、IP を skippedIps で返す。
+    # 飛ばした行は何も変えない (登録済みの機器なら、前の値のまま)。
+    # 変更するときの注意: 呼び出し側 (画面) は、応答が 200 でも skipped を確かめること。1 台だけの登録で飛ばされると、
+    #   200 なのに機器は登録されていない
     $payload = Read-JsonRequestBody $request
 
     if ($null -ne $payload) {
@@ -466,8 +491,11 @@ Register-ApiRoute "POST" "/api/devices/bulk" {
             $devSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
             foreach ($d in $devList) { [void]$devSet.Add($d) }
             $devicesChanged = $false
-            # 例外で飛ばした行の数 (結果の skipped で画面に返す)
-            $skippedCount = 0
+            # 例外で飛ばした行の IP。数を結果の skipped、IP の一覧を skippedIps で画面に返す
+            # (画面は、これを見て「登録できなかった機器」を知らせる。以前は 200 の応答だけを見て、成功したように見せていた)
+            $skippedIps = [System.Collections.Generic.List[string]]::new()
+            # 飛ばした行の IP と理由の組。skippedDetails で画面に返す ([{ ip, reason }])
+            $skippedDetails = [System.Collections.Generic.List[object]]::new()
             # 項目を 1 つ取り出す共通の部品。送られてきた項目があればその値 (前後の空白を除く)、
             # 無ければ登録済みの値 ($table[$ip])、それも無ければ $default を返す。
             # 中で使う $item と $ip は、呼び出したときのループの値 (& で呼ぶと呼んだ側の変数が見える)。
@@ -483,15 +511,28 @@ Register-ApiRoute "POST" "/api/devices/bulk" {
 
             foreach ($item in $payload) {
                 if ($item.ip) {
-                    $ip = $item.ip.Trim()
+                    # [string] を付ける: ip が数 (JSON の 123 など) で届いたときに .Trim() が無くて、要求全体が 500 で止まらないように
+                    $ip = ([string]$item.ip).Trim()
                     if ($ip -notmatch $ipRegex) { continue }
 
                     # 1 行ずつ try で包む。途中の行で例外 (数値でない port など) が起きても、その行だけ飛ばして残りを登録する。
                     # 以前は例外がそのまま外へ出て、それまでに処理した新しい機器が一覧 ($syncHash.Devices) に入らないまま
                     # 表の行だけ残り、記録の見守りのループに「登録されていない IP の行」として消されていた。
-                    # 変更するときの注意: 一覧へ足すのは、その行の処理が全部終わったあと (この try の最後) にすること。
-                    #   途中で失敗した新しい機器は一覧に入らず、書きかけの表の行は見守りのループが片付ける。
+                    #
+                    # 【1 行の処理は 2 段に分けている】
+                    #   1. 準備: 失敗するかもしれない処理 (パスワードの復号・暗号化、数への変換、親の IP の読み取り) を、
+                    #      機器の表 ($syncHash) に書く前にすべて済ませ、結果を変数に入れておく
+                    #   2. 書き込み: 準備した値を表に書く。ここには失敗しない代入だけを置く
+                    #   なぜ分けるか: 以前は書きながら変換していたため、途中 (数でない port など) で失敗すると、
+                    #   その行は「飛ばした」と返るのに、それまでに書いた名前・グループ・SNMP の設定などが変わったまま
+                    #   devices.json に保存されていた (登録済みの機器の行で起きる)。
+                    # 変更するときの注意:
+                    #   - 項目を足すときは、失敗するかもしれない処理 ([int] などの変換、暗号化) を 1 の準備に置くこと。
+                    #   - 一覧へ足すのは、書き込みが全部終わったあと (この try の最後) にすること。
+                    # この行のグループ名の問題 (下の catch で理由に使う)。前の行の値が残らないよう、行ごとに空に戻す
+                    $groupProblem = $null
                     try {
+                        # ── 1. 準備 (ここではまだ機器の表に書かない) ──────────────────────
                         # 送られてきた項目だけ更新する。項目がなければ、登録済みの機器は今の値のまま、新しい機器は標準値にする
                         # (以前は省略した項目が標準値で上書きされ、CSV インポートなどで SNMPv3 のパスワード等が消えてしまう形だった)
                         $itemProps = $item.PSObject.Properties
@@ -503,6 +544,9 @@ Register-ApiRoute "POST" "/api/devices/bulk" {
                         if ([string]::IsNullOrWhiteSpace($name)) { $name = $ip }
 
                         $group = & $bulkField 'group' $syncHash.Group ""
+                        # 使えないグループ名 ("constructor" など) の行は、例外にして行ごと飛ばす。理由は skippedDetails で画面に返す
+                        $groupProblem = Get-GroupNameProblem $group
+                        if ($groupProblem) { throw $groupProblem }
                         $enabled = if ($null -ne $item.enabled) { [bool]$item.enabled } elseif ($syncHash.IsMonitored.ContainsKey($ip)) { $syncHash.IsMonitored[$ip] } else { $true }
                         $image = & $bulkField 'image' $syncHash.Image ""
                         $connectedTo = & $bulkField 'connectedTo' $syncHash.ConnectedTo ""
@@ -518,45 +562,29 @@ Register-ApiRoute "POST" "/api/devices/bulk" {
                         if ([string]::IsNullOrWhiteSpace($privProto)) { $privProto = "none" }
                         $privPass = if ($null -ne $itemProps['snmpPrivPass']) { Unprotect-SecretString ([string]$item.snmpPrivPass) } elseif ($syncHash.SnmpPrivPass.ContainsKey($ip)) { $syncHash.SnmpPrivPass[$ip] } else { "" }
                         # 以前はこの API で保守連絡先等が保存されず、機器の新規登録画面で入力しても消えていた
-                        $syncHash.VendorContact[$ip] = & $bulkField 'vendorContact' $syncHash.VendorContact ""
-                        $syncHash.DeviceType[$ip] = & $bulkField 'deviceType' $syncHash.DeviceType "network"
-                        $syncHash.WebUrl[$ip] = & $bulkField 'webUrl' $syncHash.WebUrl ""
+                        $vendorContact = & $bulkField 'vendorContact' $syncHash.VendorContact ""
+                        $deviceType = & $bulkField 'deviceType' $syncHash.DeviceType "network"
+                        $webUrl = & $bulkField 'webUrl' $syncHash.WebUrl ""
 
-                    
-                        # グループが変わったら、構成図で保存していた位置を消す
-                        if ($syncHash.Group.ContainsKey($ip) -and $syncHash.Group[$ip] -ne $group) {
-                            $syncHash.X[$ip] = $null
-                            $syncHash.Y[$ip] = $null
-                        }
-
-                        $syncHash.Community[$ip] = $comm
-                        $syncHash.DeviceName[$ip] = $name
-                        $syncHash.Group[$ip] = $group
-                        $syncHash.IsMonitored[$ip] = $enabled
-                        $syncHash.Image[$ip] = $image
                         # 親が変わったら、前の親のポート番号は意味がなくなるので消す (送られてきたときはその値を使う)
+                        # $uplinkPort が $null のときは「今の値のまま」(書き込まない) の意味
                         $prevParent = if ($syncHash.ConnectedTo.ContainsKey($ip)) { Get-FirstParentIp $syncHash.ConnectedTo[$ip] } else { $null }
                         $newParent = Get-FirstParentIp $connectedTo
-                        if ($null -ne $itemProps['uplinkPort']) { $syncHash.UplinkPort[$ip] = ([string]$item.uplinkPort).Trim() }
-                        elseif ($prevParent -ne $newParent) { $syncHash.UplinkPort[$ip] = "" }
-                        $syncHash.ConnectedTo[$ip] = $connectedTo
+                        $uplinkPort = if ($null -ne $itemProps['uplinkPort']) { ([string]$item.uplinkPort).Trim() } elseif ($prevParent -ne $newParent) { "" } else { $null }
 
-                        $syncHash.SnmpVersion[$ip] = $snmpVersion
-                        $syncHash.SnmpUser[$ip] = $snmpUser
-                        $syncHash.SnmpAuthProto[$ip] = $snmpAuthProto
-                        $syncHash.SnmpAuthPass[$ip] = $snmpAuthPass
-                        $syncHash.SnmpPrivProto[$ip] = $privProto
-                        $syncHash.SnmpPrivPass[$ip] = $privPass
-                        if ($null -ne $item.PSObject.Properties['obrEnabled'] -and $null -ne $item.obrEnabled) { $syncHash.ObrEnabled[$ip] = [bool]$item.obrEnabled }
-                        if ($null -ne $item.PSObject.Properties['obrPassword']) { $syncHash.ObrPassword[$ip] = if ($item.obrPassword) { Protect-SecretString ([string]$item.obrPassword) } else { "" } }
-                        if ($null -ne $item.checkType) { $syncHash.CheckType[$ip] = [string]$item.checkType }
-                        if ($null -ne $item.port) { $syncHash.Port[$ip] = [int]$item.port }
+                        # OBR (無線ルーター) の設定。送られてこなかった項目は $null のままにして、今の値を残す
+                        $obrEnabled = if ($null -ne $itemProps['obrEnabled'] -and $null -ne $item.obrEnabled) { [bool]$item.obrEnabled } else { $null }
+                        $hasObrPassword = $null -ne $itemProps['obrPassword']
+                        $obrPassword = if ($hasObrPassword -and $item.obrPassword) { Protect-SecretString ([string]$item.obrPassword) } else { "" }
 
-                        if ($null -ne $item.x) { $syncHash.X[$ip] = $item.x }
-                        if ($null -ne $item.y) { $syncHash.Y[$ip] = $item.y }
+                        # 監視方式とポート番号。数でない port ("80/tcp" など) は、ここで例外になって行ごと飛ばす
+                        # 変数の名前の注意: $port という名前にしないこと。API の処理はサーバーのループと同じ場所で動くので、
+                        #   サーバー自身のポート番号 ($port。要求の送り元の確かめに使う) を上書きし、画面からの操作が拒否されてしまう
+                        $checkType = if ($null -ne $item.checkType) { [string]$item.checkType } else { $null }
+                        $devicePort = if ($null -ne $item.port) { [int]$item.port } else { $null }
 
-                        # Ingest remote configuration
                         # リモート接続の設定は、受け取った形によらず同じ形の表に直し、パスワードは暗号化してから持つ
+                        $rHash = $null
                         if ($null -ne $item.remote) {
                             $rHash = @{}
                             if ($item.remote -is [System.Collections.IDictionary]) {
@@ -568,6 +596,42 @@ Register-ApiRoute "POST" "/api/devices/bulk" {
                             if ($rHash.ContainsKey('password') -and -not [string]::IsNullOrWhiteSpace($rHash['password'])) {
                                 $rHash['password'] = Protect-SecretString ([string]$rHash['password'])
                             }
+                        }
+
+                        # ── 2. 書き込み (ここから下は、失敗しない代入だけにする) ──────────────
+                        $syncHash.VendorContact[$ip] = $vendorContact
+                        $syncHash.DeviceType[$ip] = $deviceType
+                        $syncHash.WebUrl[$ip] = $webUrl
+
+                        # グループが変わったら、構成図で保存していた位置を消す
+                        if ($syncHash.Group.ContainsKey($ip) -and $syncHash.Group[$ip] -ne $group) {
+                            $syncHash.X[$ip] = $null
+                            $syncHash.Y[$ip] = $null
+                        }
+
+                        $syncHash.Community[$ip] = $comm
+                        $syncHash.DeviceName[$ip] = $name
+                        $syncHash.Group[$ip] = $group
+                        $syncHash.IsMonitored[$ip] = $enabled
+                        $syncHash.Image[$ip] = $image
+                        if ($null -ne $uplinkPort) { $syncHash.UplinkPort[$ip] = $uplinkPort }
+                        $syncHash.ConnectedTo[$ip] = $connectedTo
+
+                        $syncHash.SnmpVersion[$ip] = $snmpVersion
+                        $syncHash.SnmpUser[$ip] = $snmpUser
+                        $syncHash.SnmpAuthProto[$ip] = $snmpAuthProto
+                        $syncHash.SnmpAuthPass[$ip] = $snmpAuthPass
+                        $syncHash.SnmpPrivProto[$ip] = $privProto
+                        $syncHash.SnmpPrivPass[$ip] = $privPass
+                        if ($null -ne $obrEnabled) { $syncHash.ObrEnabled[$ip] = $obrEnabled }
+                        if ($hasObrPassword) { $syncHash.ObrPassword[$ip] = $obrPassword }
+                        if ($null -ne $checkType) { $syncHash.CheckType[$ip] = $checkType }
+                        if ($null -ne $devicePort) { $syncHash.Port[$ip] = $devicePort }
+
+                        if ($null -ne $item.x) { $syncHash.X[$ip] = $item.x }
+                        if ($null -ne $item.y) { $syncHash.Y[$ip] = $item.y }
+
+                        if ($null -ne $rHash) {
                             if (-not $syncHash.Remote) {
                                 $syncHash.Remote = [hashtable]::Synchronized(@{})
                             }
@@ -580,14 +644,23 @@ Register-ApiRoute "POST" "/api/devices/bulk" {
                             $devList.Add($ip)
                             $devicesChanged = $true
                         }
-
-                        if ($enabled) {
-                            Initialize-DeviceLog -ip $ip
-                        }
                     }
                     catch {
-                        $skippedCount++
+                        $skippedIps.Add($ip)
+                        # 画面に出す理由。使えないグループ名は、その理由の文をそのまま出す。
+                        # それ以外 (数でない port など) は .NET の英語のエラー文なので、分かりやすい文に置き換える (詳しくは黒い画面に出す)
+                        $reasonText = if ($groupProblem) { $groupProblem } else { "登録できない値が入っています (ポート番号が数でない、パスワードを暗号化できない など)" }
+                        $skippedDetails.Add(@{ ip = $ip; reason = $reasonText })
                         Write-Host "[一括登録] $ip の行を飛ばしました: $($_.Exception.Message)" -ForegroundColor Yellow
+                        continue
+                    }
+
+                    # 記録用のファイル (CSV) の準備は、行の登録が終わってから行う。
+                    # 機器はもう登録済みなので、ここで失敗しても「飛ばした行」とは数えない
+                    # (以前は try の中にあり、ここで失敗すると、登録できたのに「飛ばした」と返していた)
+                    if ($enabled) {
+                        try { Initialize-DeviceLog -ip $ip }
+                        catch { Write-Host "[一括登録] $ip の記録ファイルを準備できませんでした: $($_.Exception.Message)" -ForegroundColor Yellow }
                     }
                 }
             }
@@ -600,8 +673,10 @@ Register-ApiRoute "POST" "/api/devices/bulk" {
         }
         # 全部の行を処理してから 1 回だけ保存する
         Save-DevicesJson
-        # skipped: 中身に問題があって登録できなかった行の数 (0 なら全部登録できた)
-        Write-JsonResponse $response @{ status = "success"; skipped = $skippedCount }
+        # skipped: 中身に問題があって登録できなかった行の数 (0 なら全部登録できた)、skippedIps: その行の IP の一覧、
+        # skippedDetails: その行の IP と理由の組 ([{ ip, reason }])。画面 (app.js の describeBulkSkipped) が理由つきで知らせる
+        # 全部の行を飛ばしたときも 200 で返す (どの行を飛ばしたかを画面で知らせるため)。画面は skipped を必ず確かめること
+        Write-JsonResponse $response @{ status = "success"; skipped = $skippedIps.Count; skippedIps = $skippedIps.ToArray(); skippedDetails = $skippedDetails.ToArray() }
     }
     else {
         Write-JsonResponse $response @{ error = "Invalid payload" } 400
@@ -636,9 +711,22 @@ Register-ApiRoute "POST" "/api/device/edit" {
         $comm = if ($payload.community) { $payload.community.Trim() } else { "public" }
         $name = if ($payload.name) { $payload.name.Trim() } else { $newIp }
         $group = if ($null -ne $payload.group) { $payload.group.Trim() } else { "" }
+        # 使えないグループ名 ("constructor" など。画面の構成図が描けなくなる) は、何も変えずに断る (Server.ps1 の Get-GroupNameProblem)
+        $groupProblem = Get-GroupNameProblem $group
+        if ($groupProblem) {
+            Write-JsonResponse $response @{ error = $groupProblem } 400
+            continue
+        }
         $enabled = if ($null -ne $payload.enabled) { [bool]$payload.enabled } else { $true }
         $image = if ($payload.image) { $payload.image.Trim() } else { "" }
         $connectedTo = if ($payload.connectedTo) { $payload.connectedTo.Trim() } else { "" }
+        # 親に IP のないハブ (ポート数を決めたもの) を選んだときは、ハブのポートに空きがなければ、何も変えずに断る。
+        # 構成図のリンク追加もここを通る。この機器の今の線 (古い IP の分) は数えない (つなぎ直さないだけの編集で断らないため)
+        $hubPortProblem = Get-HubPortProblem -ChildId $oldIp -NewParentIds (Split-HubParentList $connectedTo)
+        if ($hubPortProblem) {
+            Write-JsonResponse $response @{ error = $hubPortProblem } 400
+            continue
+        }
 
         # 送信されなかった項目は既存値を維持する
         # (構成図のリンク追加・削除などは一部の項目だけを送るため、既定値で上書きすると
@@ -703,28 +791,22 @@ Register-ApiRoute "POST" "/api/device/edit" {
                     try { Rename-ObrHistoryFiles -SessionDir $syncHash.SessionDir -OldIp $oldIp -NewIp $newIp }
                     catch { Write-Host "OBR history rename failed: $($_.Exception.Message)" -ForegroundColor Yellow }
                     
-                    # メモリ上の履歴と統計は引き継ぐ。無ければ空のものを作り、監視の処理がそのまま書き込めるようにする
+                    # メモリ上の履歴と統計は、あれば新しい IP へ引き継ぐ。
+                    # 無いとき (一時停止のまま登録した機器など) は、ここでは作らない。
+                    #   監視するときに、下の Initialize-DeviceLog (監視の再開の API でも呼ばれる) が、全部の項目がそろった形で作る。
+                    # なぜここで作らないのか: 以前はここで統計を手で作っていたが、一部の項目 (直近の結果の一覧 RecentResults など) が
+                    #   抜けていた。Initialize-DeviceLog は「もうある入れ物は作り直さない」ので、監視を再開しても抜けたままになり、
+                    #   Ping の処理が足りない項目を使うところでエラーになって、全部の機器の監視が止まっていた。
+                    # 変更するときの注意: 統計の入れ物は Initialize-DeviceLog (Server.ps1) だけで作ること。別の場所で作ると、
+                    #   項目を増やしたときに片方だけ直して、また同じことが起きる
                     if ($syncHash.History.ContainsKey($oldIp)) {
                         $syncHash.History[$newIp] = $syncHash.History[$oldIp]
                         $syncHash.History.Remove($oldIp)
-                    }
-                    else {
-                        $syncHash.History[$newIp] = [System.Collections.ArrayList]::Synchronized([System.Collections.ArrayList]::new())
                     }
 
                     if ($syncHash.Stats.ContainsKey($oldIp)) {
                         $syncHash.Stats[$newIp] = $syncHash.Stats[$oldIp]
                         $syncHash.Stats.Remove($oldIp)
-                    }
-                    else {
-                        $syncHash.Stats[$newIp] = [hashtable]::Synchronized(@{
-                                Total    = 0
-                                Success  = 0
-                                MinLat   = [double]::MaxValue
-                                MaxLat   = 0.0
-                                SumLat   = 0.0
-                                LatCount = 0
-                            })
                     }
 
                     # 新しい IP へ引き継ぐものを、古い IP の行を消す前に写す。
@@ -829,6 +911,8 @@ Register-ApiRoute "POST" "/api/device/edit" {
                         $syncHash.ConnectedTo[$ctKey] = (@($parts | ForEach-Object { if ($_ -eq $oldIp) { $newIp } else { $_ } } | Select-Object -Unique) -join ',')
                     }
                 }
+                # IP のない機器 (ハブ) の親に旧 IP があれば、同じく新しい IP へ付け替える (直したときは config.json も保存される)
+                $null = Update-HubParentReferences -Map @{ $oldIp = $newIp }
             }
 
             if ($enabled) {
@@ -851,7 +935,20 @@ Register-ApiRoute "POST" "/api/device/edit" {
 Register-ApiRoute "POST" "/api/devices/reorder" {
     # 【並び順とグループの保存】入力: 新しい順の配列 [{ ip, group }, ...]  結果: { status: "success" } / 本文が無いとき 400
     # 変更するときの注意: group を省くと「グループなし」になるので、画面からは今のグループも送ること
+    #   使えないグループ名 ("constructor" など) が 1 つでも入っていたら、並び順も含めて何も変えずに 400 で断る
     $payload = Read-JsonRequestBody $request
+
+    $reorderGroupProblem = $null
+    foreach ($item in @($payload)) {
+        if ($null -ne $item -and $null -ne $item.group) {
+            $reorderGroupProblem = Get-GroupNameProblem ([string]$item.group)
+            if ($reorderGroupProblem) { break }
+        }
+    }
+    if ($reorderGroupProblem) {
+        Write-JsonResponse $response @{ error = $reorderGroupProblem } 400
+        continue
+    }
 
     if ($null -ne $payload) {
         [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
@@ -898,24 +995,56 @@ Register-ApiRoute "POST" "/api/devices/reorder" {
 Register-ApiRoute "POST" "/api/devices/positions" {
     # 【構成図の位置の保存】入力: [{ ip, x, y }, ...]  結果: { status: "success" } / 本文が無いとき 400
     # -Routine を付けると、変更前の控え (スナップショット) を作る間隔が 60 秒以上あく
+    # ip に IP のない機器 (ハブ) の id ("hub_..." ) が来たときは、ハブの位置として config.json に保存する。
+    #   画面は機器とハブを同じ構成図で動かすので、送り分けずに 1 回で送れるようにしている。
+    #   登録されていない IP やハブの id は捨てる (消した機器の行が位置の表に戻らないように)。
+    #   ハブの位置を config.json に保存できなかったときは 500 を返す (機器の位置は保存済み)
     $payload = Read-JsonRequestBody $request
 
     if ($null -ne $payload) {
+        $hubPositions = @{}
         [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
         try {
+            $deviceMoved = $false
             foreach ($item in $payload) {
-                $ip = $item.ip
-                if ($ip) {
+                $ip = [string]$item.ip
+                if (-not $ip) { continue }
+                if (Test-HubId $ip) {
+                    $hubPositions[$ip] = $item
+                }
+                elseif ($syncHash.Devices -contains $ip) {
                     $syncHash.X[$ip] = $item.x
                     $syncHash.Y[$ip] = $item.y
+                    $deviceMoved = $true
                 }
             }
-            Save-DevicesJson -Routine
+            if ($deviceMoved) { Save-DevicesJson -Routine }
         }
         finally {
             [System.Threading.Monitor]::Exit($syncHash.DevicesLock)
         }
-        Write-JsonResponse $response @{ status = "success" }
+        $hubSaved = $true
+        if ($hubPositions.Count -gt 0) {
+            # 一覧は丸ごと作り直して入れ替える (Set-HubList の説明を参照)。位置の値の確かめは ConvertTo-HubCoordinate
+            $newHubs = foreach ($h in @($syncHash.Hubs)) {
+                if ($null -eq $h) { continue }
+                if ($hubPositions.ContainsKey([string]$h.id)) {
+                    $copy = @{}
+                    foreach ($k in $h.Keys) { $copy[$k] = $h[$k] }
+                    $copy.x = ConvertTo-HubCoordinate $hubPositions[[string]$h.id].x
+                    $copy.y = ConvertTo-HubCoordinate $hubPositions[[string]$h.id].y
+                    $copy
+                }
+                else { $h }
+            }
+            $hubSaved = Set-HubList -Hubs @($newHubs)
+        }
+        if ($hubSaved) {
+            Write-JsonResponse $response @{ status = "success" }
+        }
+        else {
+            Write-JsonResponse $response @{ status = "error"; error = "ハブの位置を config.json に保存できませんでした。再起動すると元の位置に戻ります。" } 500
+        }
     }
     else {
         Write-JsonResponse $response @{ error = "Invalid payload" } 400
@@ -950,59 +1079,26 @@ Register-ApiRoute "POST" "/api/device/toggle" {
 
 Register-ApiRoute "POST" "/api/devices/import" {
     # 【機器一覧の取り込み】今の機器をすべて消して、届いた一覧に置き換える (追加ではなく入れ替え)
-    # 入力: 機器の配列  結果: { status, count: 取り込んだ台数 } / 有効な機器が 1 台も無いとき 400
-    # 有効な機器が 1 台も無ければ何も消さない。間違ったファイルで一覧が空にならないようにするため
+    # 入力: 機器の配列
+    # 結果: { status, count: 取り込んだ台数 }
+    #       / 機器が 1 台も無いとき 400
+    #       / 登録できない行が 1 行でもあるとき 400 { error: 理由の文, invalidRows: [{ row, ip, reason }] }。このときは何も変えない
+    # 入れ替えの処理は Server.ps1 の Import-DeviceListToSyncHash にまとめている (行の確かめ・途中で失敗したときの巻き戻し・
+    #   統計を引き継ぐかどうか)。以前は 1 行のエラーで機器が全部消えていた
     $payload = Read-JsonRequestBody $request
 
     if ($null -ne $payload) {
-        $ipRegex = '^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$'
-        
-        $validPayload = @()
-        foreach ($item in $payload) {
-            if ($item.ip) {
-                $ip = $item.ip.Trim()
-                if ($ip -match $ipRegex) {
-                    $validPayload += $item
-                }
+        $items = @($payload | Where-Object { $null -ne $_ })
+        if ($items.Count -gt 0) {
+            $result = Import-DeviceListToSyncHash -Items $items -ProtectRemotePassword
+            if ($result.ok) {
+                Save-DevicesJson
+                # 重複を除いた、実際に取り込んだ台数を返す
+                Write-JsonResponse $response @{ status = "success"; count = $result.count }
             }
-        }
-
-        if ($validPayload.Count -gt 0) {
-            [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
-            try {
-                # 機器の一覧と、機器ごとの表 ($syncHash.DeviceTableNames) をすべて空にしてから入れ直す。
-                # 表の名前をここに並べないこと (以前は並べていて、統計や MAC アドレスの記録などが消し漏れていた)
-                $syncHash.Devices = @()
-                Clear-DeviceTables
-
-                $newArr = [System.Collections.Generic.List[string]]::new()
-                foreach ($item in $validPayload) {
-                    # 同じIPが複数行あると、同じ機器が二重に監視・表示されるため最初の1件だけ使う
-                    if ($newArr.Contains(([string]$item.ip).Trim())) { continue }
-                    # 起動時と同じ全項目を読み込む (以前は監視方式・ポート・保守連絡先等が読み込まれず消えていた)
-                    $ip = Set-DeviceRecordInSyncHash $item
-                    if (-not $ip) { continue }
-                    $newArr.Add($ip)
-                    # 平文で渡されたリモート接続パスワードは保存前に暗号化
-                    if ($syncHash.Remote.ContainsKey($ip)) {
-                        $rHash = $syncHash.Remote[$ip]
-                        if ($rHash.ContainsKey('password') -and -not [string]::IsNullOrWhiteSpace($rHash['password'])) {
-                            $rHash['password'] = Protect-SecretString ([string]$rHash['password'])
-                        }
-                    }
-                    if ($syncHash.IsMonitored[$ip]) {
-                        Initialize-DeviceLog -ip $ip
-                    }
-                }
-                $syncHash.Devices = $newArr.ToArray()
+            else {
+                Write-JsonResponse $response @{ error = $result.message; invalidRows = $result.problems } 400
             }
-            finally {
-                [System.Threading.Monitor]::Exit($syncHash.DevicesLock)
-            }
-            
-            Save-DevicesJson
-            # 重複を除いた、実際に取り込んだ台数を返す
-            Write-JsonResponse $response @{ status = "success"; count = @($syncHash.Devices).Count }
         }
         else {
             Write-JsonResponse $response @{ error = "No valid devices found in payload" } 400
@@ -1024,7 +1120,15 @@ Register-ApiRoute "POST" "/api/devices/bulk-action" {
         $action = $payload.action.Trim().ToLower()
         $ips = @($payload.ips)
         $isKnownAction = $true
-        
+        # グループの変更で、使えないグループ名 ("constructor" など) が来たら、何も変えずに断る (Server.ps1 の Get-GroupNameProblem)
+        if ($action -eq "change-group") {
+            $groupProblem = Get-GroupNameProblem ([string]$payload.group)
+            if ($groupProblem) {
+                Write-JsonResponse $response @{ error = $groupProblem } 400
+                continue
+            }
+        }
+
         [System.Threading.Monitor]::Enter($syncHash.DevicesLock)
         try {
             if ($action -eq "pause" -or $action -eq "disable") {

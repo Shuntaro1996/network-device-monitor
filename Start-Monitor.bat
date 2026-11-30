@@ -32,8 +32,21 @@ echo   Press [Enter] in this window to STOP the server
 echo   and save logs to the Reports folder.
 echo ==============================================
 
+:: 起動する PowerShell を選ぶ。
+:: ふだんは Windows に最初から入っている Windows PowerShell 5.1 (powershell) を使う。
+:: 5.1 が使えない PC では PowerShell 7 (pwsh) を使う。サーバーは、ここで選んだものと同じ PowerShell で動く (Watchdog.ps1)。
+:: どちらも見つからないときは、案内を出して終わる。
+set "NDM_PS="
+where powershell >nul 2>&1 && set "NDM_PS=powershell"
+if not defined NDM_PS ( where pwsh >nul 2>&1 && set "NDM_PS=pwsh" )
+if not defined NDM_PS (
+    echo [ERROR] PowerShell が見つかりません。Windows PowerShell 5.1 か PowerShell 7 を入れてから、もう一度起動してください。
+    pause
+    exit /b 1
+)
+
 :: Run preflight (UTF-8 BOM check + Prerequisite check), launch Server via Watchdog, and open browser when ready
-powershell -NoProfile -ExecutionPolicy Bypass -File "system\Watchdog.ps1" -RunPreflight -LaunchBrowser
+%NDM_PS% -NoProfile -ExecutionPolicy Bypass -File "system\Watchdog.ps1" -RunPreflight -LaunchBrowser
 set EXIT_CODE=%errorlevel%
 
 echo.

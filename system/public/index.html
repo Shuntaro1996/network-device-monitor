@@ -626,7 +626,7 @@
                     <div id="topology-edit-panel" class="glass-card topo-edit-panel hidden">
                         <div class="panel-header">
                             <h3 class="panel-title">機器設定</h3>
-                            <button id="topo-close-panel-btn" class="close-btn">&times;</button>
+                            <button id="topo-close-panel-btn" class="modal-close-btn" type="button" title="パネルを閉じます">&times;</button>
                         </div>
                         <form id="topo-node-form" class="vertical-form">
                             <input type="hidden" id="topo-old-ip" value="">
@@ -646,6 +646,13 @@
                                 <label>親機器 (上位ノード / 依存先)</label>
                                 <select id="topo-parent-ip" class="form-select-lg">
                                     <option value="">なし (最上位 / ルート)</option>
+                                </select>
+                            </div>
+                            <!-- 2 本目の親: 構成図の「リンク追加」で 2 本目の線を引いた機器のため。この欄が無いと、保存したときに 2 本目の線が消える -->
+                            <div class="form-group">
+                                <label>親機器 2 (2 本目の線・なくてもよい)</label>
+                                <select id="topo-connected-to-2" class="form-select-lg">
+                                    <option value="">なし</option>
                                 </select>
                             </div>
                             <div class="form-group">
@@ -731,6 +738,58 @@
                                 <label id="import-devices-csv-label" class="btn secondary-btn small" for="import-devices-csv-file">📥 CSV インポート</label>
                                 <input type="file" id="import-devices-csv-file" accept=".csv" style="display: none;">
                             </div>
+
+                            <!-- IP アドレスのない機器 (スイッチングハブ・PoE ハブ)。構成図に通り道として出すだけで、Ping では見張らない。
+                                 一覧と編集は app.js の renderHubList / openHubForm。保存先はサーバーの config.json (CSV の取り込みでは消えない) -->
+                            <div id="hub-section" class="glass-card hub-section">
+                                <div class="section-header">
+                                    <h3 class="section-title">🔌 IP のない機器 (ハブ)</h3>
+                                </div>
+                                <p class="hub-section-hint">IP アドレスを持たないスイッチングハブや PoE ハブを、構成図に通り道として表示します。Ping では見張りません。下の機器がまとめて止まり、上の機器が動いているときは、構成図に「原因の可能性」と表示します。</p>
+                                <ul id="manage-hub-list" class="manage-list"></ul>
+                                <button type="button" id="manage-new-hub-btn" class="btn secondary-btn full-width">＋ IP のない機器を登録</button>
+                                <form id="hub-form" class="vertical-form hub-form hidden">
+                                    <input type="hidden" id="hub-id" value="">
+                                    <div class="form-group">
+                                        <label for="hub-name">名前 *</label>
+                                        <input type="text" id="hub-name" class="form-input" maxlength="100" placeholder="例: 1 番線 PoE ハブ">
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="hub-kind">種類</label>
+                                        <select id="hub-kind" class="form-select-lg">
+                                            <option value="switch">スイッチングハブ</option>
+                                            <option value="poe">PoE ハブ</option>
+                                            <option value="poeplus">PoE+ ハブ</option>
+                                        </select>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="hub-ports">ポート数 <span class="label-hint">(任意・空なら決めない)</span></label>
+                                        <input type="number" id="hub-ports" class="form-input" min="1" max="256" step="1" placeholder="例: 8">
+                                        <span class="hint-text" style="font-size:0.8rem; color:var(--text-muted);">上の機器への線と、下の機器からの線を合わせて数えます。この数を超えて線はつなげません</span>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="hub-group">グループ <span class="label-hint">(任意)</span></label>
+                                        <input type="text" id="hub-group" class="form-input" maxlength="100" list="hub-group-options" placeholder="例: 1 番線ホーム">
+                                        <datalist id="hub-group-options"></datalist>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="hub-parent-1">🔗 親の機器 (上流)</label>
+                                        <select id="hub-parent-1" class="form-select-lg"></select>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="hub-parent-2">🔗 2 つ目の親の機器 <span class="label-hint">(任意)</span></label>
+                                        <select id="hub-parent-2" class="form-select-lg"></select>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="hub-memo">メモ <span class="label-hint">(任意・置き場所や型番など)</span></label>
+                                        <textarea id="hub-memo" class="form-input" rows="2" maxlength="500"></textarea>
+                                    </div>
+                                    <div class="hub-form-actions">
+                                        <button type="submit" id="hub-submit-btn" class="btn primary-btn">登録する</button>
+                                        <button type="button" id="hub-cancel-btn" class="btn secondary-btn">閉じる</button>
+                                    </div>
+                                </form>
+                            </div>
                         </div>
                         <div class="device-form-container">
                             <h3 class="form-title">機器の登録 / 編集</h3>
@@ -781,7 +840,17 @@
                                     <select id="dev-parent-ip" class="form-select-lg">
                                         <option value="">なし (最上位 / ルート機器)</option>
                                     </select>
-                                    <span class="hint-text" style="display:block; margin-top:4px; font-size:0.8rem; color:var(--text-muted);">※ 親機器が障害中の場合、この機器のアラート通知（メール・Webhook・音）を自動抑制します</span>
+                                    <span class="hint-text" style="display:block; margin-top:4px; font-size:0.8rem; color:var(--text-muted);">※ 親機器が障害中の場合、この機器のアラート通知（メール・Webhook・音）を自動抑制します。親が IP のないハブのときは、ハブの上の機器で判断します</span>
+                                </div>
+                                <!-- 2 本目の親。2 つの機器につながっている機器 (構成図の「リンク追加」で 2 本目の線を引いた機器など) 用。
+                                     この欄が無いと、管理画面で保存したときに 2 本目の親が消えてしまう。
+                                     選択肢は app.js の populateConnectionsDropdown が 1 本目と同じ内容で作る -->
+                                <div class="form-group">
+                                    <label for="dev-connected-to-2">🔗 親機器 2 (2 本目の線・なくてもよい)</label>
+                                    <select id="dev-connected-to-2" class="form-select-lg">
+                                        <option value="">なし</option>
+                                    </select>
+                                    <span class="hint-text" style="display:block; margin-top:4px; font-size:0.8rem; color:var(--text-muted);">※ 2 つの機器につながっているときだけ選びます。親機器が 2 つあるときは、2 つとも障害中のときだけ通知を止めます</span>
                                 </div>
                                 <div class="form-group" id="dev-uplink-port-group">
                                     <label for="dev-uplink-port">🔌 親機器のポート (構成図の線の通信量)</label>
@@ -2141,6 +2210,8 @@
             <div class="modal-body-scroll config-modal-body" style="max-height:70vh; padding:16px;">
                 <div id="obr-history-message" style="color:var(--text-muted); text-align:center; padding:20px;"></div>
                 <div id="obr-history-content" style="display:none;">
+                    <!-- どの周波数帯でつながっていたか (最後の接続と、記録全体の内訳)。中身は app.js の describeObrBands が作る -->
+                    <div id="obr-history-band" style="margin-bottom:10px; font-size:0.85rem; color:var(--text-main); overflow-wrap:anywhere;"></div>
                     <div class="obr-history-chart"><canvas id="obr-signal-chart"></canvas></div>
                     <div class="obr-history-chart"><canvas id="obr-rate-chart"></canvas></div>
                     <h3 style="margin:12px 0 8px; font-size:0.9rem;">出来事（新しい順）</h3>

@@ -571,6 +571,17 @@ body {
 .manage-actions-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
 .manage-actions-grid .btn { padding: 0.6rem; font-size: 0.8rem; }
 
+/* IP のない機器 (ハブ) の欄。機器の一覧の下に置く。点線の枠で「見張っていない機器」の欄だとわかるようにする */
+.hub-section { padding: 1.25rem; margin-top: 2rem; background: var(--sink-15); border-style: dashed; }
+.hub-section-hint { font-size: 0.8rem; color: var(--text-muted); margin: 0 0 0.75rem; line-height: 1.5; }
+.hub-section .manage-list { margin-bottom: 0.75rem; }
+.hub-form { margin-top: 1rem; }
+/* 見出しを上、入力欄をその下に、幅いっぱいで並べる (並べないと、短い見出しと入力欄が横に並んでしまう) */
+.hub-form .form-group { display: flex; flex-direction: column; gap: 4px; }
+.hub-form .form-input { width: 100%; box-sizing: border-box; }
+.hub-form-actions { display: flex; gap: 8px; }
+.hub-form-actions .btn { flex: 1; }
+
 .device-form-container { flex: 1; min-width: 300px; }
 .form-title { margin-bottom: 1.5rem; font-size: 1.2rem; font-weight: 700; }
 .vertical-form { display: flex; flex-direction: column; gap: 15px; }
@@ -1322,6 +1333,19 @@ body.backend-offline .device-card {
     align-self: flex-start;
     position: sticky;
     top: 1.5rem;
+}
+
+/* 機器設定のパネルの見出し: 題名を左、閉じるボタン (×) を右に並べる
+   (並べ方の指定が無いと、× が題名の下に小さく出ていた) */
+.topo-edit-panel .panel-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.75rem;
+}
+.topo-edit-panel .panel-title {
+    margin: 0;
+    font-size: 1.05rem;
 }
 
 /* Topology latency chart below the canvas */

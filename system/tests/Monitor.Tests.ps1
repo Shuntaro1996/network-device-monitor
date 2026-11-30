@@ -220,6 +220,25 @@ Describe "8. 設定・機器定義の自動スナップショット＆ロール�
         }
     }
 
+    # 同じフォルダには NTP サーバーの設定の控え (ntp_server_backup.json) も置かれる。以前はそれが一覧の先頭に
+    # 「システム設定」として出て、「この時点に戻す」を押すと必ず失敗していた
+    It "Get-ConfigSnapshots が、スナップショットの名前の形でないファイル (NTP の控えなど) を一覧に出さないこと" {
+        $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) "NDM_SnapshotFilterTest_$(Get-Random)"
+        $backupDir = Join-Path $tempDir "backups"
+        New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+        try {
+            [System.IO.File]::WriteAllText((Join-Path $backupDir "ntp_server_backup.json"), '{"ntpServerEnabled":0}', [System.Text.Encoding]::UTF8)
+            [System.IO.File]::WriteAllText((Join-Path $backupDir "config_20261122_133328_123.json"), '{"v":1}', [System.Text.Encoding]::UTF8)
+            [System.IO.File]::WriteAllText((Join-Path $backupDir "devices_20261122_133328_123.json"), '[]', [System.Text.Encoding]::UTF8)
+
+            $list = @(Get-ConfigSnapshots -backupDir $backupDir)
+            @($list | ForEach-Object { $_.fileName } | Sort-Object) -join "," | Should Be "config_20261122_133328_123.json,devices_20261122_133328_123.json"
+            @($list | Where-Object { $_.fileName -eq "config_20261122_133328_123.json" })[0].type | Should Be "config"
+        } finally {
+            Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     It "スナップショット世代数が maxGenerations を超えた場合に古いファイルが自動ローテーション削除されること" {
         $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) "NDM_RotateTest_$(Get-Random)"
         $backupDir = Join-Path $tempDir "backups"
@@ -496,6 +515,110 @@ ContentsStart("Connecting Wireless LAN Access Point Information");
             $parsed[0].チャンネル | Should Be "6 (2.4GHz), 20MHz"
             $parsed[0]."電波強度_dBm" | Should Be "-47"
             $parsed[1].状態 | Should Be "Disconnected"
+            # 周波数帯はいちばん右の列 (前からある列の位置を変えない)。接続していない行では空になる
+            $parsed[0].周波数帯 | Should Be "2.4GHz"
+            $parsed[1].周波数帯 | Should Be ""
+            (Get-Content $path -Encoding UTF8 -TotalCount 1) | Should Be "確認日時,IPアドレス,機器名,状態,SSID,アクセスポイント,チャンネル,電波強度_dBm,通信速度,周波数帯"
+        } finally {
+            Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It "チャンネルの文字から周波数帯を取り出し、書かれていないときは番号から推測しないこと" {
+        Get-ObrFrequencyBand "6 (2.4GHz) 20MHz" | Should Be "2.4GHz"
+        Get-ObrFrequencyBand "36 (5GHz) 40MHz" | Should Be "5GHz"
+        Get-ObrFrequencyBand "37 (6 GHz), 160MHz" | Should Be "6GHz"
+        Get-ObrFrequencyBand "36 (5ghz)" | Should Be "5GHz"
+        # 番号だけでは 2.4GHz 帯・5GHz 帯・6GHz 帯のどれか決められないので、空のままにする
+        Get-ObrFrequencyBand "6" | Should Be ""
+        Get-ObrFrequencyBand "36 40MHz" | Should Be ""
+        Get-ObrFrequencyBand "---" | Should Be ""
+        Get-ObrFrequencyBand "" | Should Be ""
+        Get-ObrFrequencyBand $null | Should Be ""
+    }
+
+    It "無線履歴に、周波数帯の内訳・最後の接続・出来事と点ごとの周波数帯が入ること" {
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "NDM_ObrView_$(Get-Random)"
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        try {
+            $ch24 = '6 (2.4GHz) 20MHz'
+            $ch5 = '36 (5GHz) 40MHz'
+            $rows = @(
+                @{ ip = '10.0.0.4'; name = 'D'; state = 'Connected'; ssid = 'AP'; bssid = 'AA'; channel = $ch24; signalDbm = -50; txBitrate = '144 Mbit/s'; checkedAt = '2026-10-30 10:00:00' },
+                @{ ip = '10.0.0.4'; name = 'D'; state = 'Connected'; ssid = 'AP'; bssid = 'BB'; channel = $ch5; signalDbm = -60; txBitrate = '300 Mbit/s'; checkedAt = '2026-10-30 10:00:10' },
+                @{ ip = '10.0.0.4'; name = 'D'; state = 'Connected'; ssid = 'AP'; bssid = 'BB'; channel = $ch5; signalDbm = -60; txBitrate = '300 Mbit/s'; checkedAt = '2026-10-30 10:00:20' },
+                @{ ip = '10.0.0.4'; name = 'D'; state = 'Disconnected'; checkedAt = '2026-10-30 10:00:30' },
+                @{ ip = '10.0.0.4'; name = 'D'; state = 'Connected'; ssid = 'AP'; bssid = 'CC'; channel = $ch5; signalDbm = -55; txBitrate = '300 Mbit/s'; checkedAt = '2026-10-30 10:00:40' },
+                @{ ip = '10.0.0.4'; name = 'D'; state = 'Connected'; ssid = 'AP'; bssid = 'CC'; channel = '11'; signalDbm = -55; txBitrate = '72 Mbit/s'; checkedAt = '2026-10-30 10:00:50' },
+                @{ ip = '10.0.0.4'; name = 'D'; state = 'Connected'; ssid = 'AP'; bssid = 'AA'; channel = $ch24; signalDbm = -50; txBitrate = '144 Mbit/s'; checkedAt = '2026-10-30 10:01:00' },
+                @{ ip = '10.0.0.4'; name = 'D'; state = 'Disconnected'; checkedAt = '2026-10-30 10:01:10' }
+            )
+            Write-ObrHistoryRows -SessionDir $dir -Rows $rows | Should Be $true
+            $view = Get-ObrHistoryView -SessionDir $dir -Ip '10.0.0.4'
+
+            # 内訳は接続中の記録だけを数え、多い順 (切断中は数えない)。読めなかったものは空の名前になる
+            (@($view.bands | ForEach-Object { "$($_.band)=$($_.count)" }) -join ',') | Should Be '5GHz=3,2.4GHz=2,=1'
+            # 今は切断中でも、最後に接続していたときの値を返す
+            $view.lastBand | Should Be '2.4GHz'
+            $view.lastChannel | Should Be $ch24
+
+            (@($view.points | ForEach-Object { "[$($_.band)]" }) -join '') | Should Be '[2.4GHz][5GHz][5GHz][][5GHz][][2.4GHz][]'
+
+            $recovered = @($view.events | Where-Object { $_.type -eq 'recovered' })[0]
+            $recovered.band | Should Be '5GHz'
+            $roamed = @($view.events | Where-Object { $_.type -eq 'roamed' })
+            # 切り替えの「前」は、前のアクセスポイントに最後につながっていたときの周波数帯
+            (@($roamed | ForEach-Object { "$($_.fromBssid):$($_.fromBand)>$($_.toBssid):$($_.toBand)" }) -join ' ') | Should Be 'AA:2.4GHz>BB:5GHz BB:5GHz>CC:5GHz CC:>AA:2.4GHz'
+        } finally {
+            Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It "周波数帯の列を足す前の CSV (9 列) でも、チャンネルから周波数帯を出せること" {
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "NDM_ObrView_$(Get-Random)"
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        try {
+            $old = "確認日時,IPアドレス,機器名,状態,SSID,アクセスポイント,チャンネル,電波強度_dBm,通信速度`r`n" +
+                '"2026-10-30 10:00:00","10.0.0.9","H","Connected","AP","AA","36 (5GHz) 40MHz","-50","300 Mbit/s"' + "`r`n"
+            [System.IO.File]::WriteAllText((Get-ObrHistoryPaths -SessionDir $dir -Ip '10.0.0.9').Current, $old, (New-Object System.Text.UTF8Encoding($true)))
+            $view = Get-ObrHistoryView -SessionDir $dir -Ip '10.0.0.9'
+            $view.rowCount | Should Be 1
+            $view.lastBand | Should Be '5GHz'
+            # 1 種類だけでも配列で返す (JSON にしたとき、画面が配列として読めるように)
+            ($view.bands -is [array]) | Should Be $true
+            $view.bands[0].count | Should Be 1
+            # 接続中の記録が 1 件も無いときも、空の配列と空の文字で返す
+            $empty = Get-ObrHistoryView -SessionDir $dir -Ip '10.0.0.99'
+            ($empty.bands -is [array]) | Should Be $true
+            $empty.bands.Count | Should Be 0
+            $empty.lastBand | Should Be ''
+            $empty.lastChannel | Should Be ''
+        } finally {
+            Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It "グラフの点を間引いても、残した時刻と周波数帯が食い違わないこと" {
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "NDM_ObrView_$(Get-Random)"
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        try {
+            $start = [DateTime]'2026-10-30 00:00:00'
+            # 1 回だけ 2.4GHz に移って電波が下がる。ほかはすべて 5GHz
+            $rows = for ($i = 0; $i -lt 1000; $i++) {
+                $channel = if ($i -eq 501) { '6 (2.4GHz) 20MHz' } else { '36 (5GHz) 40MHz' }
+                $signal = if ($i -eq 501) { -90 } else { -50 }
+                @{ ip = '10.0.0.10'; name = 'I'; state = 'Connected'; ssid = 'AP'; bssid = 'AA'; channel = $channel; signalDbm = $signal; txBitrate = '144 Mbit/s'; checkedAt = $start.AddSeconds($i * 10).ToString('yyyy-MM-dd HH:mm:ss') }
+            }
+            Write-ObrHistoryRows -SessionDir $dir -Rows $rows | Should Be $true
+            $view = Get-ObrHistoryView -SessionDir $dir -Ip '10.0.0.10' -MaxPoints 50
+            $view.thinned | Should Be $true
+            $on24 = @($view.points | Where-Object { $_.band -eq '2.4GHz' })
+            $on24.Count | Should Be 1
+            $on24[0].signal | Should Be -90
+            $on24[0].t | Should Be $start.AddSeconds(5010).ToString('yyyy-MM-dd HH:mm:ss')
+            @($view.points | Where-Object { $_.band -eq '5GHz' }).Count | Should Be (@($view.points).Count - 1)
+            # 内訳は、間引く前の全部の記録で数える
+            (@($view.bands | ForEach-Object { "$($_.band)=$($_.count)" }) -join ',') | Should Be '5GHz=999,2.4GHz=1'
         } finally {
             Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue
         }
