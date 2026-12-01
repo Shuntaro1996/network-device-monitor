@@ -430,6 +430,62 @@ def run_ui_verification(port, headless=True, preferred_browser=None):
             page.click("#close-compare-modal-btn")
             time.sleep(0.4)
 
+            print(f"\n{BOLD}=== Test Phase 3.9: Settings screen (sidebar button) ==={RESET}")
+            # 【「設定」の画面】サイドバーのボタンで開き、変えた項目だけを送ることを確かめる。
+            # このテストは本物の設定 (config.json) で動くことがあるので、保存の要求はサーバーへ渡さず、ここで受け取って中身だけを確かめる。
+            config_posts = []
+
+            def on_config(route):
+                if route.request.method == "POST":
+                    config_posts.append(json.loads(route.request.post_data or "{}"))
+                    route.fulfill(status=200, content_type="application/json", body='{"status":"success"}')
+                else:
+                    route.continue_()
+
+            def settings_shown():
+                return page.is_visible("#system-config-modal .config-modal-box")
+
+            page.route("**/api/config", on_config)
+            try:
+                page.click("#open-system-config-btn")
+                page.wait_for_selector("#system-config-modal .config-modal-box", state="visible", timeout=5000)
+                record_test("Settings screen opens from the sidebar button", settings_shown())
+                tab_ok = True
+                for tab_id in ["cfg-tab-notifications", "cfg-tab-backup", "cfg-tab-maintenance", "cfg-tab-prereq", "cfg-tab-monitoring"]:
+                    page.click(f"[data-cfg-tab={tab_id}]")
+                    tab_ok = tab_ok and page.is_visible(f"#{tab_id}") and page.locator(".config-tab-content:visible").count() == 1
+                record_test("Settings screen shows only the selected tab", tab_ok)
+
+                page.click("#save-system-config-btn")
+                page.wait_for_selector("#system-config-modal .config-modal-box", state="hidden", timeout=5000)
+                record_test("Saving the settings without a change sends nothing", config_posts == [], str(config_posts))
+
+                page.click("#open-system-config-btn")
+                page.wait_for_selector("#system-config-modal .config-modal-box", state="visible", timeout=5000)
+                page.fill("#modal-config-consecutive-fails", "50")
+                page.click("[data-cfg-tab=cfg-tab-prereq]")
+                page.click("#save-system-config-btn")
+                time.sleep(0.5)
+                focused = page.evaluate("() => document.activeElement.id")
+                record_test("Settings screen refuses an out-of-range value and shows which field to fix",
+                            config_posts == [] and settings_shown() and "1〜20" in page.inner_text("#system-config-problems") and focused == "modal-config-consecutive-fails",
+                            f"{config_posts} focus={focused}")
+
+                warning_value = "81" if page.input_value("#modal-config-latency-warning") != "81" else "82"
+                page.click("#cancel-system-config-btn")
+                page.click("#open-system-config-btn")
+                page.wait_for_selector("#system-config-modal .config-modal-box", state="visible", timeout=5000)
+                record_test("Settings screen discards cancelled input when reopened",
+                            page.input_value("#modal-config-consecutive-fails") != "50" and not page.is_visible("#system-config-problems"))
+                page.fill("#modal-config-latency-warning", warning_value)
+                page.click("#save-system-config-btn")
+                page.wait_for_selector("#system-config-modal .config-modal-box", state="hidden", timeout=5000)
+                record_test("Saving the settings sends only the changed item", config_posts == [{"latencyWarningMs": int(warning_value)}], str(config_posts))
+            except Exception as ex:
+                record_test("Settings screen works", False, str(ex))
+            page.unroute("**/api/config")
+            time.sleep(0.4)
+
             print(f"\n{BOLD}=== Test Phase 4: Network Resilience & Offline Banner (#network-offline-banner) ==={RESET}")
             banner_el = page.query_selector("#network-offline-banner")
             record_test("Offline warning banner element (#network-offline-banner) present in DOM", banner_el is not None)

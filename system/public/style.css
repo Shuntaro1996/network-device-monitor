@@ -1564,6 +1564,59 @@ body.backend-offline .device-card {
     overflow-y: auto;
 }
 
+/* 【「設定」の画面 (サイドバーの「⚙️ 設定」) だけの見た目】
+   .config-modal-box はほかのポップアップ (操作履歴・監視終了の確認など) も使うので、#system-config-modal で
+   この画面だけに効かせています。
+   - 幅 : 5 つのタブが全部見える幅にしています (狭い画面では、タブを横に動かせます)。
+   - 高さ: 全体を画面の高さに収め、真ん中 (.config-modal-body) だけを動かします。
+          背の低い画面でも、上の × と下の「設定を保存」が隠れないようにするためです。 */
+#system-config-modal .config-modal-box {
+    width: 780px;
+    max-height: calc(100vh - 2rem);
+    display: flex;
+    flex-direction: column;
+}
+
+#system-config-modal .config-modal-body {
+    max-height: none;
+    min-height: 0;
+}
+
+/* 上の見出し・タブ・下のボタンは縮めません (真ん中が長いタブで、タブの列が縦につぶれていました) */
+#system-config-modal .modal-header,
+#system-config-modal .config-tab-bar,
+#system-config-modal #system-config-problems,
+#system-config-modal .modal-footer {
+    flex-shrink: 0;
+}
+
+/* ナイトモードのポップアップは裏の画面が透けて見えますが、この画面は文字や入力欄が多く、
+   重なって読めなくなるので、塗りつぶします。デイモードの色は、下の「デイモードのポップアップ画面」で決めています。 */
+:root:not([data-theme="day"]) #system-config-modal .config-modal-box {
+    background: var(--bg-color);
+    border: 1px solid var(--glass-border);
+    border-radius: 16px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+}
+
+/* 長い文字を入れる欄 (URL・メールアドレス・パスワード) は、幅いっぱいにします */
+#system-config-modal input[type="text"],
+#system-config-modal input[type="password"] {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+/* 今どの欄に入力しているかを、青い枠で示します (保存できない理由を出したとき、直す欄がわかるように) */
+#system-config-modal .form-input:focus,
+#system-config-modal .form-select:focus {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25);
+}
+
+#system-config-modal .modal-footer {
+    gap: 10px;
+}
+
 .config-tab-content {
     display: none;
 }

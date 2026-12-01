@@ -166,6 +166,39 @@ Describe "AlertManager Send-WebhookNotification (Webhook 通知)" {
         $thrown | Should Be $true
     }
 
+    It "-Detailed では、成功・送り先の断り・つながらないを区別して返し、例外にしないこと" {
+        foreach ($case in @(@{ Code = 200; Ok = $true }, @{ Code = 404; Ok = $false }, @{ Code = 503; Ok = $false })) {
+            $port = Get-FreeTestPort
+            $server = Start-FakeWebhookServer -Port $port -StatusCode $case.Code
+            Start-Sleep -Milliseconds 700
+            $r = Send-WebhookNotification -url "http://127.0.0.1:$port/" -deviceName "A" -ip "10.0.0.1" -eventType "offline" -Detailed
+            $null = Stop-FakeServer $server
+            $r.Ok | Should Be $case.Ok
+            $r.StatusCode | Should Be $case.Code
+            [string]::IsNullOrEmpty($r.Error) | Should Be $case.Ok
+        }
+        $none = Send-WebhookNotification -url "http://127.0.0.1:$(Get-FreeTestPort)/" -deviceName "A" -ip "10.0.0.1" -eventType "offline" -Detailed
+        $none.Ok | Should Be $false
+        $none.StatusCode | Should Be 0
+        $none.Error | Should Not BeNullOrEmpty
+        (Send-WebhookNotification -url "" -deviceName "A" -ip "10.0.0.1" -eventType "offline" -Detailed).Ok | Should Be $false
+        (Send-WebhookNotification -url "file:///C:/x" -deviceName "A" -ip "10.0.0.1" -eventType "offline" -Detailed).Ok | Should Be $false
+        (Send-EmailNotification -smtpHost "" -smtpPort 25 -useSsl $false -smtpUser "" -smtpPass "" -from "" -to "a@example.test" -subject "s" -body "b" -Detailed).Ok | Should Be $false
+        $mail = Send-EmailNotification -smtpHost "127.0.0.1" -smtpPort (Get-FreeTestPort) -useSsl $false -smtpUser "" -smtpPass "" -from "m@example.test" -to "a@example.test" -subject "s" -body "b" -Detailed
+        $mail.Ok | Should Be $false
+        $mail.Error | Should Not BeNullOrEmpty
+    }
+
+    It "出来事の時刻を渡すと、送った時刻ではなく、その時刻で知らせること" {
+        $port = Get-FreeTestPort
+        $server = Start-FakeWebhookServer -Port $port -StatusCode 200
+        Start-Sleep -Milliseconds 700
+        $null = Send-WebhookNotification -url "http://127.0.0.1:$port/" -deviceName "A" -ip "10.0.0.1" -eventType "offline" -occurredAt "2026-11-30 01:02:03"
+        $raw = Stop-FakeServer $server
+        $body = $raw.Substring($raw.IndexOf("`r`n`r`n") + 4) | ConvertFrom-Json
+        $body.timestamp | Should Be "2026-11-30 01:02:03"
+        $body.text | Should Match "2026-11-30 01:02:03"
+    }
     It "相手に接続できないときは失敗を返し、例外にしないこと" {
         $port = Get-FreeTestPort
         Send-WebhookNotification -url "http://127.0.0.1:$port/" -deviceName "A" -ip "10.0.0.1" -eventType "test" | Should Be $false

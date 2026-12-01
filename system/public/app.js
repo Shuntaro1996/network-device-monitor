@@ -900,7 +900,9 @@ return 'http://' + u;
         soundEnabled: true,
         soundVolume: 0.5,
         bwThreshMbps: 10,
-        enableParentSuppression: true
+        enableParentSuppression: true,
+        autoShutdownOnDisconnect: false,   // 画面を閉じたら監視も終わるか (標準は、閉じても続ける)
+        autoShutdownEnvName: ''            // その動きを決めている環境変数の名前 (なければ空)
     };
 
     // ── Web Audio API Alert Engine ──────────────────────────────────────────
@@ -983,14 +985,16 @@ return 'http://' + u;
     }
 
     // 警告音を鳴らす。音声ファイルは使わず、ブラウザの機能で音を作っている。設定で切ってあるときと消音中は鳴らさない。
-    function playAlertSound(type = 'error') {
-        if (!systemConfig.soundEnabled || isAlertMuted()) return;
+    // testVolume (0〜1) を渡すと試聴になり、設定や消音に関係なく、その音量で鳴らす
+    function playAlertSound(type = 'error', testVolume = null) {
+        const isTest = (testVolume !== null);
+        if (!isTest && (!systemConfig.soundEnabled || isAlertMuted())) return;
         try {
             const ctx = getAudioContext();
             if (!ctx) return;
             const now = ctx.currentTime;
             const gain = ctx.createGain();
-            const vol = (typeof systemConfig.soundVolume === 'number') ? systemConfig.soundVolume : 0.5;
+            const vol = isTest ? testVolume : ((typeof systemConfig.soundVolume === 'number') ? systemConfig.soundVolume : 0.5);
             gain.gain.setValueAtTime(vol * 0.35, now);
             gain.connect(ctx.destination);
 
@@ -1024,12 +1028,10 @@ return 'http://' + u;
     // Sound Test Button
     const btnTestSound = document.getElementById('btn-test-sound');
     if (btnTestSound) {
-        // 試聴: 画面の音量で警告音を鳴らす。設定の保存はしないが、このページが持つ systemConfig の音量と ON/OFF は書き換わる
+        // 試聴: つまみの音量で警告音を鳴らす。設定は変えない
+        // (以前は、このページが持つ音量と ON/OFF を書き換えていたので、キャンセルしても音が鳴る設定に変わっていた)
         btnTestSound.addEventListener('click', () => {
-            const vol = parseFloat(document.getElementById('modal-sound-volume').value) || 0.5;
-            systemConfig.soundVolume = vol;
-            systemConfig.soundEnabled = true;
-            playAlertSound('error');
+            playAlertSound('error', Number(document.getElementById('modal-sound-volume').value));
         });
     }
 
@@ -1130,25 +1132,121 @@ return 'http://' + u;
     if (closeShutdownBtn) closeShutdownBtn.addEventListener('click', closeShutdownConfirmModal);
     if (cancelShutdownBtn) cancelShutdownBtn.addEventListener('click', closeShutdownConfirmModal);
 
+    // 終了の画面に出す文を決める。
+    // 入力: reportReady = 報告書を受け取れたか、reportOpened = 別のタブに表示できたか、
+    //       stopAccepted = サーバーが終了を受け付けたか、sessionName = 今回の記録のフォルダ名 (わからなければ '')
+    // 結果: { icon, title, lines (1 行ずつの文) }
+    // 画面には textContent で入れるので、escapeHTML は要らない。テストは tests/app-functions.check.js
+    function describeShutdownResult({ reportReady, reportOpened, stopAccepted, sessionName }) {
+        const folder = sessionName ? `Reports\\${sessionName}` : 'Reports フォルダーの中の、今回の日時のフォルダー';
+        const lines = [];
+        if (!stopAccepted) {
+            lines.push('サーバーから終了の返事がありませんでした。黒い画面が残っているときは、その画面で [Enter] キーを押して終了してください。');
+        }
+        if (reportReady && reportOpened) lines.push('点検報告書を別のタブで開きました。');
+        else if (reportReady) lines.push('点検報告書の別タブが、ブラウザーの設定で開けませんでした。下の「点検報告書を再確認」を押してください。');
+        else lines.push('点検報告書を画面に表示できませんでした。下の場所に保存されるファイルを開いてください。');
+        lines.push(`計測ログと点検報告書 (report.html) の保存先: ${folder}`);
+        if (stopAccepted) {
+            lines.push(reportReady
+                ? 'このタブを閉じると、開いた報告書の再読み込みはできなくなります（保存されたファイルは、いつでも開けます）。'
+                : 'このブラウザタブは閉じていただいて問題ありません。');
+        }
+        return {
+            icon: stopAccepted ? '✔' : '⚠',
+            title: stopAccepted ? '監視セッションを安全に終了しました' : '監視の終了を確認できませんでした',
+            lines
+        };
+    }
+
+    // 終了の画面の文を入れ替える。lines は 1 行ずつの文の配列
+    function showShutdownMessage(icon, title, lines) {
+        const iconEl = document.getElementById('shutdown-complete-icon');
+        const titleEl = document.getElementById('shutdown-complete-title');
+        const messageEl = document.getElementById('shutdown-complete-message');
+        if (iconEl) iconEl.textContent = icon;
+        if (titleEl) titleEl.textContent = title;
+        if (messageEl) {
+            messageEl.textContent = '';
+            lines.forEach(line => {
+                const row = document.createElement('div');
+                row.textContent = line;
+                messageEl.appendChild(row);
+            });
+        }
+    }
+
     if (confirmShutdownBtn) {
-        // 終了の確認で「はい」: レポートを別のタブで開く → 終了の画面を出す → サーバーへ終了を頼む
+        // 【終了の確認で「はい」を押したとき】
+        // 流れ: 空のタブを開く → 報告書をサーバーから受け取る → タブに表示する → サーバーへ終了を頼む → 結果を出す
+        // なぜこの順番か: 以前は「報告書のタブを開く」と「終了を頼む」を同時に行っていた。サーバーは終了を頼まれると 2 秒で止まるので、
+        //   タブの準備が遅れたり、報告書を作るのに時間がかかったりすると、報告書が「接続できません」になっていた。
+        //   終了後の「点検報告書を再確認」も、止まったサーバーを開こうとするので、必ず失敗していた。
+        // 受け取った報告書は、ブラウザーの中 (Blob) に持つ。サーバーが止まったあとでも、この画面を閉じるまでは開ける。
+        // 変更するときの注意:
+        //   - window.open は、ボタンを押した直後 (await より前) に呼ぶこと。待ったあとに呼ぶと、ブラウザーが
+        //     「勝手に開いた画面」とみなして止めてしまう
+        //   - 報告書を受け取れなくても、終了は必ず頼むこと (報告書のファイルは、サーバーが終了するときに保存する)
         confirmShutdownBtn.addEventListener('click', async () => {
             closeShutdownConfirmModal();
-            // 1. 最新の点検報告書を新規タブで開く
-            window.open('/api/reports/export', '_blank');
-            // 2. 終了オーバーレイを表示
-            if (shutdownCompleteOverlay) {
-                shutdownCompleteOverlay.style.display = 'flex';
+            const reportTab = window.open('', '_blank');
+            try {
+                if (reportTab) {
+                    reportTab.document.title = '点検報告書を作成しています';
+                    reportTab.document.body.textContent = '点検報告書を作成しています。しばらくお待ちください…';
+                }
+            } catch (e) { /* 案内を書けなくても、報告書の表示には影響しない */ }
+
+            const reportLink = document.getElementById('overlay-report-link');
+            if (reportLink) reportLink.style.display = 'none';
+            showShutdownMessage('⏳', '点検報告書を作成しています…', ['記録が多いと、数秒から数十秒かかります。このまま待ってください。']);
+            if (shutdownCompleteOverlay) shutdownCompleteOverlay.style.display = 'flex';
+
+            // 1. 報告書を受け取る。2 分待っても届かなければあきらめて、終了へ進む
+            let reportUrl = '';
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 120000);
+            try {
+                const res = await fetch('/api/reports/export', { cache: 'no-store', signal: controller.signal });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                reportUrl = URL.createObjectURL(new Blob([await res.text()], { type: 'text/html;charset=utf-8' }));
+            } catch (e) {
+                console.error('Failed to get the report:', e);
+            } finally {
+                clearTimeout(timeoutId);
             }
-            // 3. サーバーにシャットダウンリクエストを送信
+
+            // 2. 開いておいたタブに表示する。タブを開けなかったときは、終了の画面のボタンから開いてもらう
+            let reportOpened = false;
+            if (reportTab && !reportTab.closed) {
+                try {
+                    if (reportUrl) { reportTab.location.replace(reportUrl); reportOpened = true; }
+                    else reportTab.close();
+                } catch (e) { console.error('Failed to show the report:', e); }
+            }
+            if (reportLink && reportUrl) {
+                reportLink.href = reportUrl;
+                reportLink.style.display = 'inline-flex';
+            }
+
+            // 3. 保存先のフォルダ名を聞いておく (サーバーが止まると聞けない)
+            let sessionName = '';
+            try { sessionName = (await (await fetch('/api/health')).json()).sessionTimestamp || ''; } catch (e) { /* わからなければ、一般的な文にする */ }
+
+            // 4. サーバーに終了を頼み、結果を出す
+            let stopAccepted = false;
+            let waitingForIperf = false;
             try {
                 const res = await fetch('/api/shutdown', { method: 'POST' });
-                const data = await res.json();
-                // 4. UDP の計測中なら、サーバーは完了まで待つので、完了後にサーバー側のログを保存する
-                if (data.waitingForIperf) await waitForIperfAndSaveRemoteLog();
+                stopAccepted = res.ok;
+                waitingForIperf = !!(await res.json()).waitingForIperf;
             } catch (e) {
-                console.log('Shutdown signal dispatched');
+                console.error('Shutdown request failed:', e);
             }
+            const result = describeShutdownResult({ reportReady: !!reportUrl, reportOpened, stopAccepted, sessionName });
+            showShutdownMessage(result.icon, result.title, result.lines);
+            // 5. UDP の計測中なら、サーバーは完了まで待つので、完了後にサーバー側のログを保存する
+            if (waitingForIperf) await waitForIperfAndSaveRemoteLog();
         });
     }
 
@@ -1258,13 +1356,15 @@ return 'http://' + u;
         }
     }
 
-    // サーバーから設定を読み、画面の入力欄に反映する。バックアップの復元の後にも呼ばれる。
+    // サーバーから設定を読み、画面の入力欄に反映する。バックアップの復元の後と、設定の画面を開くとき・保存したあとにも呼ばれる。
+    // 結果: 読めたら true、読めなければ false
     async function fetchConfig() {
         try {
             const res = await fetch('/api/config');
             if (res.ok) {
                 const config = await res.json();
                 systemConfig = { ...systemConfig, ...config };
+                updateKeepMonitoringUI(systemConfig);
                 if (threshLatencyEl && config.latencyThreshMs) {
                     threshLatencyEl.value = config.latencyThreshMs;
                 }
@@ -1272,7 +1372,7 @@ return 'http://' + u;
                     configPingSizeInput.value = config.pingDataSize;
                 }
                 if (configPollIntervalInput && config.pollInterval) {
-                    configPollIntervalInput.value = config.pollInterval;
+                    selectPollInterval(configPollIntervalInput, config.pollInterval);
                 }
                 if (configOutageThresh1 && config.outageThresh1Ms) {
                     configOutageThresh1.value = config.outageThresh1Ms;
@@ -1292,10 +1392,12 @@ return 'http://' + u;
                 populateHighFreqTargetDropdown(savedIps);
                 updateUltraHighFreqState(config.pollInterval || 1000, savedIps);
                 updateHighFreqUI();
+                return true;
             }
         } catch (err) {
             console.error('Failed to fetch config:', err);
         }
+        return false;
     }
 
     // ── System Configuration Modal Handler ──────────────────────────────────
@@ -1308,7 +1410,6 @@ return 'http://' + u;
     // ── NTP サーバー (この PC から機器に時刻を配るしくみ) の状態の表示 ───────────────────
     // 【目的】「Syslog / Trap」の画面に、NTP サーバーとして動いているか・機器に設定するアドレスなどを出す。
     //   Syslog の画面に置くのは、機器の時計をそろえる目的が「Syslog の時刻を照らし合わせやすくする」ことだから。
-    //   (システム設定の画面は、開くボタンが画面に無いので使わない)
     // 【入力と結果】/api/ntp/status を読み、#ntp-status-body に書く。読めないときはその旨を出す。
     // 【なぜ表示だけか】有効にする / やめるのは Windows の設定の変更なので、管理者として実行する
     //   Enable-NtpServer.bat / Disable-NtpServer.bat だけで行う (利用者と決めた仕様)。
@@ -1348,139 +1449,246 @@ return 'http://' + u;
     const ntpStatusRefreshBtn = document.getElementById('ntp-status-refresh-btn');
     if (ntpStatusRefreshBtn) ntpStatusRefreshBtn.addEventListener('click', loadNtpStatus);
 
-    // システム設定の画面を開き、今の設定を入力欄に入れる。
-    function openSystemConfigModal() {
-        if (!systemConfigModal) return;
-        // Populate inputs with current systemConfig values
-        const intervalSel = document.getElementById('modal-config-poll-interval');
-        if (intervalSel) intervalSel.value = systemConfig.pollInterval || 1000;
-        
-        const highFreqContainer = document.getElementById('modal-highfreq-target-container');
-        if (highFreqContainer) {
-            highFreqContainer.style.display = (parseInt(systemConfig.pollInterval) <= 100) ? 'block' : 'none';
-        }
-        populateHighFreqTargetDropdown(systemConfig.highFreqTargetIps || '');
+    // ── 「設定」の画面 (サイドバーの「⚙️ 設定」) ─────────────────────────────────
+    // 【しくみ】
+    //   開く  : サーバーから今の設定を読み直し、入力欄に入れる (fillSystemConfigForm)。そのときの値を覚えておく
+    //   保存  : 覚えた値と違う項目だけを確かめて送り (buildSystemConfigChanges)、もう一度読み直して画面をそろえる
+    // 【なぜ、開くたびに読み直すか】
+    //   以前は、画面が持っている設定をそのまま出していた。保存の応答にはメールの設定が入っていないので、
+    //   保存して開き直すと古い値 (空) が出て、そのまま保存するとメールの送り先とパスワードが消えていた。
+    // 【なぜ、変えた項目だけを送るか】
+    //   全部を送ると、触っていない項目まで書き換わる。たとえば、選択肢に無い監視頻度 (2 秒など) が 1 秒になったり、
+    //   別の画面で変えた設定が、開いたときの値に戻ったりする。
+    // 【変更するときの注意】
+    //   - 項目を足すときは、index.html の入力欄と、下の一覧に足す。一覧に無い入力欄は、読み込みも保存もされない。
+    //   - 数の範囲は index.html の min / max で決める。サーバー (api\Settings.ps1 の POST /api/config) の範囲からはみ出すと、
+    //     サーバーはその値を捨てるのに、画面には「保存しました」と出てしまう。そろっていることは tests/SettingsScreen.Tests.ps1 が確かめる。
+    //   - 画面に触らない処理 (describeNumberProblem / buildSystemConfigChanges / describeRetentionWarning) のテストは tests/app-functions.check.js
+    // type: int = 整数、float = 小数も可、bool = チェック、text = 前後の空白を除いて送る、secret = そのまま送る (パスワード)
+    const SYSTEM_CONFIG_FIELDS = [
+        { key: 'pollInterval', id: 'modal-config-poll-interval', type: 'int', label: '監視頻度' },
+        { key: 'highFreqTargetIps', id: 'modal-highfreq-target-select-1', type: 'text', label: '超高頻度の対象機器' },
+        { key: 'pingDataSize', id: 'modal-config-ping-size', type: 'int', label: 'Ping データ伝送量' },
+        { key: 'latencyThreshMs', id: 'modal-thresh-latency', type: 'int', label: '遅延アラート閾値' },
+        { key: 'outageThresh1Ms', id: 'modal-config-outage-thresh1', type: 'int', label: '瞬断カウント閾値①' },
+        { key: 'outageThresh2Ms', id: 'modal-config-outage-thresh2', type: 'int', label: '瞬断カウント閾値②' },
+        { key: 'bwThreshMbps', id: 'modal-thresh-bandwidth', type: 'float', label: 'Iperf 帯域集計閾値' },
+        { key: 'latencyWarningMs', id: 'modal-config-latency-warning', type: 'int', label: '注意 (Warning) の遅延' },
+        { key: 'consecutiveFailThresh', id: 'modal-config-consecutive-fails', type: 'int', label: '障害 (Critical) の連続失敗の回数' },
+        { key: 'lossWarningThreshPercent', id: 'modal-config-loss-warning', type: 'float', label: 'パケット損失率' },
+        { key: 'jitterWarningThreshMs', id: 'modal-config-jitter-warning', type: 'float', label: '揺らぎ (ジッター)' },
+        { key: 'enableParentSuppression', id: 'modal-config-enable-parent-suppression', type: 'bool', label: '親子関係アラート抑制' },
+        { key: 'soundEnabled', id: 'modal-sound-enabled', type: 'bool', label: '音声アラート' },
+        { key: 'soundVolume', id: 'modal-sound-volume', type: 'float', label: '音量' },
+        { key: 'webhookEnabled', id: 'modal-webhook-enabled', type: 'bool', label: 'Webhook 通知' },
+        { key: 'webhookUrl', id: 'modal-webhook-url', type: 'text', label: 'Webhook URL' },
+        { key: 'webhookOfflineOnly', id: 'modal-webhook-offline-only', type: 'bool', label: 'オフライン障害時のみ通知' },
+        { key: 'emailEnabled', id: 'modal-email-enabled', type: 'bool', label: 'メール通知' },
+        { key: 'smtpHost', id: 'modal-smtp-host', type: 'text', label: 'SMTP サーバー' },
+        { key: 'smtpPort', id: 'modal-smtp-port', type: 'int', label: 'SMTP のポート番号' },
+        { key: 'smtpSsl', id: 'modal-smtp-ssl', type: 'bool', label: 'SSL / TLS' },
+        { key: 'smtpUser', id: 'modal-smtp-user', type: 'text', label: 'ユーザー名' },
+        { key: 'smtpPass', id: 'modal-smtp-pass', type: 'secret', label: 'パスワード' },
+        { key: 'smtpFrom', id: 'modal-smtp-from', type: 'text', label: '送信元' },
+        { key: 'smtpTo', id: 'modal-smtp-to', type: 'text', label: '通知先' },
+        { key: 'logRetentionDays', id: 'modal-config-log-retention', type: 'int', label: '保持日数' }
+    ];
+    // 開いたとき (読み直したとき) の入力欄の値。保存のときに、これと比べて変えた項目を見つける
+    let systemConfigFormBase = {};
 
-        const pingSizeInp = document.getElementById('modal-config-ping-size');
-        if (pingSizeInp) pingSizeInp.value = systemConfig.pingDataSize || 1;
-
-        const latThreshInp = document.getElementById('modal-thresh-latency');
-        if (latThreshInp) latThreshInp.value = systemConfig.latencyThreshMs || 100;
-
-        const out1Inp = document.getElementById('modal-config-outage-thresh1');
-        if (out1Inp) out1Inp.value = systemConfig.outageThresh1Ms || 600;
-
-        const out2Inp = document.getElementById('modal-config-outage-thresh2');
-        if (out2Inp) out2Inp.value = systemConfig.outageThresh2Ms || 5000;
-
-        const bwThreshInp = document.getElementById('modal-thresh-bandwidth');
-        if (bwThreshInp) bwThreshInp.value = systemConfig.bwThreshMbps || 10;
-
-        const warnLatInp = document.getElementById('modal-config-latency-warning');
-        if (warnLatInp) warnLatInp.value = systemConfig.latencyWarningMs || 80;
-
-        const consecFailInp = document.getElementById('modal-config-consecutive-fails');
-        if (consecFailInp) consecFailInp.value = systemConfig.consecutiveFailThresh || 2;
-
-        const lossWarnInp = document.getElementById('modal-config-loss-warning');
-        if (lossWarnInp) lossWarnInp.value = (typeof systemConfig.lossWarningThreshPercent === 'number') ? systemConfig.lossWarningThreshPercent : 5.0;
-
-        const jitterWarnInp = document.getElementById('modal-config-jitter-warning');
-        if (jitterWarnInp) jitterWarnInp.value = (typeof systemConfig.jitterWarningThreshMs === 'number') ? systemConfig.jitterWarningThreshMs : 20.0;
-
-        const parentSuppressionInp = document.getElementById('modal-config-enable-parent-suppression');
-        if (parentSuppressionInp) parentSuppressionInp.checked = (systemConfig.enableParentSuppression !== false);
-
-        const soundEnabledInp = document.getElementById('modal-sound-enabled');
-        if (soundEnabledInp) soundEnabledInp.checked = (systemConfig.soundEnabled !== false);
-
-        const soundVolInp = document.getElementById('modal-sound-volume');
-        if (soundVolInp) {
-            soundVolInp.value = (typeof systemConfig.soundVolume === 'number') ? systemConfig.soundVolume : 0.5;
-            if (modalSoundVolLabel) modalSoundVolLabel.textContent = `${Math.round(soundVolInp.value * 100)}%`;
-        }
-
-        const webhookEnabledInp = document.getElementById('modal-webhook-enabled');
-        if (webhookEnabledInp) webhookEnabledInp.checked = !!systemConfig.webhookEnabled;
-
-        const webhookUrlInp = document.getElementById('modal-webhook-url');
-        if (webhookUrlInp) webhookUrlInp.value = systemConfig.webhookUrl || '';
-
-        const webhookOfflineOnlyInp = document.getElementById('modal-webhook-offline-only');
-        if (webhookOfflineOnlyInp) webhookOfflineOnlyInp.checked = (systemConfig.webhookOfflineOnly !== false);
-
-        const emailEnabledInp = document.getElementById('modal-email-enabled');
-        if (emailEnabledInp) emailEnabledInp.checked = !!systemConfig.emailEnabled;
-
-        const smtpHostInp = document.getElementById('modal-smtp-host');
-        if (smtpHostInp) smtpHostInp.value = systemConfig.smtpHost || '';
-
-        const smtpPortInp = document.getElementById('modal-smtp-port');
-        if (smtpPortInp) smtpPortInp.value = systemConfig.smtpPort || 587;
-
-        const smtpSslInp = document.getElementById('modal-smtp-ssl');
-        if (smtpSslInp) smtpSslInp.checked = (systemConfig.smtpSsl !== false);
-
-        const smtpUserInp = document.getElementById('modal-smtp-user');
-        if (smtpUserInp) smtpUserInp.value = systemConfig.smtpUser || '';
-
-        const smtpPassInp = document.getElementById('modal-smtp-pass');
-        if (smtpPassInp) smtpPassInp.value = systemConfig.smtpPass || '';
-
-        const smtpFromInp = document.getElementById('modal-smtp-from');
-        if (smtpFromInp) smtpFromInp.value = systemConfig.smtpFrom || '';
-
-        const smtpToInp = document.getElementById('modal-smtp-to');
-        if (smtpToInp) smtpToInp.value = systemConfig.smtpTo || '';
-
-        const logRetentionInp = document.getElementById('modal-config-log-retention');
-        if (logRetentionInp) {
-            const rDays = (systemConfig.logRetentionDays != null) ? systemConfig.logRetentionDays : 30;
-            logRetentionInp.value = rDays;
-            const presets = document.querySelectorAll('.btn-retention-preset');
-            presets.forEach(b => {
-                b.classList.toggle('active', b.dataset.days === String(rDays));
-            });
-        }
-
-        systemConfigModal.classList.remove('hidden');
+    // 数の入力欄の文字を確かめる (画面には触らない)。
+    // 入力: label = 項目の名前、text = 入力された文字、min / max = 範囲 (決めていなければ null)、integerOnly = 整数だけか
+    // 結果: 問題があれば理由の文、なければ ''
+    // parseInt(...) || 30 のような書き方を使わない理由: 0 が「値なし」とみなされ、無期限 (0) が 30 日に、音量 0 が 50% になっていた。
+    function describeNumberProblem(label, text, min, max, integerOnly) {
+        const trimmed = String(text).trim();
+        const value = Number(trimmed);
+        if (trimmed === '' || !Number.isFinite(value)) return `「${label}」に数を入力してください。`;
+        if (integerOnly && !Number.isInteger(value)) return `「${label}」は、小数を使わずに入力してください。`;
+        const tooSmall = min !== null && value < min;
+        const tooLarge = max !== null && value > max;
+        if (!tooSmall && !tooLarge) return '';
+        if (max === null) return `「${label}」は ${min} 以上で入力してください。`;
+        if (min === null) return `「${label}」は ${max} 以下で入力してください。`;
+        return `「${label}」は ${min}〜${max} の範囲で入力してください。`;
     }
 
-    // システム設定の画面を閉じる。入力中の内容は保存しない。
+    // 開いたときから変えた項目を集め、送る内容と、直してもらう点を作る (画面には触らない)。
+    // 入力: fields = 項目の一覧 (SYSTEM_CONFIG_FIELDS)、base = 開いたときの値、current = 今の値、limits = 項目ごとの { min, max }
+    // 結果: { payload (POST /api/config に送る内容。変えた項目だけ), problems ([{ key, message }]) }
+    // 送り先の無い通知を断る理由: 有効にしただけで送り先が空だと、サーバーは何も送らない。
+    //   「通知を入れた」と思い込んだまま、障害に気づけなくなるため。
+    function buildSystemConfigChanges(fields, base, current, limits) {
+        const payload = {};
+        const problems = [];
+        const changed = (...keys) => keys.some(key => base[key] !== current[key]);
+        fields.forEach(field => {
+            const value = current[field.key];
+            if (!changed(field.key)) return;
+            if (field.type === 'int' || field.type === 'float') {
+                const { min = null, max = null } = limits[field.key] || {};
+                const message = describeNumberProblem(field.label, value, min, max, field.type === 'int');
+                if (message) problems.push({ key: field.key, message });
+                else payload[field.key] = Number(String(value).trim());
+            } else if (field.type === 'text') {
+                payload[field.key] = String(value).trim();
+            } else {
+                payload[field.key] = value;
+            }
+        });
+        const webhookUrl = String(current.webhookUrl || '').trim();
+        if (changed('webhookEnabled', 'webhookUrl')) {
+            if (webhookUrl && !/^https?:\/\//i.test(webhookUrl)) {
+                problems.push({ key: 'webhookUrl', message: 'Webhook URL は、https:// か http:// から始まる形で入力してください。' });
+            } else if (current.webhookEnabled && !webhookUrl) {
+                problems.push({ key: 'webhookUrl', message: 'Webhook 通知を有効にするときは、Webhook URL を入力してください。' });
+            }
+        }
+        if (changed('emailEnabled', 'smtpHost', 'smtpTo') && current.emailEnabled) {
+            if (!String(current.smtpHost || '').trim()) problems.push({ key: 'smtpHost', message: 'メール通知を有効にするときは、SMTP サーバーを入力してください。' });
+            if (!String(current.smtpTo || '').trim()) problems.push({ key: 'smtpTo', message: 'メール通知を有効にするときは、通知先 (To アドレス) を入力してください。' });
+        }
+        return { payload, problems };
+    }
+
+    // 保持日数を短くするとき (無期限から日数を決めるときも) の、確認の文を作る (画面には触らない)。要らなければ ''
+    // 確かめる理由: サーバーは保存と同時に古い記録を削除し、削除した記録は戻せないため。0 は「無期限」
+    function describeRetentionWarning(beforeDays, afterDays) {
+        if (!(afterDays > 0)) return '';
+        if (beforeDays > 0 && afterDays >= beforeDays) return '';
+        return `保存すると、${afterDays} 日より前の監視記録のフォルダーを、すぐに削除します。\n（今の監視の記録は残ります）\n\n削除した記録は元に戻せません。続けますか？`;
+    }
+
+    // 監視頻度の選択欄に、今の間隔を入れる。選択肢に無い間隔 (config.json を直接直したときなど) は、選択肢を足して表示する。
+    // 足さないと欄が空になり、ほかの項目を保存したときに間隔が 1 秒へ変わってしまう
+    function selectPollInterval(sel, intervalMs) {
+        if (!sel) return;
+        const value = String(intervalMs);
+        if (!Array.from(sel.options).some(o => o.value === value)) {
+            sel.appendChild(new Option(intervalMs > 0 ? `${intervalMs / 1000}s (今の設定)` : '一時停止 (今の設定)', value));
+        }
+        sel.value = value;
+    }
+
+    // 入力欄の今の値を集める。チェックは true / false、ほかは入力された文字のまま (比べるときに、丸めや変換で違って見えないように)
+    function readSystemConfigForm() {
+        const values = {};
+        SYSTEM_CONFIG_FIELDS.forEach(field => {
+            const el = document.getElementById(field.id);
+            if (el) values[field.key] = (field.type === 'bool') ? el.checked : el.value;
+        });
+        // 超高頻度の対象は 2 つの欄を 1 つの文字にまとめる。監視頻度が 0.1 秒以下のときだけ使い、それ以外は空にする
+        const sel2 = document.getElementById('modal-highfreq-target-select-2');
+        const isUltra = parseInt(values.pollInterval) > 0 && parseInt(values.pollInterval) <= 100;
+        values.highFreqTargetIps = !isUltra ? '' : [values.highFreqTargetIps, sel2 ? sel2.value : '']
+            .filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(',');
+        return values;
+    }
+
+    // 画面が持つ設定 (systemConfig) を入力欄に入れ、比べるための値 (systemConfigFormBase) を覚え直す。
+    // 呼ぶ前に fetchConfig でサーバーの値を読み直しておくこと
+    function fillSystemConfigForm() {
+        SYSTEM_CONFIG_FIELDS.forEach(field => {
+            const el = document.getElementById(field.id);
+            if (!el || field.key === 'highFreqTargetIps') return;
+            const value = systemConfig[field.key];
+            if (field.key === 'pollInterval') selectPollInterval(el, value);
+            else if (field.type === 'bool') el.checked = (value === true);
+            else el.value = (value === null || value === undefined) ? '' : value;
+        });
+        populateHighFreqTargetDropdown(systemConfig.highFreqTargetIps || '');
+        updateModalHighFreqVisibility();
+        if (modalSoundVolLabel && modalSoundVol) modalSoundVolLabel.textContent = `${Math.round(modalSoundVol.value * 100)}%`;
+        const days = String(systemConfig.logRetentionDays);
+        document.querySelectorAll('.btn-retention-preset').forEach(b => b.classList.toggle('active', b.dataset.days === days));
+        showSystemConfigProblems([]);
+
+        systemConfigFormBase = readSystemConfigForm();
+        // 対象①の欄には「なし」が無く、まだ選んでいなくても先頭の機器が出る。出ているだけで保存されていないので、
+        // 比べる値はサーバーの値にしておく (こうすると、そのまま保存したときに対象として送られる)
+        if (systemConfigFormBase.highFreqTargetIps !== '') systemConfigFormBase.highFreqTargetIps = systemConfig.highFreqTargetIps || '';
+    }
+
+    // 監視頻度が 0.1 秒以下のときだけ、超高頻度の対象を選ぶ欄を出す
+    function updateModalHighFreqVisibility() {
+        const container = document.getElementById('modal-highfreq-target-container');
+        const sel = document.getElementById('modal-config-poll-interval');
+        if (!container || !sel) return;
+        const ms = parseInt(sel.value);
+        container.style.display = (ms > 0 && ms <= 100) ? 'block' : 'none';
+    }
+
+    // 直してもらう点を画面の下に出し、最初の項目のタブを開いて入力欄を選ぶ。空の配列を渡すと、表示を消す。
+    // 文字は textContent で入れるので、escapeHTML は要らない
+    function showSystemConfigProblems(problems) {
+        const box = document.getElementById('system-config-problems');
+        if (!box) return;
+        box.textContent = problems.map(p => `⚠ ${p.message}`).join('\n');
+        setElementShown(box, problems.length > 0);
+        if (problems.length === 0) return;
+        const field = SYSTEM_CONFIG_FIELDS.find(f => f.key === problems[0].key);
+        const el = field && document.getElementById(field.id);
+        if (!el) return;
+        const tab = el.closest('.config-tab-content');
+        if (tab) showConfigTab(tab.id);
+        el.focus();
+    }
+
+    // 設定の画面を開く。サーバーの今の設定を読み直してから出す。読み直せないときは、古い値で保存されるのを防ぐため開かない。
+    // 【変更するときの注意】この画面は class="modal-overlay" で、style.css では active を付けたときだけ表示される。
+    //   以前は hidden を外すだけだったので、ボタンを押しても何も出なかった。
+    async function openSystemConfigModal() {
+        if (!systemConfigModal) return;
+        if (openSystemConfigBtn) openSystemConfigBtn.disabled = true;
+        try {
+            if (!(await fetchConfig())) {
+                showToast('error', '設定を読み込めませんでした', 'サーバーとの通信に失敗しました。少し待ってから、もう一度押してください。');
+                return;
+            }
+            fillSystemConfigForm();
+            systemConfigModal.classList.add('active');
+            // 前に開いていたタブがそのまま出るので、通信の要るタブなら中身も読み直す
+            const activeTab = systemConfigModal.querySelector('.config-tab-btn.active');
+            if (activeTab) loadConfigTabContent(activeTab.dataset.cfgTab);
+        } finally {
+            if (openSystemConfigBtn) openSystemConfigBtn.disabled = false;
+        }
+    }
+
+    // 設定の画面を閉じる。入力中の内容は保存しない (次に開いたときは、サーバーの値に戻る)。
     function closeSystemConfigModal() {
-        if (systemConfigModal) systemConfigModal.classList.add('hidden');
+        if (systemConfigModal) systemConfigModal.classList.remove('active');
     }
 
     if (openSystemConfigBtn) openSystemConfigBtn.addEventListener('click', openSystemConfigModal);
     if (closeSystemConfigBtn) closeSystemConfigBtn.addEventListener('click', closeSystemConfigModal);
     if (cancelSystemConfigBtn) cancelSystemConfigBtn.addEventListener('click', closeSystemConfigModal);
 
-    // Modal Poll Interval change handler
+    // 監視の間隔を変えたら、超高頻度の対象を選ぶ欄の出し入れを合わせる
     const modalPollIntervalSel = document.getElementById('modal-config-poll-interval');
-    if (modalPollIntervalSel) {
-        // 監視の間隔が 0.1 秒以下のときだけ、高頻度で監視する機器の選択欄を出す
-        modalPollIntervalSel.addEventListener('change', () => {
-            const isUltra = parseInt(modalPollIntervalSel.value) <= 100;
-            const container = document.getElementById('modal-highfreq-target-container');
-            if (container) container.style.display = isUltra ? 'block' : 'none';
+    if (modalPollIntervalSel) modalPollIntervalSel.addEventListener('change', updateModalHighFreqVisibility);
+
+    // 設定画面のタブを切り替える。
+    function showConfigTab(tabId) {
+        document.querySelectorAll('.config-tab-btn').forEach(b => {
+            const isActive = (b.dataset.cfgTab === tabId);
+            b.classList.toggle('active', isActive);
+            // 狭い画面では、タブの並びが横にはみ出す。選んだタブが見える位置まで動かす
+            if (isActive) b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         });
+        document.querySelectorAll('.config-tab-content').forEach(c => c.classList.toggle('active', c.id === tabId));
     }
 
-    // Modal Config Tabs switching
+    // 控えの一覧と前提の診断は通信が要るので、そのタブを出したときに読み込む
+    function loadConfigTabContent(tabId) {
+        if (tabId === 'cfg-tab-backup') loadSnapshotsList();
+        else if (tabId === 'cfg-tab-prereq') fetchPrerequisites();
+    }
+
     document.querySelectorAll('.config-tab-btn').forEach(btn => {
-        // 設定画面のタブの切り替え。控えの一覧と前提の診断は通信が要るので、そのタブを開いたときに読み込む
         btn.addEventListener('click', () => {
-            document.querySelectorAll('.config-tab-btn').forEach(b => b.classList.remove('active'));
-            document.querySelectorAll('.config-tab-content').forEach(c => c.classList.remove('active'));
-            btn.classList.add('active');
-            const targetId = btn.dataset.cfgTab;
-            const targetContent = document.getElementById(targetId);
-            if (targetContent) targetContent.classList.add('active');
-            if (targetId === 'cfg-tab-backup') {
-                loadSnapshotsList();
-            } else if (targetId === 'cfg-tab-prereq') {
-                fetchPrerequisites();
-            }
+            showConfigTab(btn.dataset.cfgTab);
+            loadConfigTabContent(btn.dataset.cfgTab);
         });
     });
 
@@ -1542,6 +1750,8 @@ return 'http://' + u;
                             showToast('success', '🔄 ロールバック完了', `スナップショット「${fName}」から正常に復元しました。`, 4000);
                             await fetchConfig();
                             await fetchDevices();
+                            // 開いたままの入力欄も、戻したあとの値にする (古い値のまま「保存」を押すと、戻した内容が取り消されるため)
+                            fillSystemConfigForm();
                             await loadSnapshotsList();
                         } else {
                             if (Array.isArray(resData.invalidRows)) {
@@ -1657,7 +1867,6 @@ return 'http://' + u;
             const pesterStatus = document.getElementById('prereq-status-pester');
             const pesterBadge = document.getElementById('prereq-badge-pester');
             const pesterDetail = document.getElementById('prereq-detail-pester');
-            const btnInstallPester = document.getElementById('btn-install-pester');
             if (data.pesterModule && data.pesterModule.installed) {
                 pesterStatus.textContent = '✅';
                 pesterBadge.textContent = `インストール済み (v${data.pesterModule.version})`;
@@ -1665,7 +1874,6 @@ return 'http://' + u;
                 pesterBadge.style.color = 'var(--text-green)';
                 pesterBadge.style.border = '1px solid rgba(16,185,129,0.3)';
                 pesterDetail.textContent = '自動テストフレームワークが利用可能です。';
-                if (btnInstallPester) btnInstallPester.style.display = 'none';
             } else {
                 pesterStatus.textContent = '➖';
                 pesterBadge.textContent = '未インストール (任意)';
@@ -1673,11 +1881,6 @@ return 'http://' + u;
                 pesterBadge.style.color = 'var(--text-muted)';
                 pesterBadge.style.border = '1px solid var(--glass-border)';
                 pesterDetail.textContent = 'テスト実行時のみ必要（通常監視では不要）';
-                if (btnInstallPester) {
-                    btnInstallPester.style.display = 'inline-block';
-                    btnInstallPester.disabled = false;
-                    btnInstallPester.textContent = '⚡ インストール';
-                }
             }
 
             // PowerShell Runtime
@@ -1759,52 +1962,26 @@ return 'http://' + u;
         btnInstallSnmp.addEventListener('click', () => installModuleFromWeb('SNMP', btnInstallSnmp));
     }
 
-    const btnInstallPester = document.getElementById('btn-install-pester');
-    if (btnInstallPester) {
-        btnInstallPester.addEventListener('click', () => installModuleFromWeb('Pester', btnInstallPester));
-    }
-
-    // Save System Config
+    // 設定の画面の「保存」。変えた項目だけを確かめて /api/config へ送る (しくみは上の「『設定』の画面」を参照)
     if (saveSystemConfigBtn) {
-        // 設定画面の「保存」: 入力欄の値を集めて /api/config へ送る。高頻度の対象は、間隔が 0.1 秒以下のときだけ送る
         saveSystemConfigBtn.addEventListener('click', async () => {
-            const newInterval = parseInt(document.getElementById('modal-config-poll-interval').value) || 1000;
-            const isUltra = newInterval <= 100;
-            const sel1 = document.getElementById('modal-highfreq-target-select-1');
-            const sel2 = document.getElementById('modal-highfreq-target-select-2');
-            const ip1 = (sel1 && isUltra) ? (sel1.value || '') : '';
-            const ip2 = (sel2 && isUltra) ? (sel2.value || '') : '';
-            const highFreqIps = [ip1, ip2].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(',');
-
-            const payload = {
-                pollInterval:       newInterval,
-                pingDataSize:       parseInt(document.getElementById('modal-config-ping-size').value) || 1,
-                loggingEnabled:     isLoggingEnabled,
-                highFreqTargetIps:  highFreqIps,
-                outageThresh1Ms:    parseInt(document.getElementById('modal-config-outage-thresh1').value) || 600,
-                outageThresh2Ms:    parseInt(document.getElementById('modal-config-outage-thresh2').value) || 5000,
-                latencyThreshMs:    parseInt(document.getElementById('modal-thresh-latency').value) || 100,
-                logRetentionDays:   parseInt(document.getElementById('modal-config-log-retention').value) || 30,
-                webhookUrl:         (document.getElementById('modal-webhook-url').value || '').trim(),
-                webhookEnabled:     document.getElementById('modal-webhook-enabled').checked,
-                webhookOfflineOnly: document.getElementById('modal-webhook-offline-only').checked,
-                emailEnabled:       document.getElementById('modal-email-enabled') ? document.getElementById('modal-email-enabled').checked : false,
-                smtpHost:           document.getElementById('modal-smtp-host') ? document.getElementById('modal-smtp-host').value.trim() : '',
-                smtpPort:           document.getElementById('modal-smtp-port') ? parseInt(document.getElementById('modal-smtp-port').value, 10) : 587,
-                smtpSsl:            document.getElementById('modal-smtp-ssl') ? document.getElementById('modal-smtp-ssl').checked : true,
-                smtpUser:           document.getElementById('modal-smtp-user') ? document.getElementById('modal-smtp-user').value.trim() : '',
-                smtpPass:           document.getElementById('modal-smtp-pass') ? document.getElementById('modal-smtp-pass').value : '',
-                smtpFrom:           document.getElementById('modal-smtp-from') ? document.getElementById('modal-smtp-from').value.trim() : '',
-                smtpTo:             document.getElementById('modal-smtp-to') ? document.getElementById('modal-smtp-to').value.trim() : '',
-                soundEnabled:       document.getElementById('modal-sound-enabled').checked,
-                soundVolume:        parseFloat(document.getElementById('modal-sound-volume').value) || 0.5,
-                bwThreshMbps:       parseFloat(document.getElementById('modal-thresh-bandwidth')?.value) || 10,
-                latencyWarningMs:   parseInt(document.getElementById('modal-config-latency-warning')?.value) || 80,
-                consecutiveFailThresh: parseInt(document.getElementById('modal-config-consecutive-fails')?.value) || 2,
-                lossWarningThreshPercent: parseFloat(document.getElementById('modal-config-loss-warning')?.value) || 5.0,
-                jitterWarningThreshMs: parseFloat(document.getElementById('modal-config-jitter-warning')?.value) || 20.0,
-                enableParentSuppression: document.getElementById('modal-config-enable-parent-suppression') ? document.getElementById('modal-config-enable-parent-suppression').checked : true
-            };
+            // 数の範囲は、入力欄の min / max から読む
+            const limits = {};
+            SYSTEM_CONFIG_FIELDS.forEach(field => {
+                const el = document.getElementById(field.id);
+                const toLimit = (text) => (text === undefined || text === null || text === '') ? null : Number(text);
+                if (el) limits[field.key] = { min: toLimit(el.min), max: toLimit(el.max) };
+            });
+            const { payload, problems } = buildSystemConfigChanges(SYSTEM_CONFIG_FIELDS, systemConfigFormBase, readSystemConfigForm(), limits);
+            showSystemConfigProblems(problems);
+            if (problems.length > 0) return;
+            if (Object.keys(payload).length === 0) {
+                closeSystemConfigModal();
+                showToast('info', '変更はありません', '設定は変わっていません。', 2500);
+                return;
+            }
+            const retentionWarning = ('logRetentionDays' in payload) ? describeRetentionWarning(systemConfig.logRetentionDays, payload.logRetentionDays) : '';
+            if (retentionWarning && !confirm(retentionWarning)) return;
 
             try {
                 saveSystemConfigBtn.disabled = true;
@@ -1814,20 +1991,20 @@ return 'http://' + u;
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 });
-                if (res.ok) {
-                    const data = await res.json();
-                    systemConfig = { ...systemConfig, ...data };
-                    if (threshLatencyEl) threshLatencyEl.value = systemConfig.latencyThreshMs;
-                    if (threshBandwidthEl && systemConfig.bwThreshMbps) threshBandwidthEl.value = systemConfig.bwThreshMbps;
-                    const iperfViewBwInp = document.getElementById('iperf-view-bw-thresh');
-                    if (iperfViewBwInp && systemConfig.bwThreshMbps) iperfViewBwInp.value = systemConfig.bwThreshMbps;
-                    updateUltraHighFreqState(systemConfig.pollInterval, systemConfig.highFreqTargetIps);
-                    showToast('info', '✅ 設定を保存しました', '監視設定・通知設定を正常に更新しました。', 3500);
-                    closeSystemConfigModal();
-                    fetchDevices();
-                } else {
+                if (!res.ok) {
                     await showConfigSaveFailure(res);
+                    return;
                 }
+                // 読み直して、サイドバーの欄もそろえる。そろえないと、次にサイドバーを触ったときに古い値が送られ、今の保存が取り消される
+                await fetchConfig();
+                // 遅延の基準を変えたら、通知の間隔の記録を消して、新しい基準をすぐ使う (サイドバーで変えたときと同じ)
+                if ('latencyThreshMs' in payload) {
+                    Object.keys(alertCooldowns).forEach(ip => { if (alertCooldowns[ip]) alertCooldowns[ip].latency = 0; });
+                }
+                if ('pollInterval' in payload) startStatusLoop(systemConfig.pollInterval);
+                closeSystemConfigModal();
+                showToast('info', '✅ 設定を保存しました', '監視設定・通知設定を正常に更新しました。', 3500);
+                fetchDevices();
             } catch (err) {
                 console.error('Config save error:', err);
                 showToast('error', '❌ 通信エラー', 'サーバーとの通信に失敗しました。');
@@ -2047,10 +2224,16 @@ return 'http://' + u;
     if (btnManualCleanup) {
         // 古いレポートの手動削除: 確認のあと /api/system/cleanup-reports を呼ぶ。動作中のセッションはサーバーが残す
         btnManualCleanup.addEventListener('click', async () => {
-            const days = parseInt(logRetentionInp ? logRetentionInp.value : 30) || 30;
+            const daysText = logRetentionInp ? logRetentionInp.value : '30';
+            const daysProblem = describeNumberProblem('保持日数', daysText, 0, 365, true);
+            if (daysProblem) {
+                showToast('warning', '⚠ 保持日数', daysProblem, 5000);
+                return;
+            }
+            const days = Number(daysText);
             const confirmMsg = days > 0
                 ? `${days} 日以上前の過去レポートフォルダを削除しますか？\n（現在実行中のセッションは保護されます）`
-                : `保持日数が「無期限(0)」のため、安全のため30日以上前の過去ログを削除します。よろしいですか？`;
+                : `保持日数が「無期限」のため、30 日以上前の過去レポートフォルダを削除します。\nすべて残しておきたいときは「キャンセル」を押してください。`;
             if (!confirm(confirmMsg)) return;
 
             btnManualCleanup.disabled = true;
@@ -2080,6 +2263,65 @@ return 'http://' + u;
             } finally {
                 btnManualCleanup.disabled = false;
                 btnManualCleanup.innerHTML = '<span>🧹</span> 今すぐ古いレポートをクリーンアップ';
+            }
+        });
+    }
+
+    // ── 「画面を閉じても監視を続ける」の切り替え (サイドバー) ──
+    // サイドバーに置く理由: 「ログ記録 (CSV)」と同じく、監視の進め方そのものを決める設定で、いつでも今の状態が見えるようにするため。
+    // 今の設定から、ボタンの状態と説明の文を決める。
+    // 入力: config = /api/config の内容 (autoShutdownOnDisconnect と autoShutdownEnvName を使う)
+    // 結果: { keep (監視を続けるか), locked (環境変数で決められていて変えられないか), note (説明の文) }
+    // 画面には textContent と title で入れるので、escapeHTML は要らない。テストは tests/app-functions.check.js
+    function describeScreenCloseSetting(config) {
+        const keep = config.autoShutdownOnDisconnect !== true;
+        const envName = config.autoShutdownEnvName || '';
+        const note = keep
+            ? '画面を閉じても、記録と通知は続きます。開き直すときは Start-Monitor.bat をダブルクリックします。監視を終えるときは「🛑 監視終了＆報告書」か、黒い画面で Enter キーを押します。'
+            : '画面を閉じると、約 10 秒後に監視も終わります（記録と点検報告書は保存されます）。';
+        return { keep, locked: envName !== '', note: envName ? `環境変数 ${envName} で決められているため、ここでは変えられません。${note}` : note };
+    }
+
+    // 上の内容をボタンに反映する。設定を読み込んだあと (fetchConfig) と、切り替えたあとに呼ぶ
+    function updateKeepMonitoringUI(config) {
+        const btn = document.getElementById('keep-monitoring-toggle-btn');
+        if (!btn) return;
+        const state = describeScreenCloseSetting(config);
+        btn.textContent = state.keep ? 'ON' : 'OFF';
+        btn.style.background = state.keep ? 'var(--toggle-on-bg)' : '#4b5563';
+        btn.style.color = state.keep ? '#ffffff' : '#d1d5db';
+        btn.style.border = 'none';
+        btn.style.opacity = state.locked ? '0.6' : '1';
+        btn.disabled = state.locked;
+        const row = document.getElementById('keep-monitoring-row');
+        if (row) row.title = state.note;
+    }
+
+    const keepMonitoringToggleBtn = document.getElementById('keep-monitoring-toggle-btn');
+    if (keepMonitoringToggleBtn) {
+        // 押すたびに切り替えて保存する。表示は、サーバーが返した実際の値に合わせる
+        // (先に表示だけ変えると、保存できなかったときに「続く」と思い込んだまま画面を閉じてしまうため)
+        keepMonitoringToggleBtn.addEventListener('click', async () => {
+            keepMonitoringToggleBtn.disabled = true;
+            try {
+                const res = await fetch('/api/config', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ autoShutdownOnDisconnect: systemConfig.autoShutdownOnDisconnect !== true })
+                });
+                if (res.ok) {
+                    systemConfig.autoShutdownOnDisconnect = (await res.json()).autoShutdownOnDisconnect === true;
+                    const state = describeScreenCloseSetting(systemConfig);
+                    showToast('info', state.keep ? '画面を閉じても監視を続けます' : '画面を閉じると監視も終わります', state.note, 8000);
+                } else {
+                    await showConfigSaveFailure(res);
+                    await fetchConfig();   // ファイルに保存できなくても、動作中の設定は変わっていることがあるので、読み直して合わせる
+                }
+            } catch (err) {
+                console.error('Failed to save the screen close setting:', err);
+                showToast('error', '設定を変更できませんでした', 'サーバーとの通信に失敗しました。もう一度押してください。');
+            } finally {
+                updateKeepMonitoringUI(systemConfig);
             }
         });
     }
@@ -2182,6 +2424,8 @@ return 'http://' + u;
                 body: JSON.stringify(payload)
             });
             if (res.ok) {
+                // このページが持つ設定も、保存したあとの値にする (グラフの点の数などが、古い設定のままにならないように)
+                systemConfig = { ...systemConfig, ...(await res.json()) };
                 const displayInterval = payload.pollInterval < 1000
                     ? `${payload.pollInterval}ms`
                     : `${(payload.pollInterval / 1000).toFixed(1)}s`;
@@ -2401,6 +2645,99 @@ return 'http://' + u;
             }
         }
         return '';
+    }
+
+    // ハブの上につながることが多い機器の種類 (アイコン)。planTopologyLink が、まだ上の機器が無いハブの上下を決めるのに使う
+    const TOPO_UPPER_IMAGES = ['cloud', 'router', 'switch'];
+
+    // ── リンク追加で、どちらを上 (親)・どちらを下 (子) にするかを決める ─────────────────
+    // 【目的】構成図で fromId から toId へ線を引いたとき、どちらの connectedTo に何を入れて保存するかを決める。
+    //   画面の部品には触らず、保存もしない (addEdge が、この結果を使って保存する)。
+    // 【入力】fromId / toId = 線を引き始めた点と引いた先 (機器の IP かハブの id)、deviceList / hubList = 今の一覧
+    // 【結果】{ error, already, childId, parentId, parents }
+    //   引けるとき: error は ''。childId (下) の親を parents (今の親 + parentId) にして保存すればよい
+    //   引けないとき: error に画面へ出す理由。already が true なら、もうつながっているだけ (失敗ではない)
+    // 【なぜ必要か】以前は「引き始めた側が下、引いた先が上」と決まっていて、上の機器が 2 つあると、いちばん古い線を
+    //   黙って消していた。ハブから機器へ引くと機器がハブの「上」になるため、5 ポートのハブでも 3 本ほどで頭打ちになり、
+    //   次の線を引くたびに前の線が消えていた。線には矢印が無いので、利用者には引く向きが大事だとわからなかった。
+    // 【決まり】
+    //   1. 機器とハブ: 引く向きは関係なく、機器をハブの下にする。次のどちらかのときだけ、機器をハブの上にする
+    //      - ハブにまだ上の機器が無く、機器がルーター / スイッチかクラウド (TOPO_UPPER_IMAGES)
+    //      - その機器が、すでにハブの上のほうにいる (下にすると親子が輪になるため)
+    //      種類のわからない機器を下にする理由: 上にすると、その機器が止まったときにハブの下の機器の通知まで止めてしまう。
+    //        下にするほうは、間違っていても通知が止まらないので安全なため。
+    //   2. ハブとハブ: 上のほうにいるハブを上にする。決まらないときは、上の機器があるほうを上に、それも同じなら 3 と同じ
+    //   3. 機器と機器: これまでどおり、引き始めた側が下、引いた先が上 (無線では、ルーターの絵の機器が AP の下に付くこともあり、
+    //      種類からは決められないため)
+    //   上の機器は 2 つまで。足せないときは、古い線を消さずに断る。
+    // 【変更するときの注意】
+    //   - 登録の無い親 (消した機器など) は線が描かれず、利用者が外せないので、「2 つまで」に数えず、保存するときにも残さない。
+    //     一時停止中の機器は登録があるので、線が描かれなくても数える (理由の文に名前を出して、気づけるようにしている)。
+    //   - 最後に決めるのはサーバー (親の数・ポートの空き・ハブの輪)。画面で先に確かめるのは、わかりやすく知らせるため。
+    //   - テストは tests/app-functions.check.js
+    function planTopologyLink(fromId, toId, deviceList, hubList) {
+        const maxParents = 2;
+        const find = id => isHubId(id) ? (hubList || []).find(h => h && h.id === id) : (deviceList || []).find(d => d.ip === id);
+        const label = id => {
+            const item = find(id);
+            return `「${(item && item.name) || id}」`;
+        };
+        const parentsOf = id => {
+            const item = find(id);
+            return String((item && item.connectedTo) || '').split(',').map(p => p.trim())
+                .filter((p, i, all) => p && all.indexOf(p) === i && find(p));
+        };
+        // upperId が lowerId の上のほうにいるか (親を順にたどる。輪になっていても止まるよう、一度たどったものは二度たどらない)
+        const isAbove = (upperId, lowerId) => {
+            const seen = new Set();
+            const queue = parentsOf(lowerId);
+            while (queue.length > 0) {
+                const id = queue.shift();
+                if (id === upperId) return true;
+                if (seen.has(id)) continue;
+                seen.add(id);
+                queue.push(...parentsOf(id));
+            }
+            return false;
+        };
+        const refuse = (error, already = false) => ({ error, already, childId: '', parentId: '', parents: [] });
+
+        if (!find(fromId) || !find(toId)) return refuse('つなごうとした機器が見つかりません。画面を開き直してください');
+        if (fromId === toId) return refuse('同じ機器どうしはつなげません');
+        if (parentsOf(fromId).includes(toId) || parentsOf(toId).includes(fromId)) {
+            return refuse(`${label(fromId)}と${label(toId)}は、すでにつながっています`, true);
+        }
+
+        let childId = fromId;
+        let parentId = toId;
+        let byDragDirection = false;   // 引いた向きで上下を決めたか (断るときの説明に使う)
+        if (isHubId(fromId) !== isHubId(toId)) {
+            const hubId = isHubId(fromId) ? fromId : toId;
+            const deviceId = isHubId(fromId) ? toId : fromId;
+            const isUpperKind = TOPO_UPPER_IMAGES.includes(String(find(deviceId).image || '').toLowerCase());
+            const deviceIsUpper = isAbove(deviceId, hubId) || (isUpperKind && parentsOf(hubId).length === 0 && !isAbove(hubId, deviceId));
+            childId = deviceIsUpper ? hubId : deviceId;
+            parentId = deviceIsUpper ? deviceId : hubId;
+        } else if (isHubId(fromId)) {
+            const fromHasUpper = parentsOf(fromId).length > 0;
+            const toHasUpper = parentsOf(toId).length > 0;
+            const fromIsUpper = isAbove(fromId, toId) || (!isAbove(toId, fromId) && fromHasUpper && !toHasUpper);
+            if (fromIsUpper) { childId = toId; parentId = fromId; }
+            byDragDirection = !isAbove(fromId, toId) && !isAbove(toId, fromId) && fromHasUpper === toHasUpper;
+        } else {
+            byDragDirection = true;
+        }
+
+        const current = parentsOf(childId);
+        if (current.length >= maxParents) {
+            return refuse(`${label(childId)}の上の機器は ${maxParents} つまでです (今は ${current.map(label).join('と')})。`
+                + '先に「✖ リンク削除」か、管理画面の編集で、どれかを外してください'
+                + (byDragDirection ? '。上下が逆のときは、下の機器から上の機器へドラッグしてください' : ''));
+        }
+        const parents = current.concat([parentId]);
+        const portError = getHubLinkPortError(childId, parents, deviceList, hubList);
+        if (portError) return refuse(portError);
+        return { error: '', already: false, childId, parentId, parents };
     }
 
     // 構成図に描くもの (監視中の機器 + ハブ) の一覧。activeDevices には監視中の機器 (一時停止中を除く) を渡す
@@ -4463,7 +4800,8 @@ return 'http://' + u;
     const toastedRecordingKinds = new Set();
 
     // 記録の見守りの知らせを画面に出す。
-    // 入力: /api/status の _recording (kind / severity / message の一覧)  結果: 帯の表示と、新しい異常の右上の通知
+    // 入力: /api/status の _recording (kind / severity / title / message の一覧)  結果: 帯の表示と、新しい異常の右上の通知
+    //   障害の通知 (Webhook・メール) を送れていないことの知らせも、ここに入ってくる (title が「障害の通知」のもの)
     // 変更するときの注意: message はサーバーが作る文章だが、機器の名前などが入り得るので escapeHTML を通すこと
     function updateRecordingAlerts(issues) {
         const banner = document.getElementById('recording-alert-banner');
@@ -4479,7 +4817,7 @@ return 'http://' + u;
         // 別のタブを見ていても気づけるよう、右上にも出す。設定どおりの状態 (info) は出さない
         list.filter(i => i.severity !== 'info' && !toastedRecordingKinds.has(i.kind)).forEach(i => {
             toastedRecordingKinds.add(i.kind);
-            showToast(i.severity === 'critical' ? 'error' : 'warning', '監視データの記録', i.message, 12000);
+            showToast(i.severity === 'critical' ? 'error' : 'warning', i.title || '監視データの記録', i.message, 12000);
         });
 
         const visible = list.filter(i => !dismissedRecordingKinds.has(i.kind));
@@ -5332,6 +5670,38 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
         tabManage.addEventListener('click', () => switchTab('tab-manage'));
     }
 
+    // ── 開いた画面が、前から続いている監視のものかを知らせる ──
+    // 目的: 画面を閉じても監視は続くので、開き直したときに「いつ始めた監視の続きか」がわかるようにする。
+    //   新しく始めたつもりで、前の日からの記録に続けて記録してしまうのに気づけるようにするため。
+    // 入力: health = /api/health の内容 (uptimeSec と sessionTimestamp を使う)
+    // 結果: お知らせの文。始めたばかり (1 分未満) のときや、始めた時刻がわからないときは空の文字 (お知らせを出さない)
+    function describeContinuedSession(health) {
+        const uptimeSec = Number(health && health.uptimeSec) || 0;
+        const m = /^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})\d{2}$/.exec(String((health && health.sessionTimestamp) || ''));
+        if (uptimeSec < 60 || !m) return '';
+        const minutes = Math.floor(uptimeSec / 60);
+        const hours = Math.floor(minutes / 60);
+        const days = Math.floor(hours / 24);
+        const elapsed = days > 0 ? `${days} 日 ${hours % 24} 時間` : hours > 0 ? `${hours} 時間 ${minutes % 60} 分` : `${minutes} 分`;
+        return `この画面は、${Number(m[2])}/${Number(m[3])} ${m[4]}:${m[5]} に始めた監視の続きです（${elapsed}経過）。新しく始めるときは、「🛑 監視終了＆報告書」で終えてから Start-Monitor.bat を起動してください。`;
+    }
+
+    // 画面を新しく開いたときに 1 回だけ出す。再読み込み (F5) のたびに出ないよう、知らせた監視をタブごとに覚えておく
+    // (sessionStorage はタブを閉じると消えるので、開き直したときにはまた出る)
+    async function notifyContinuedSession() {
+        try {
+            const health = await (await fetch('/api/health', { cache: 'no-store' })).json();
+            const seenKey = 'ndmSeenSession';
+            let seen = '';
+            try { seen = sessionStorage.getItem(seenKey) || ''; } catch (e) { /* 覚えられない設定のブラウザーでは、毎回出す */ }
+            if (seen === health.sessionTimestamp) return;
+            try { sessionStorage.setItem(seenKey, health.sessionTimestamp || ''); } catch (e) { /* 同上 */ }
+            const message = describeContinuedSession(health);
+            if (message) showToast('info', '監視は続いています', message, 15000);
+        } catch (e) { /* お知らせが出ないだけなので、何もしない */ }
+    }
+    notifyContinuedSession();
+
     // ── Client Heartbeat & Auto-shutdown on browser close ──
     // Send periodic heartbeat every 2.5s to keep server alive.
     // Uses a Web Worker timer so Chrome/Edge background tab throttling (60s+) never interrupts heartbeats during long-term runs.
@@ -5381,12 +5751,12 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
     });
     window.addEventListener('focus', sendImmediateHeartbeat);
 
-    // Trigger server shutdown and log save when browser window/tab is closed
+    // 画面 (タブ) を閉じたことをサーバーに知らせる。監視を続けるか終えるかは、サーバーが設定で決める (標準は、続ける)
     const sendShutdownBeacon = (e) => {
         if (e && e.persisted) return;
         try {
             if (navigator.sendBeacon) {
-                // reason=unload: ブラウザを閉じた・再読み込みしたときの合図 (無人運用モードではサーバー側で無視される)
+                // reason=unload: ブラウザを閉じた・再読み込みしたときの合図 (監視を続ける設定では、サーバーは終わらない)
                 navigator.sendBeacon('/api/shutdown?reason=unload');
             } else {
                 fetch('/api/shutdown?reason=unload', { method: 'POST', keepalive: true }).catch(() => {});
@@ -6421,83 +6791,72 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
             },
             manipulation: {
                 enabled: false,
+                // 【リンク追加で線を引いたとき】
+                // 流れ: 上下と足せるかを決める (planTopologyLink) → 保存 (saveTopologyParents) → 線を 1 本足して知らせる。
+                // 入力: edgeData.from / to = 引き始めた点と引いた先、callback = vis-network に結果を返す関数
+                //   (いつも null を返して vis-network には線を作らせず、保存できたあとに自分で足す)
+                // 変更するときの注意: 今ある線を、ここで消さないこと。以前は上の機器が 2 つあると古い線を黙って消しており、
+                //   ハブから線を引くと、知らないうちに前の線が消えていた
                 addEdge: function(edgeData, callback) {
-                    if (edgeData.from === edgeData.to) {
-                        callback(null);
-                        return;
-                    }
+                    callback(null); // Abort default edge (we handle drawing it)
+                    // 続けて次の線を引けるよう、リンク追加のモードに戻す。vis-network は 1 本引くとモードを終えるので、どの終わり方でも
+                    // 必ず呼ぶこと (呼ばないと、ボタンは「リンク追加中」のままなのに線が引けなくなる)。
+                    // この処理が終わってから戻すため、少し遅らせる
+                    const resumeLinkMode = () => setTimeout(() => { if (isLinkMode && networkInstance) networkInstance.addEdgeMode(); }, 0);
+
                     // 線は、機器とハブのどちらからでも、どちらへでも引ける (ハブの親は /api/hub/edit で保存する)。
-                    // 今の一覧 (devices / hubs) から探す。構成図を作ったときの写しだと、続けて線を引いたときに
+                    // 今の一覧 (devices / hubs) から決める。構成図を作ったときの写しだと、続けて線を引いたときに
                     // 1 本前に足した親が入っておらず、上書きして消してしまうため
-                    const fromDev = findTopologyItem(edgeData.from);
-                    const toDev = findTopologyItem(edgeData.to);
-                    if (!fromDev || !toDev) {
-                        callback(null);
+                    const plan = planTopologyLink(edgeData.from, edgeData.to, devices, hubs);
+                    if (plan.error) {
+                        if (plan.already) showToast('info', 'すでにつながっています', plan.error, 5000);
+                        else showToast('error', '線を引けませんでした', plan.error);
+                        resumeLinkMode();
                         return;
                     }
-
-                    const currentParents = fromDev.connectedTo ? fromDev.connectedTo.split(',').map(ip => ip.trim()).filter(ip => ip) : [];
-                    if (currentParents.includes(toDev.ip)) {
-                        callback(null);
-                        return;
-                    }
-
-                    // Shift out the oldest parent if we already have 2 links
-                    // (先に新しい親の一覧だけを作り、ポートの空きを確かめてから、古い線を消す)
-                    const removedParents = [];
-                    while (currentParents.length >= 2) {
-                        removedParents.push(currentParents.shift());
-                    }
-                    currentParents.push(toDev.ip);
-                    const newConnectedToVal = currentParents.join(',');
-
-                    // ポート数を決めたハブに空きが無ければ、線を引かずに知らせる (サーバーも同じ確かめをして断る)
-                    const portError = getHubLinkPortError(fromDev.ip, currentParents, devices, hubs);
-                    if (portError) {
-                        showToast('error', '線を引けませんでした', portError);
-                        callback(null);
-                        // 続けてほかの線を引けるよう、リンク追加のモードに戻す (この処理が終わってから戻すため、少し遅らせる)
-                        setTimeout(() => { if (isLinkMode && networkInstance) networkInstance.addEdgeMode(); }, 0);
-                        return;
-                    }
-                    removedParents.forEach(removedParent => edgesDataSet.remove(`edge-${fromDev.ip}-${removedParent}`));
 
                     // Save connection via API (機器は /api/device/edit、ハブは /api/hub/edit。saveTopologyParents を参照)
-                    saveTopologyParents(fromDev, newConnectedToVal).then(async res => {
+                    saveTopologyParents(findTopologyItem(plan.childId), plan.parents.join(',')).then(async res => {
                         if (!res.ok) {
                             // ハブの親子が輪になるときなど、サーバーが断った理由を知らせる。
-                            // 上で古い親の線を消していることがあるので、構成図を保存済みの内容で作り直す
+                            // 画面の一覧が古かったのかもしれないので、構成図を保存済みの内容で作り直す
                             const err = await res.json().catch(() => null);
                             showToast('error', '線を引けませんでした', (err && err.error) ? err.error : `HTTP ${res.status}`);
                             await fetchDevices();
                             return;
                         }
-                        if (res.ok) {
-                            // Update local devices data without resetting the network layout
-                            await fetchDevices(true);
-                            
-                            // Manually add the new edge to the dataset
-                            const edgeId = `edge-${fromDev.ip}-${toDev.ip}`;
-                            const estyle = getEdgeStyle(fromDev.ip, toDev.ip);
-                            
-                            edgesDataSet.add({
-                                id: edgeId,
-                                from: fromDev.ip,
-                                to: toDev.ip,
-                                color: estyle.color,
-                                width: estyle.width,
-                                dashes: estyle.dashes,
-                                smooth: false   // 矢印は付けない (上の「Create edges」の説明を参照)
-                            });
+                        // Update local devices data without resetting the network layout
+                        await fetchDevices(true);
 
-                            // Reactivate addEdge mode to allow continuous linking!
-                            if (isLinkMode && networkInstance) {
-                                networkInstance.addEdgeMode();
-                            }
-                        }
-                    }).catch(err => console.error('Failed to link devices:', err));
-                    
-                    callback(null); // Abort default edge (we handle drawing it)
+                        // Manually add the new edge to the dataset
+                        // (待っている間に構成図が作り直されて、もう線があることもある。同じ名前で add すると止まるので update を使う)
+                        const estyle = getEdgeStyle(plan.childId, plan.parentId);
+                        edgesDataSet.update({
+                            id: `edge-${plan.childId}-${plan.parentId}`,
+                            from: plan.childId,
+                            to: plan.parentId,
+                            color: estyle.color,
+                            width: estyle.width,
+                            dashes: estyle.dashes,
+                            smooth: false   // 矢印は付けない (上の「Create edges」の説明を参照)
+                        });
+
+                        // どちらが上になったかと、ポートの使用数を知らせる (線に矢印が無く、図を見ても上下がわからないため)
+                        const nameOf = id => { const item = findTopologyItem(id); return (item && item.name) || id; };
+                        const portTexts = [plan.parentId, plan.childId].map(id => hubs.find(h => h.id === id))
+                            .filter(h => h && typeof h.ports === 'number')
+                            .map(h => `「${h.name}」のポート: ${countHubPortsUsed(h.id, devices, hubs)} / ${h.ports} 使用`);
+                        showToast('success', '線を引きました', [`上: 「${nameOf(plan.parentId)}」 ／ 下: 「${nameOf(plan.childId)}」`].concat(portTexts).join('。'), 5000);
+                        // ハブの絵の「3/5」を、次の状態の更新を待たずに直す
+                        hubs.filter(h => h.id === plan.parentId || h.id === plan.childId).forEach(h => {
+                            const visual = buildHubNodeVisual(hubToTopologyItem(h), suspectedHubIds.has(h.id));
+                            nodesDataSet.update({ id: h.id, image: visual.svgUrl, title: visual.title });
+                        });
+                    }).catch(err => {
+                        console.error('Failed to link devices:', err);
+                        // 保存の前 (通信できない) と後 (画面の更新の失敗) のどちらで止まったかは、ここではわからないので、確かめてもらう
+                        showToast('error', '線を引く処理が途中で止まりました', 'サーバーと通信できなかった可能性があります。画面を開き直して、線が引けているか確かめてください');
+                    }).finally(resumeLinkMode);
                 }
             }
         };
@@ -7309,29 +7668,11 @@ const jitterEl = document.getElementById(`jitter-${safeIpId}`);
         });
 
         // Click event to handle Unlink Mode on nodes and edges
-        // 機器とハブのどちらの線も外せるよう、findTopologyItem で探す
+        // 機器とハブのどちらの線も外せる (外し方の決まりは unlinkTopologySelection を参照)
         networkInstance.on('click', (params) => {
             if (isUnlinkMode) {
-                if (params.edges.length > 0) {
-                    const edgeId = params.edges[0];
-                    const parts = edgeId.split('-');
-                    if (parts.length >= 3) {
-                        const ipToUnlink = parts[1];
-                        const parentIp = parts[2];
-                        const dev = findTopologyItem(ipToUnlink);
-                        if (dev && dev.connectedTo) {
-                            unlinkDevice(dev, parentIp);
-                        }
-                    }
-                    networkInstance.unselectAll();
-                } else if (params.nodes.length > 0) {
-                    const nodeId = params.nodes[0];
-                    const dev = findTopologyItem(nodeId);
-                    if (dev && dev.connectedTo) {
-                        unlinkDevice(dev);
-                    }
-                    networkInstance.unselectAll();
-                }
+                unlinkTopologySelection(params.nodes, params.edges);
+                networkInstance.unselectAll();
             }
         });
 
@@ -7629,10 +7970,37 @@ const activeDevices = devices.filter(d => d.enabled !== false);
         }
     }
 
+    // 【選んだ機器か線の、つながりを外す】
+    // 目的: 「リンク削除」中のクリック・「リンク削除」を押したときの選択・右クリックの「接続を解除」で、同じ決まりを使う。
+    // 入力: nodeIds / edgeIds = 選ばれている機器 (ハブ) と線の名前の配列 (線の名前は「edge-子-親」)
+    // 結果: 機器が選ばれていれば、その機器から上への線をすべて外す。線だけなら、その線を外す
+    // 必ず機器を先に見る理由: 機器をクリックすると、vis-network はその機器につながる線もすべて選んだものとして渡す。
+    //   以前は線を先に見ていたので、ハブをクリックすると、ハブの下の機器の線 (最初の 1 本) が消えていた (2026-11-30 修正)
+    // 変更するときの注意: テストは tests/app-functions.check.js
+    function unlinkTopologySelection(nodeIds, edgeIds) {
+        if (nodeIds && nodeIds.length > 0) {
+            const item = findTopologyItem(nodeIds[0]);
+            if (!item) return;
+            if (item.connectedTo) {
+                unlinkDevice(item);
+            } else {
+                showToast('info', '外せる線がありません', `「${item.name || item.ip}」から上の機器への線はありません。下の機器との線を外すときは、その線をクリックしてください`, 5000);
+            }
+            return;
+        }
+        if (edgeIds && edgeIds.length > 0) {
+            const parts = String(edgeIds[0]).split('-');
+            if (parts.length < 3) return;
+            const item = findTopologyItem(parts[1]);
+            if (item && item.connectedTo) unlinkDevice(item, parts[2]);
+        }
+    }
+
     // Link mode toggle
     const topoLinkBtn = document.getElementById('topo-link-btn');
     if (topoLinkBtn) {
-        // リンクの追加のモードを切り替える。ON の間は、機器から機器へ線を引くと接続先として登録する (削除のモードとは同時に使えない)
+        // リンクの追加のモードを切り替える。ON の間は、2 つを線で結ぶと接続先として登録する (上下の決め方は planTopologyLink を参照。
+        // 削除のモードとは同時に使えない)
         topoLinkBtn.addEventListener('click', () => {
             if (!networkInstance) return;
             if (isLinkMode) {
@@ -7647,7 +8015,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
                 if (modeText) {
                     modeText.classList.remove('hidden');
                     modeText.style.display = 'inline';
-                    modeText.innerHTML = '接続作成モード: ON <span style="font-size:0.8rem;">⚡ 送信元から送信先へドラッグしてください</span>';
+                    modeText.innerHTML = '接続作成モード: ON <span style="font-size:0.8rem;">⚡ つなぐ 2 つをドラッグで結んでください（機器どうしは、下の機器 → 上の機器。ハブは、どちら向きでも同じ）</span>';
                     modeText.style.color = 'var(--warning)';
                 }
             }
@@ -7657,7 +8025,7 @@ const activeDevices = devices.filter(d => d.enabled !== false);
     // Unlink button
     const topoUnlinkBtn = document.getElementById('topo-unlink-btn');
     if (topoUnlinkBtn) {
-        // リンクの削除のモードを切り替える。ON にした時点で機器や線を選んでいれば、すぐそれを解除する
+        // リンクの削除のモードを切り替える。ON にした時点で線だけを選んでいれば、すぐそれを解除する
         topoUnlinkBtn.addEventListener('click', () => {
             if (!networkInstance) return;
             if (isUnlinkMode) {
@@ -7671,33 +8039,15 @@ const activeDevices = devices.filter(d => d.enabled !== false);
                 if (modeText) {
                     modeText.classList.remove('hidden');
                     modeText.style.display = 'inline';
-                    modeText.innerHTML = '接続解除モード: ON <span style="font-size:0.8rem;">❌ 解除したい機器または接続線をクリックしてください</span>';
+                    modeText.innerHTML = '接続解除モード: ON <span style="font-size:0.8rem;">❌ 外したい線をクリックしてください（機器をクリックすると、その機器から上への線をすべて外します）</span>';
                     modeText.style.color = 'var(--error)';
                 }
                 
                 // If there is already a selection, process it immediately!
-                const selectedNodes = networkInstance.getSelectedNodes();
-                const selectedEdges = networkInstance.getSelectedEdges();
-                let ipToUnlink = null;
-
-                // 機器とハブのどちらも外せるよう、findTopologyItem で探す
-                if (selectedEdges.length > 0) {
-                    const edgeId = selectedEdges[0];
-                    const parts = edgeId.split('-');
-                    if (parts.length >= 3) {
-                        const ipToUnlink = parts[1];
-                        const parentIp = parts[2];
-                        const dev = findTopologyItem(ipToUnlink);
-                        if (dev && dev.connectedTo) {
-                            unlinkDevice(dev, parentIp);
-                        }
-                    }
-                } else if (selectedNodes.length > 0) {
-                    const ipToUnlink = selectedNodes[0];
-                    const dev = findTopologyItem(ipToUnlink);
-                    if (dev && dev.connectedTo) {
-                        unlinkDevice(dev);
-                    }
+                // 機器が選ばれているときは、何も外さない。設定のパネルを見るために機器をクリックしただけのことが多く、
+                // ボタンを押しただけで、その機器の線がまとめて消えてしまうため (外すときは、改めてクリックしてもらう)
+                if (networkInstance.getSelectedNodes().length === 0) {
+                    unlinkTopologySelection([], networkInstance.getSelectedEdges());
                 }
                 networkInstance.unselectAll();
             }
@@ -7708,30 +8058,14 @@ const activeDevices = devices.filter(d => d.enabled !== false);
     const ctxUnlinkBtn = document.getElementById('ctx-unlink');
     if (ctxUnlinkBtn) {
         // 右クリックのメニューのリンクの解除: 押した機器または線の接続を外す
-        ctxUnlinkBtn.addEventListener('click', async (e) => {
+        ctxUnlinkBtn.addEventListener('click', (e) => {
             e.stopPropagation(); // prevent document click from hiding menu before we act
             const ctxMenu = document.getElementById('topo-context-menu');
             const nodeId = ctxMenu.dataset.nodeId;
             const edgeId = ctxMenu.dataset.edgeId;
             ctxMenu.style.display = 'none';
 
-            // 機器とハブのどちらも外せるよう、findTopologyItem で探す
-            if (nodeId) {
-                const dev = findTopologyItem(nodeId);
-                if (dev && dev.connectedTo) {
-                    await unlinkDevice(dev);
-                }
-            } else if (edgeId) {
-                const parts = edgeId.split('-');
-                if (parts.length >= 3) {
-                    const ipToUnlink = parts[1];
-                    const parentIp = parts[2];
-                    const dev = findTopologyItem(ipToUnlink);
-                    if (dev && dev.connectedTo) {
-                        await unlinkDevice(dev, parentIp);
-                    }
-                }
-            }
+            unlinkTopologySelection(nodeId ? [nodeId] : [], edgeId ? [edgeId] : []);
         });
     }
 

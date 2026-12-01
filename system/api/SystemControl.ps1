@@ -73,11 +73,13 @@ Register-ApiRoute "POST" "/api/shutdown" {
     # (「監視終了」ボタンからの明示的な終了には付かない)
     # 【監視の終了】終了の予約をするだけで、実際に止めるのは受付ループの先頭 (PendingShutdownTime を過ぎたとき)
     # 入力: ?reason=unload (ブラウザを閉じたときの合図、任意)
-    # 結果: { status: "success", message, waitingForIperf } / 無人運用でブラウザを閉じただけなら { status: "ignored" }
+    # 結果: { status: "success", message, waitingForIperf } / 「画面を閉じても監視を続ける」設定で、閉じただけなら { status: "ignored" }
     $isUnloadSignal = ($request.QueryString["reason"] -eq "unload")
-    if ($isUnloadSignal -and $syncHash.AutoShutdownOnDisconnect -eq $false) {
-        # 無人運用モードでは、ブラウザを閉じても監視を続ける (以前はこの合図で終了していた)
-        Write-JsonResponse $response @{ status = "ignored"; message = "Unattended mode: keep running" }
+    if ($isUnloadSignal -and $syncHash.AutoShutdownOnDisconnect -ne $true) {
+        # 画面を閉じても監視は続ける (標準)。閉じた時刻だけ残し、しばらく画面が戻らなければ、黒い画面に続いていることを出す
+        # (出すのは Server.ps1 の、終わりの合図を見張るスレッド)
+        $syncHash.ScreenClosedUtc = [DateTime]::UtcNow
+        Write-JsonResponse $response @{ status = "ignored"; message = "Keep monitoring after the screen is closed" }
     }
     else {
         $syncHash.PendingShutdown = $true

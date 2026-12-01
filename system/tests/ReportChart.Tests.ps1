@@ -6,7 +6,7 @@
 # これらが縦に重ならず、1 秒の中に順番に並ぶことを確かめます。
 #
 # 【実機への影響】
-# 通信はしません。ファイルは一時フォルダの中だけで作ります。
+# 通信はしません。ファイルは一時フォルダの中だけで作ります。速さの確認のために、別の PowerShell を起動することがあります。
 #
 # 【変更するときの注意】
 # - グラフの描画そのもの (Chart.js) はブラウザでしか確かめられないので、ここでは渡すデータを確かめます。
@@ -87,6 +87,56 @@ Describe "Generate-SessionReportHtml (報告書に渡すグラフのデータ)" 
         }
         finally {
             Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# 報告書を作るときの CSV の読み方。以前は 1 行ずつ調べていて、PowerShell 7 では 1 台あたり約 50 秒かかり、
+# その間サーバー全体が止まって、報告書が開けない・見張りに強制終了される原因になっていた (2026-11-30 修正)
+Describe "Get-CsvBodyLines (CSV から記録の部分だけを取り出す)" {
+    $header = "タイムスタンプ,IPアドレス"
+    $a = '"2026-11-30 10:00:00","192.0.2.1"'
+    $b = '"2026-11-30 10:00:01","192.0.2.1"'
+
+    It "見出しと測定の行を、そのままの順番で返すこと" {
+        ((Get-CsvBodyLines -Lines @($header, $a, $b)) -join '|') | Should Be "$header|$a|$b"
+        ((Get-CsvBodyLines -Lines @($header)) -join '|') | Should Be $header
+    }
+
+    It "終了時のまとめ (空行か「---」から後ろ) を含めないこと" {
+        ((Get-CsvBodyLines -Lines @($header, $a, "", "--- 計測サマリー ---", "IPアドレス,192.0.2.1")) -join '|') | Should Be "$header|$a"
+        ((Get-CsvBodyLines -Lines @($header, $a, "--- 計測サマリー ---", $b, "")) -join '|') | Should Be "$header|$a"
+        ((Get-CsvBodyLines -Lines @($header, $a, "   ", $b)) -join '|') | Should Be "$header|$a"
+    }
+
+    It "先頭の空行と「---」の行は飛ばすこと" {
+        ((Get-CsvBodyLines -Lines @("", "--- x", $header, $a, "", $b)) -join '|') | Should Be "$header|$a"
+    }
+
+    It "「---」を値に含む行や、「`"」で始まらない行も残すこと" {
+        ((Get-CsvBodyLines -Lines @($header, '"a---b","1"', "x,1", $a)) -join '|') | Should Be "$header|`"a---b`",`"1`"|x,1|$a"
+    }
+
+    It "空のとき・記録が無いときは、空の配列を返すこと" {
+        foreach ($lines in @(, @()), @(, @("")), @(, @("", "--- x"))) {
+            $r = Get-CsvBodyLines -Lines $lines[0]
+            ($r -is [array]) | Should Be $true
+            $r.Length | Should Be 0
+        }
+    }
+
+    It "20 万行でも、すぐに読めること (PowerShell 5.1 と 7 の両方)" {
+        # サーバーはどちらでも動くので、両方の PowerShell で測る (7 が無い PC では 5.1 だけ)
+        $module = Join-Path $systemDir "modules\reports\ReportGenerator.psm1"
+        $code = "Import-Module '$module' -DisableNameChecking -WarningAction SilentlyContinue; `$l = @('h') + @('`"2026-11-30 10:00:00`",`"192.0.2.1`"') * 200000; `$sw = [Diagnostics.Stopwatch]::StartNew(); `$r = Get-CsvBodyLines -Lines `$l; if (`$r.Length -ne 200001) { 'NG' } else { [int]`$sw.Elapsed.TotalMilliseconds }"
+        $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($code))
+        $shells = @("powershell.exe")
+        if (Get-Command pwsh -ErrorAction SilentlyContinue) { $shells += "pwsh" }
+        foreach ($shell in $shells) {
+            $out = [string](& $shell -NoProfile -EncodedCommand $encoded 2>$null | Select-Object -Last 1)
+            $out | Should Match '^\d+$'
+            # 以前の読み方だと、7 では約 5 秒かかる。余裕を見て 3 秒より短いことを確かめる
+            ([int]$out -lt 3000) | Should Be $true
         }
     }
 }

@@ -25,7 +25,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ネットワーク機器監視システム</title>
-    <link rel="stylesheet" href="style.css?v=33">
+    <link rel="stylesheet" href="style.css?v=34">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 <body>
@@ -62,6 +62,11 @@
                 <button id="tab-manage" class="tab-btn">🖥 機器追加 / 管理</button>
             </div>
             <div class="sidebar-actions">
+                <!-- 「設定」の画面を開く。通知・バックアップ・保持日数などは、この画面でだけ変えられる。動きは app.js の「『設定』の画面」 -->
+                <button id="open-system-config-btn" class="btn secondary-btn" type="button" title="監視の閾値・通知（Webhook / メール / 音）・バックアップと復元・記録の保持日数・前提モジュールの診断" style="width:100%; display:flex; align-items:center; justify-content:center; gap:8px; padding:10px 14px; margin-bottom:10px; font-weight:600; font-size:0.88rem; border-radius:10px;">
+                    <span>⚙️ 設定</span>
+                </button>
+
                 <!-- Direct Monitoring Controls (without 'システム設定' heading) -->
                 <div class="threshold-controls">
                     <div class="threshold-item">
@@ -136,6 +141,12 @@
                 <div class="logging-toggle-container" style="margin-top: 10px; display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: var(--lift-03); border: 1px solid var(--glass-border); border-radius: 12px;">
                     <span class="label" style="font-size: 0.85rem; font-weight: 500; color: var(--text-main);">📝 ログ記録 (CSV)</span>
                     <button id="logging-toggle-btn" class="btn secondary-btn" style="padding: 6px 12px; font-size: 0.8rem; border-radius: 8px; font-weight: 600; min-width: 60px;">ON</button>
+                </div>
+
+                <!-- 画面 (ブラウザー) を閉じたときの動き。説明の文 (title) とボタンの状態は app.js の updateKeepMonitoringUI が入れる -->
+                <div id="keep-monitoring-row" class="logging-toggle-container" style="margin-top: 10px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; background: var(--lift-03); border: 1px solid var(--glass-border); border-radius: 12px;">
+                    <span class="label" style="font-size: 0.85rem; font-weight: 500; color: var(--text-main);">🖥️ 画面を閉じても<br>監視を続ける</span>
+                    <button id="keep-monitoring-toggle-btn" class="btn secondary-btn" style="padding: 6px 12px; font-size: 0.8rem; border-radius: 8px; font-weight: 600; min-width: 60px;">ON</button>
                 </div>
 
                 <!-- Guide & License Buttons -->
@@ -232,7 +243,7 @@
                         <div style="display:flex; align-items:center; gap:12px; flex:1; min-width:240px;">
                             <span style="font-size:1.6rem;">💾</span>
                             <div>
-                                <h4 style="margin:0; font-size:0.95rem; font-weight:700; color:var(--text-amber-strong);">監視データの記録についてのお知らせ</h4>
+                                <h4 style="margin:0; font-size:0.95rem; font-weight:700; color:var(--text-amber-strong);">監視データの記録と通知についてのお知らせ</h4>
                                 <div id="recording-alert-details" style="font-size:0.82rem; color:var(--text-main); margin-top:4px; line-height:1.5;"></div>
                             </div>
                         </div>
@@ -584,7 +595,7 @@
                             <button id="topo-tree-layout-btn" class="btn secondary-btn topo-btn" title="機器の役割(ルーター→コアSW→AP→端末/サーバー)に基づいて階層ツリー状に自動整列します">📐 階層ツリー整列</button>
                             <button id="topo-fullscreen-btn" class="btn secondary-btn topo-btn" title="全画面シアターモードの切り替え">🖥️ シアターモード</button>
                             <button id="topo-fx-toggle-btn" class="btn secondary-btn topo-btn" title="彗星パケット粒子・レーダー波紋アニメーションのON/OFF">⚡ FX: ON</button>
-                            <span id="topo-mode-text" class="topo-mode-indicator hidden">接続作成モード ON — 送信元から送信先へドラッグしてください</span>
+                            <span id="topo-mode-text" class="topo-mode-indicator hidden">接続作成モード ON — つなぐ 2 つをドラッグで結んでください</span>
                             <div class="topo-hint">
                                 機器をドラッグして移動、スクロールでズーム。右クリックで詳細メニュー。
                             </div>
@@ -1457,7 +1468,7 @@
     </div>
     
     <!-- System Configuration Modal -->
-    <div id="system-config-modal" class="modal-overlay hidden">
+    <div id="system-config-modal" class="modal-overlay">
         <div class="glass-modal config-modal-box">
             <div class="modal-header">
                 <div class="modal-title-group">
@@ -1655,7 +1666,7 @@
                             <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
                                 <div class="form-group">
                                     <label style="font-size:0.8rem; color:var(--text-muted); margin-bottom:4px; display:block;">ポート番号</label>
-                                    <input type="number" id="modal-smtp-port" class="form-input" value="587" placeholder="587">
+                                    <input type="number" id="modal-smtp-port" class="form-input" value="587" min="1" max="65535" placeholder="587">
                                 </div>
                                 <div class="form-group" style="display:flex; align-items:flex-end; padding-bottom:6px;">
                                     <label style="display:flex; align-items:center; gap:6px; font-size:0.82rem; color:var(--text-main); cursor:pointer;">
@@ -1839,11 +1850,6 @@
                                         <div id="prereq-detail-pester" style="font-size:0.78rem; color:var(--text-blue-soft); font-family:monospace; margin-top:2px;"></div>
                                     </div>
                                 </div>
-                                <div>
-                                    <button type="button" id="btn-install-pester" class="btn secondary-btn" style="padding:4px 12px; font-size:0.8rem; display:none;">
-                                        ⚡ インストール
-                                    </button>
-                                </div>
                             </div>
 
                             <!-- PowerShell & Runtime Card -->
@@ -1866,6 +1872,9 @@
                     </div>
                 </div>
             </div>
+
+            <!-- 保存できない理由 (範囲外の値など)。app.js の showSystemConfigProblems が入れる -->
+            <div id="system-config-problems" class="hidden" role="alert" style="padding:10px 22px; white-space:pre-line; font-size:0.85rem; font-weight:600; color:var(--text-red-strong); border-top:1px solid var(--glass-border);"></div>
 
             <div class="modal-footer">
                 <button type="button" class="btn secondary-btn" id="cancel-system-config-btn">キャンセル</button>
@@ -2036,12 +2045,14 @@
                         <div class="glossary-item">
                             <div class="glossary-term">
                                 <span class="term-badge badge-warning">Outage</span>
-                                <strong>瞬断時間 & 瞬断回数（600ms / 5000ms 閾値）</strong>
+                                <!-- 閾値は利用者が画面で変えるので、ここに決まった値を書かないこと -->
+                                <strong>瞬断時間 & 瞬断回数（閾値①・②）</strong>
                             </div>
                             <div class="glossary-desc">
                                 ネットワークが一時的に切断されてから復帰するまでの「連続オフライン時間（ミリ秒 / ms）」です。<br>
-                                <strong>600ms以上瞬断:</strong> Wi-Fiローミングや回線瞬断など、Web会議で一瞬音声が途切れるレベルの障害。<br>
-                                <strong>5000ms (5秒) 以上瞬断:</strong> アプリケーションのセッション切断や再接続が発生する重大な通信断。<br>
+                                <strong>閾値①以上の瞬断:</strong> Wi-Fiローミングや回線瞬断など、Web会議で一瞬音声が途切れるような短い通信断を数えます。<br>
+                                <strong>閾値②以上の瞬断:</strong> アプリケーションのセッション切断や再接続につながるような、重大な通信断を数えます。<br>
+                                ※ 閾値①・②の値は、左サイドバーの「⚡ 瞬断カウント閾値」（または「⚙️ 設定」）で変更できます。<br>
                                 ※ 瞬断回数は、通信断から正常復帰したタイミングで確定カウントされます。
                             </div>
                         </div>
@@ -2099,9 +2110,9 @@
                         <div class="faq-item">
                             <div class="faq-q">❓ アラート通知（メール / Webhook）が届きません</div>
                             <div class="faq-a">
-                                1. 左サイドバーの設定（または管理設定モーダル）で「🔔 Webhook通知」または「📧 メール通知」が「有効」になっているか確認してください。<br>
-                                2. メール設定の場合、「テスト送信」ボタンを押してSMTPサーバーへの接続が可能かテストしてください。<br>
-                                3. 「親機器がダウン時は配下アラートを抑制」がONの場合、上位機器がオフラインの間は配下機器の通知は自動的に保留されます。
+                                1. 左サイドバーの「⚙️ 設定」→「🔔 通知・音声」で、「Webhook 通知」または「メール通知」が有効で、送り先が入っているか確認してください。<br>
+                                2. 同じ画面の「🔔 テスト送信」「✉️ テストメール送信」を押して、届くか確かめてください。<br>
+                                3. 「⚙️ 設定」→「📡 監視・閾値」の「親子関係アラート抑制」が有効な場合、上位機器がオフラインの間は配下機器の通知は自動的に保留されます。
                             </div>
                         </div>
 
@@ -2110,15 +2121,17 @@
                             <div class="faq-a">
                                 本システムには <strong>「ログ自動クリーンアップ機能」</strong> が標準搭載されています。<br>
                                 デフォルトでは30日を超過した古いセッションログ（Reportsフォルダ）が自動で安全削除されるため、ディスク容量がパンクする心配はありません。<br>
-                                保持日数は「🖥 機器追加/管理」→「システム設定」→「🧹 メンテナンス＆ログ」から7日〜180日へ自由に変更可能です。
+                                保持日数は、左サイドバーの「⚙️ 設定」→「🧹 ログ保守」で変えられます（1〜365 日、または無期限）。
                             </div>
                         </div>
 
                         <div class="faq-item">
                             <div class="faq-q">❓ ブラウザを閉じたら監視は止まりますか？</div>
                             <div class="faq-a">
-                                ブラウザの閉じるボタンを押すと、ハートビート途絶検知によりサーバーは安全にログを保存して終了します。<br>
-                                再度監視を開始する場合は、PowerShell または起動バッチからサーバーを起動してください。
+                                いいえ、監視は続きます（記録も通知も続きます）。画面を開き直すときは、<strong>Start-Monitor.bat</strong> をダブルクリックしてください。<br>
+                                監視を終えるときは、画面の <strong>「🛑 監視終了＆報告書」</strong> を押すか、黒い画面で <strong>Enter</strong> キーを押します。<br>
+                                画面を閉じたら監視も終わるようにしたいときは、左のメニューの <strong>「🖥️ 画面を閉じても監視を続ける」</strong> を OFF にしてください。<br>
+                                PC がスリープしている間は、監視も止まります（PC が戻ると続きから再開します）。
                             </div>
                         </div>
                     </div>
@@ -2335,16 +2348,13 @@
 
     <!-- Shutdown Complete Fullscreen Overlay -->
     <div id="shutdown-complete-overlay" style="display:none; position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(15,23,42,0.95); backdrop-filter:blur(10px); z-index:99999; flex-direction:column; align-items:center; justify-content:center; color:#fff; text-align:center; padding:20px;">
-        <div style="width:72px; height:72px; border-radius:50%; background:rgba(16,185,129,0.15); border:2px solid #10b981; display:flex; align-items:center; justify-content:center; font-size:36px; margin-bottom:20px;">
-            ✔
-        </div>
-        <h2 id="shutdown-complete-title" style="font-size:1.6rem; margin:0 0 10px 0; font-weight:800;">監視セッションを安全に終了しました</h2>
-        <p id="shutdown-complete-message" style="font-size:0.95rem; color:#94a3b8; max-width:480px; line-height:1.6; margin:0 0 24px 0;">
-            本日の計測ログ（CSVサマリー）と点検報告書が <code>Reports</code> フォルダーに正常に保存されました。<br>
-            このブラウザタブは閉じていただいて問題ありません。
-        </p>
+        <!-- 中の文と印は app.js (showShutdownMessage) が入れる。「点検報告書を再確認」は、報告書を受け取れたときだけ出す
+             (行き先はブラウザーの中に持った報告書。サーバーの URL にすると、止まったあとに開けない) -->
+        <div id="shutdown-complete-icon" style="width:72px; height:72px; border-radius:50%; background:rgba(16,185,129,0.15); border:2px solid #10b981; display:flex; align-items:center; justify-content:center; font-size:36px; margin-bottom:20px;">⏳</div>
+        <h2 id="shutdown-complete-title" style="font-size:1.6rem; margin:0 0 10px 0; font-weight:800;">終了の準備をしています…</h2>
+        <div id="shutdown-complete-message" style="font-size:0.95rem; color:#94a3b8; max-width:560px; line-height:1.8; margin:0 0 24px 0; overflow-wrap:anywhere;"></div>
         <div style="display:flex; gap:12px;">
-            <a id="overlay-report-link" href="/api/reports/export" target="_blank" class="btn primary-btn" style="padding:10px 22px; font-weight:700; text-decoration:none; display:inline-flex; align-items:center; gap:8px;">
+            <a id="overlay-report-link" target="_blank" class="btn primary-btn" style="padding:10px 22px; font-weight:700; text-decoration:none; display:none; align-items:center; gap:8px;">
                 <span>📄</span> 点検報告書を再確認
             </a>
             <button onclick="window.close()" class="btn secondary-btn" style="padding:10px 22px; font-weight:700;">
@@ -2356,6 +2366,6 @@
     <div id="toast-container"></div>
     <script src="chart.js"></script>
     <script src="vis-network.min.js"></script>
-    <script src="app.js?v=70"></script>
+    <script src="app.js?v=73"></script>
 </body>
 </html>

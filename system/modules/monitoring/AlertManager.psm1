@@ -8,8 +8,8 @@
 # 音で知らせる機能は画面側 (app.js) にあり、このファイルにはありません。
 #
 # 【呼び出し元】
-# Server.ps1 の Ping 監視 (障害と復旧の通知) と、設定画面の「テスト送信」です。
-# 監視の処理を止めないよう、Server.ps1 は別スレッドからこの関数を呼びます。
+# Server.ps1 の通知の送信のスレッド (障害・復旧・記録の異常の通知) と、設定画面の「テスト送信」です。
+# 送れなかったときに送り直す処理は AlertDelivery.psm1 にあり、このファイルは 1 通を 1 回送るだけです。
 #
 # 【変更するときの注意】
 # - 通知に失敗しても監視を止めないよう、通常は例外を投げずに $false を返します。
@@ -28,6 +28,11 @@ function Send-WebhookNotification {
     .SYNOPSIS
         Webhook（Discord, Slack, Teams等）へJSON通知を送信します。
         Warning（注意）/ Critical（障害）の多段階レベルに対応。
+    .PARAMETER occurredAt
+        出来事の時刻の文字。送るのが遅れたときに、起きた時刻を知らせるためのもの。省略すると今の時刻になります。
+    .PARAMETER Detailed
+        結果を @{ Ok; StatusCode; Error } で返します (送り直すかどうかを決める AlertDelivery.psm1 用)。
+        StatusCode は送り先の応答の番号で、つながらなかったときは 0 です。
     .OUTPUTS
         送れたら $true、失敗したら $false。URL が空のときは通知を使わない設定なので、何も返しません。
     .NOTES
@@ -40,14 +45,20 @@ function Send-WebhookNotification {
         [string]$eventType,
         [string]$details = "",
         [string]$severity = "CRITICAL", # WARNING or CRITICAL
-        [switch]$ThrowOnError           # テスト送信用: 失敗時に理由を例外で返す
+        [string]$occurredAt = "",
+        [switch]$ThrowOnError,          # テスト送信用: 失敗時に理由を例外で返す
+        [switch]$Detailed
     )
-    if ([string]::IsNullOrWhiteSpace($url)) { return }
+    if ([string]::IsNullOrWhiteSpace($url)) {
+        if ($Detailed) { return @{ Ok = $false; StatusCode = 0; Error = "Webhook の URL が設定されていません" } }
+        return
+    }
 
     # http / https 以外 (file: など) を受け付けると、通知内容がPC内のファイルに書き込まれてしまうため送らない
     $uriObj = $null
     if (-not [System.Uri]::TryCreate($url.Trim(), [System.UriKind]::Absolute, [ref]$uriObj) -or $uriObj.Scheme -notin @("http", "https")) {
         if ($ThrowOnError) { throw "Webhook URL は http:// または https:// で始まる必要があります" }
+        if ($Detailed) { return @{ Ok = $false; StatusCode = 0; Error = "Webhook URL は http:// または https:// で始まる必要があります" } }
         return $false
     }
 
@@ -76,7 +87,7 @@ function Send-WebhookNotification {
         default     { "ネットワーク監視アラート" }
     }
 
-    $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+    $ts = if ([string]::IsNullOrWhiteSpace($occurredAt)) { (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") } else { $occurredAt }
     $msgText = "$emoji **$title**`n[重要度]: $severity`n[対象機器]: $deviceName ($ip)`n[検知日時]: $ts`n[詳細]: $details"
 
     # 受け取るサービスによって読む項目が違うので、同じ内容を複数の項目に入れる
@@ -110,15 +121,19 @@ function Send-WebhookNotification {
         $webResp = $null
         try {
             $webResp = $webReq.GetResponse()
+            if ($Detailed) { return @{ Ok = $true; StatusCode = [int]$webResp.StatusCode; Error = "" } }
             return $true
         } catch [System.Net.WebException] {
             # 接続の失敗に加え、相手が 500 などを返したときもここに来る
             # 応答を閉じないと接続が残り続けるので、失敗のときも閉じる
             $webErr = $_.Exception
+            $webErrCode = 0
             if ($webErr.Response) {
+                try { $webErrCode = [int]$webErr.Response.StatusCode } catch {}
                 try { $webErr.Response.Close(); $webErr.Response.Dispose() } catch {}
             }
             if ($ThrowOnError) { throw $webErr.Message }
+            if ($Detailed) { return @{ Ok = $false; StatusCode = $webErrCode; Error = $webErr.Message } }
             return $false
         } finally {
             if ($null -ne $webResp) {
@@ -127,6 +142,7 @@ function Send-WebhookNotification {
         }
     } catch {
         if ($ThrowOnError) { throw }
+        if ($Detailed) { return @{ Ok = $false; StatusCode = 0; Error = $_.Exception.GetBaseException().Message } }
         return $false
     }
 }
@@ -154,9 +170,13 @@ function Send-EmailNotification {
         [string]$from,
         [string]$to,
         [string]$subject,
-        [string]$body
+        [string]$body,
+        [switch]$Detailed   # 結果を @{ Ok; StatusCode; Error } で返す (AlertDelivery.psm1 用。メールでは StatusCode は常に 0)
     )
-    if ([string]::IsNullOrWhiteSpace($smtpHost) -or [string]::IsNullOrWhiteSpace($to)) { return $false }
+    if ([string]::IsNullOrWhiteSpace($smtpHost) -or [string]::IsNullOrWhiteSpace($to)) {
+        if ($Detailed) { return @{ Ok = $false; StatusCode = 0; Error = "メールのサーバーか宛先が設定されていません" } }
+        return $false
+    }
     $mail = $null
     $smtp = $null
     try {
@@ -187,8 +207,10 @@ function Send-EmailNotification {
             $smtp.Credentials = [System.Net.NetworkCredential]::new($smtpUser, $actualPass)
         }
         $smtp.Send($mail)
+        if ($Detailed) { return @{ Ok = $true; StatusCode = 0; Error = "" } }
         return $true
     } catch {
+        if ($Detailed) { return @{ Ok = $false; StatusCode = 0; Error = $_.Exception.GetBaseException().Message } }
         Write-Warning "SMTP notification error: $($_.Exception.Message)"
         return $false
     } finally {

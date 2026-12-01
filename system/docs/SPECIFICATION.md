@@ -178,11 +178,12 @@ flowchart TB
 | **Runspace 3: SNMP Basic** | SNMPトラフィック（In/Out Octets）およびエラー（Errors/Discards）収集、バックオフ制御 | 設定間隔（5秒 〜 30秒） | バックグラウンド Runspace |
 | **Runspace 4: SNMP Detail** | インターフェースリンク速度、Wi-Fi周波数帯、CDP/LLDP隣接機器収集、トポロジー自動親子付け | 30秒固定周期 | バックグラウンド Runspace |
 | **Runspace 5: Syslog** | UDP 514 / 1514 ポートでの Syslog パケット受信、パース、キュー格納 | UDPパケット受信時（即時） | バックグラウンド Runspace |
-| **Recording Monitor** | 記録の見守り（`RecordingHealth.psm1`）。CSV の書き込み失敗・更新の停止・ドライブの空き容量と、データが消えるまでの時間（CSV の世代の上限は 12 時間前、保存日数は 72 時間前から）を調べ、`/api/status` の `_recording` で画面へ渡す。新しい異常と回復は Webhook / メールで通知する | 15 秒 | バックグラウンド Runspace |
+| **Recording Monitor** | 記録の見守り（`RecordingHealth.psm1`）。CSV の書き込み失敗・更新の停止・ドライブの空き容量と、データが消えるまでの時間（CSV の世代の上限は 12 時間前、保存日数は 72 時間前から）を調べ、`/api/status` の `_recording` で画面へ渡す。新しい異常と回復は Webhook / メールで通知する（待ち行列に入れる）。通知の送信のスレッドが 2 分以上動いていないことも、画面に出す | 15 秒 | バックグラウンド Runspace |
+| **Runspace 1a: Alert Sender** | 通知（Webhook・メール）の待ち行列を、送れるまで送り直す（`AlertDelivery.psm1` / `$alertSendScript`。§6.1.1）。送れていないことは `$syncHash.AlertIssues` に入れ、`/api/status` の `_recording` で画面へ渡す。監視を待たせないよう、Ping とは別のスレッドで送る | 0.5 秒 | バックグラウンド Runspace |
 | **OBR Status** | OBR の無線接続状況の取得（`ObrStatus.psm1`）。状態ページを読めないときだけ `POST /index.htm`（`LOGIN_PASSWORD`）でログインし、`GET /public/stat/wlstast_main.htm?lang=en` の `stainfo` を読む。プロキシは使わない。パスワード誤り時は 5 分間隔に落とす | 機器ごとに 10 秒 | バックグラウンド Runspace |
-| **Runspace 1b: Disk Writer** | メモリ上のキューから CSV ログへの追記（10MB で世代交代）、統計チェックポイント `_checkpoint.json` の保存。ドライブの書き込みが止まっても Ping 監視を止めないよう分離 | CSV: 10秒 / チェックポイント: 60秒 | バックグラウンド Runspace |
-| **Runspace 6: Watchdog** | コンソールキー入力検知（Enterキー停止）、ブラウザハートビート監視（600秒無通信で自動保存＆終了） | 200ms 周期 | バックグラウンド Runspace |
-| **ThreadPool Workers** | IPレンジスキャン、Traceroute、SNMP詳細クエリ、Webhook送信、メール送信 | APIリクエスト時に動的生成 | .NET ThreadPool |
+| **Runspace 1b: Disk Writer** | メモリ上のキューから CSV ログへの追記（10MB で世代交代）、統計チェックポイント `_checkpoint.json` と通知の状態 `Reports/_alert_state.json` の保存。ドライブの書き込みが止まっても Ping 監視を止めないよう分離 | CSV: 10秒 / チェックポイント: 60秒 | バックグラウンド Runspace |
+| **Runspace 6: Watchdog** | 終わりの合図の見張り（`$keyScript`）。Enter キー、`/api/shutdown`、黒い画面の ×（`ConsoleGuard.psm1`）、「画面を閉じたら終わる」設定のときの無通信（600 秒）。終わる理由を黒い画面と `debug.log`（`[SHUTDOWN]`）に残す。このスレッドの `Write-Host` は黒い画面に出ないので、`[Console]::WriteLine` で書く | 200ms 周期 | バックグラウンド Runspace |
+| **ThreadPool Workers** | IPレンジスキャン、Traceroute、SNMP詳細クエリ、Webhook・メールのテスト送信 | APIリクエスト時に動的生成 | .NET ThreadPool |
 
 ---
 
@@ -337,7 +338,7 @@ flowchart LR
   "syslogEnabled": true,
   "syslogPort": 514,
   "trapPort": 162,
-  "autoShutdownOnDisconnect": true,
+  "autoShutdownOnDisconnect": false,
   "hubs": [
     { "id": "hub_3f2a9c1b7d4e5f60", "name": "1 番線 PoE ハブ", "kind": "poe", "ports": 8, "group": "ホーム",
       "connectedTo": "192.168.1.2", "memo": "ホーム端の盤内", "x": -190.0, "y": 0.0 }
@@ -568,7 +569,7 @@ sequenceDiagram
 
 * **リアルタイム性**: 非同期バッファリング遅延を回避するため、PowerShell側で同期 `ReadLine()` をループ実行し、出力行を即座に共有メモリへ反映。
 * **サーバー側のログ（UDP のみ）**: 追加オプションが UDP を指定しているとき（`Test-IperfUdpOptions`）は `--get-server-output` を自動で付ける。出力の `Server output:` から `iperf Done.` の手前までを、セッションフォルダの `remote_iperf_<IP>.log` に分けて保存する（`Get-IperfOutputRoute`）。画面の出力と計測ログ、統計サマリーには含めない。計測が正常に終わらなかったときは、サーバー側のログは届かないことがある。
-* **計測中にブラウザを閉じた場合**: サーバー側のログは計測の終わりに届くので、ブラウザを閉じたことによる終了（`reason=unload` とハートビート切れ）は、計測の完了まで待つ。待つのは計測時間 + 120 秒まで。
+* **計測中にブラウザを閉じた場合**: 標準では監視も計測も続く。「画面を閉じたら終わる」設定（§5.5）のときは、サーバー側のログは計測の終わりに届くので、ブラウザを閉じたことによる終了（`reason=unload` とハートビート切れ）は、計測の完了まで待つ。待つのは計測時間 + 120 秒まで。
 * **計測中に明示の操作で終了した場合**: UDP の計測中だけ完了を待つ（TCP は待たない）。「監視終了」ボタンでは `POST /api/shutdown` の応答に `waitingForIperf: true` を返し、画面は完了後にサーバー側のログをダウンロードする。そのためサーバーは完了後 15 秒動き続ける。Enter キーでは完了を待ってファイルに保存して終了し、2 回目の Enter キーですぐに終了する。
 * **強制停止**: `GET /api/iperf?action=stop` 受信時、`taskkill /F /T /PID` を実行して `iperf3.exe` プロセスツリーをミリ秒単位で完全強制終了。
 
@@ -659,7 +660,8 @@ Ping監視Runspace（`$pingScript`）内で、約10秒周期でOSの近隣キャ
   | `SystemControl.ps1` | 生存確認・終了・古い記録の削除・動作に必要なものの確認 |
 
   処理は受付のループと同じスコープで実行される（`. $handler`）。そのため `$request` / `$response` / `$syncHash` などをそのまま使え、`continue` で次の要求へ進む。`api` のファイルの中では `$PSScriptRoot` が `system/api` になるので、`system` フォルダは `$ServerRoot` で参照する。
-* **点検報告書の入力**: `Generate-SessionReportHtml`（`ReportGenerator.psm1`）は `$syncHash` を受け取らず、使う値（記録のフォルダ・機器の一覧・状態・統計・機器名・グループ・監視の間隔など）を引数で受け取る。`Server.ps1` の `Get-SessionReportArguments` が `$syncHash` から選び出して渡す。
+* **点検報告書の入力**: `Generate-SessionReportHtml`（`ReportGenerator.psm1`）は `$syncHash` を受け取らず、使う値（記録のフォルダ・機器の一覧・状態・統計・機器名・グループ・監視の間隔など）を引数で受け取る。`Server.ps1` の `Get-SessionReportArguments` が `$syncHash` から選び出して渡す。記録の CSV は `Get-CsvBodyLines` で読む。PowerShell 7 は .NET の命令を呼ぶたびに約 14 マイクロ秒かかる（渡す文字が長いほど遅い）ため、全行（0.1 秒監視の 2 日分で約 150 万行）のくり返しの中で命令を呼ばない作りにしている（1 行ずつ調べていたときは 1 台あたり約 50 秒。5.1 は約 2 秒）。
+* **監視終了と報告書の順番**: 「監視終了＆報告書」では、画面（`app.js`）が空のタブを開く → `/api/reports/export` を受け取る → タブに表示する → `/api/shutdown` を送る、の順で行う。受け取った報告書は Blob（ブラウザーの中）に持ち、終了後の「点検報告書を再確認」もそれを開く。以前は報告書を開くのと `/api/shutdown` を同時に行っていて、サーバーが 2 秒で止まるため、タブの準備が遅れると開けなかった。「再確認」は止まったサーバーを開こうとして必ず失敗していた（2026-11-30 修正）。報告書を受け取れなくても終了は頼む（`report.html` は、サーバーが終了するときに保存する）。
 * **ベースURL**: `http://localhost:8081` (または起動時指定ポート)
 * **データフォーマット**: `Content-Type: application/json; charset=utf-8`
 * **エラーレスポンス形式**:
@@ -762,7 +764,7 @@ IP を変えるとき、メモリ上の履歴（`History`）と統計（`Stats`�
 | `POST`| `/api/topology/group-frames` | 構成図のグループの枠を手で決めた大きさの保存。本文は `{ frames: [{ name: "グループ名", x, y, w, h }, ...] }` の配列で、届いた一覧で丸ごと置き換える（空の `[]` ですべて自動の大きさに戻る）。配列にしているのは、大文字と小文字だけが違うグループ名（`Office` と `office`）を別々に保存するため（グループ名をキーにした JSON は PowerShell 5.1 で読めない）。前の版の形（`{ "グループ名": {...} }`）も読める。値は `ConvertTo-GroupFrameList` で確かめ、正しくない項目は捨てる。`frames` が無いと `400`、保存の失敗は `500` | 即時反映 & config.json の `groupFrames` に保存 |
 | `GET` | `/api/config/export` | 設定＋機器情報のフルバックアップJSON生成・ダウンロード | 即時ダウンロード |
 | `POST`| `/api/config/import` | バックアップJSONからの完全リストア。機器の一覧を先に確かめ、登録できない行があれば設定も機器も変えずに `400`（`invalidRows` 付き）。設定は反映したあと、届いた内容ではなく動作中の設定（`New-ConfigSaveObject`）で `config.json` を書く（古いバックアップに無い `groupFrames` なども今の値のまま保存し、画面とファイルをそろえる） | `DevicesLock` 排他制御 |
-| `GET` | `/api/snapshots/list` | 自動/手動作成された機器構成スナップショット一覧（`system\backups` の中で、名前が `devices_*.json` / `config_*.json` の形のファイルだけ。同じフォルダの NTP の控え `ntp_server_backup.json` は出さない） | 即時応答 |
+| `GET` | `/api/snapshots/list` | `{ snapshots: [...] }`（0 件・1 件でも配列）。自動/手動作成された機器構成スナップショット一覧（`system\backups` の中で、名前が `devices_*.json` / `config_*.json` の形のファイルだけ。同じフォルダの NTP の控え `ntp_server_backup.json` は出さない） | 即時応答 |
 | `POST`| `/api/snapshots/restore` | 指定スナップショットからの機器構成ロールバック。機器一覧の控えは、書き戻す前に中身を確かめ（`Read-ConfigSnapshot`）、登録できない行があればファイルも変えずに `400`（`invalidRows` 付き）。問題が無ければ書き戻して `Import-DeviceListToSyncHash` で入れ替える。設定の控えは、書き戻して読み込み直したあと、動作中の設定で `config.json` を書き直す | `DevicesLock` 排他制御 |
 | `POST`| `/api/config-backup/run` | 機器コンフィグSSH/TFTP自動取得（将来拡張用） | 非同期実行 |
 | `GET` | `/api/config-backup/list` | 取得済みの機器コンフィグの一覧 | 即時応答 |
@@ -811,10 +813,10 @@ IP を変えるとき、メモリ上の履歴（`History`）と統計（`Stats`�
 | `GET` | `/api/device/log-download` | `?file=...` で指定した機器ログのダウンロード |
 | `GET` | `/api/device/log-presets` | 機器ログ取得のコマンドの候補 |
 | `GET` | `/api/reports/export` | 点検報告書（HTML）の取得（`?period=today` など） |
-| `POST`| `/api/email/test` | SMTP テストメール送信 (**`ThreadPool` 非同期実行**) |
+| `POST`| `/api/email/test` | SMTP テストメール送信。送れないときは `500` と、理由を含む文 (**`ThreadPool` 非同期実行**) |
 | `POST`| `/api/webhook/test`| Webhook テスト通知送信 (**`ThreadPool` 非同期実行**) |
 | `GET` | `/api/heartbeat` | クライアント生存通知（タイムアウトタイマー延長） |
-| `POST`| `/api/shutdown` | ブラウザ終了時のサーバー安全終了ビーコン |
+| `POST`| `/api/shutdown` | 監視の終了。`?reason=unload` は「画面を閉じた」合図で、標準では終了せず `{ status: "ignored" }` を返す（§5.5） |
 | `POST`| `/api/test-results` | フロントエンド自動テスト結果（`test_results.json`）の保存 |
 
 ---
@@ -837,9 +839,16 @@ IP を変えるとき、メモリ上の履歴（`History`）と統計（`Stats`�
 * **Syslog / 監査ログ画面 (`view-syslog`)**:
   * ファシリティ/セベリティ色分けテーブル、リアルタイム受信、フィルタリング検索。
 * **機器・システム管理画面 (`view-manage`)**:
-  * 機器一覧テーブル、CSV/JSON一括インポート・エクスポート、監視パラメータ設定、通知先設定。
+  * 機器一覧テーブル、CSV/JSON一括インポート・エクスポート。
   * **機器の編集フォーム (`#device-form`)**: 中身を入れるのは `openDeviceModal(device)` だけ（一覧の ✎、構成図の右クリックの「機器の編集」、詳細画面からの「機器の編集へ」のどれも、これを呼ぶ）。親の欄は 2 つ（`dev-parent-ip` / `dev-connected-to-2`）で、構成図の機器設定のパネルと同じく `keepParentOption` で一時停止中の親を残す。保存は 2 つの欄の値を、空と重複を除いて「,」でつないで `connectedTo` に入れる。新しい機器の登録では、2 つの欄とも「なし」に戻す。以前は親の欄が 1 つだけで、保存すると 2 本目の親と一時停止中の親が消えていた。また右クリックの「機器の編集」が別の入れ方で一部の項目しか入れず、前に編集した機器の親・Web URL・SNMPv3・リモート管理などの値が残って、保存でその値になっていた（2026-11-28 修正）。
   * **グループ内の並べ替え**: 一覧の上のボタンで、グループの中の機器を名前順（`Intl.Collator('ja', { numeric: true })`。漢字は読みではなく文字コードの順になる）・種類順（`DEVICE_TYPE_SORT_ORDER`: cloud → router/switch → bridge → ap → server → camera → decoder → controller → pc → その他、同じ種類は名前順）・IP アドレス順（4 つの数を順に比較）に並べ替え、確認のあと登録順として保存する（表示だけの切り替えではない）。行のドラッグでの並べ替えも引き続き使える。
+* **設定の画面 (`#system-config-modal`)**: サイドバーの「⚙️ 設定」（`#open-system-config-btn`）で開くポップアップ。監視・閾値 / 通知・音声 / バックアップ・復元 / ログ保守 / 前提モジュール診断の 5 つのタブ。通知の送り先・警告音・保持日数・2 段階アラート・回線品質・親子関係アラート抑制は、この画面でだけ変えられる。
+  * **出し方**: `.modal-overlay` は標準で `display: none` なので、`active` を付けて出す（`openSystemConfigModal` / `closeSystemConfigModal`）。`class="modal-overlay hidden"` と書くと、`hidden` を外しても出ない。開くボタンは 2026-08-17 に外され、残っていた開く処理も `hidden` を外すだけだった（2026-12-01 修正）。
+  * **読み込み**: 開くたびに `GET /api/config` を読み直し（`fetchConfig`。読めなければ開かない）、`SYSTEM_CONFIG_FIELDS`（項目の名前・入力欄の id・型・表示名の一覧）に沿って入力欄に入れる（`fillSystemConfigForm`）。スナップショットに戻したあとも入れ直す。以前は画面が持つ設定をそのまま出していて、保存の応答に無い項目（メールの設定など）が古い値で出て、次の保存で消えていた。
+  * **保存**: 開いたときの値（`systemConfigFormBase`）と違う項目だけを確かめて送る（`buildSystemConfigChanges`）。保存のあとに読み直し、サイドバーの欄もそろえる。確かめるのは、数の範囲（入力欄の `min` / `max`。サーバーが受け取る範囲に収めること）、整数、空欄、Webhook URL の形、送り先の無い通知。問題は `#system-config-problems` に出し、その項目のタブと欄へ移る。`parseInt(...) || 30` の形は、0 を「値なし」とみなす（無期限が 30 日になる）ので使わない。
+  * **保持日数を短くする保存**は、サーバーがすぐに古い記録を削除するので、先に確認する（`describeRetentionWarning`）。
+  * **監視頻度**は、選択肢に無い値（`config.json` を直接直したときなど）でも、選択肢を足して表示する（`selectPollInterval`）。
+  * テストは `tests/SettingsScreen.Tests.ps1`（画面の項目・範囲とサーバーのつながり）、`tests/app-functions.check.js`、`tests/ui_verification.py`（実際の操作。保存の要求はサーバーへ渡さずに中身を確かめる）。
 * **文字の大きさ (読みやすさ)**: 基準の文字は 17px（`html { font-size: 106.25% }`）。文字と余白は主に `rem` で書くので、基準を変えると全体のつり合いを保ったまま大きさが変わる。補足の文字も 0.72rem（約 12px）未満にはしない（`style.css` の末尾「読みやすさの調整」）。グラフの目盛りと凡例は 11〜12px。機器の詳細の画面は最大幅 1120px で、タブは折り返して全部を表示する。
 
 ---
@@ -919,9 +928,21 @@ stateDiagram-v2
 * **ハートビート (`setInterval 2500ms`)**:
   ブラウザが生存している間、2.5秒ごとに `/api/heartbeat` をGET送信。
 * **フォアグラウンド復帰時の即時同期**:
-  `document.addEventListener('visibilitychange')` および `window.addEventListener('focus')` により、タブがバックグラウンドから復帰した瞬間に即座にハートビートを再送し、サーバー側のタイムアウト（60秒）を確実にリセット。
-* **安全な終了ビーコン (`navigator.sendBeacon`)**:
-  ブラウザのタブ/ウィンドウが閉じられた際、`beforeunload` / `pagehide` イベントで `/api/shutdown` を送信し、サーバープロセスを安全に終了・ログ保存。
+  `document.addEventListener('visibilitychange')` および `window.addEventListener('focus')` により、タブがバックグラウンドから復帰した瞬間に即座にハートビートを再送し、サーバー側のタイムアウト（600秒）を確実にリセット。
+* **画面を閉じた合図 (`navigator.sendBeacon`)**:
+  ブラウザのタブ/ウィンドウが閉じられた際、`beforeunload` / `pagehide` イベントで `/api/shutdown?reason=unload` を送信する。監視を続けるか終えるかは、サーバーが設定（下の表）で決める。
+* **画面を閉じたときの動き**（`config.json` の `autoShutdownOnDisconnect`。2026-12-01 に標準を `true` から `false` へ変更）:
+
+  | 値 | 画面を閉じたとき（`reason=unload`） | 画面からの通信が 600 秒ないとき |
+  | :--- | :--- | :--- |
+  | `false`（標準） | 監視を続ける。10 秒たっても画面が戻らなければ、黒い画面に「監視は続いています」と開き直し方・終え方を出す（`$syncHash.ScreenClosedUtc`） | 監視を続ける |
+  | `true` | 10 秒後に終わる（その間に画面から通信があれば取り消す。再読み込みでも合図が届くため） | 終わる |
+
+  * なぜ続けるのが標準か: 画面を閉じる・ブラウザが落ちる・PC が 10 分以上スリープする、のどれでも、誰も気づかないうちに監視が終わっていたため。終える操作は「監視終了＆報告書」と Enter キーにそろえた。
+  * 値の決まり: 環境変数（`NETWORK_MONITOR_AUTOSHUTDOWN` / `AUTOSHUTDOWN_ON_DISCONNECT`）→ `config.json` → 標準、の順に優先する。設定の読み込み・復元・保存は、どれも `Set-AutoShutdownSetting`（`Server.ps1`）を通す。はっきり `true` と読める値だけを「終わる」とする（`[bool]"false"` は PowerShell では `true` になるため）。環境変数の値は `config.json` に書かない。
+  * 切り替え: サイドバーの「🖥️ 画面を閉じても監視を続ける」（`app.js` の `describeScreenCloseSetting` / `updateKeepMonitoringUI`）。`POST /api/config` の `autoShutdownOnDisconnect` で送り、すぐに反映される。`GET /api/config` は `autoShutdownOnDisconnect`（今の動き）と `autoShutdownEnvName`（環境変数で決められているときの名前。このとき切り替えは押せない）を返す。
+* **続きの監視のお知らせ**: 画面を新しく開いたとき、`/api/health` の `uptimeSec` が 60 秒以上なら、始めた時刻と経過をトーストで知らせる（`describeContinuedSession`）。画面を閉じても監視が続くので、新しく始めたつもりで前の日の記録に続けてしまうのに気づけるようにするため。知らせた監視はタブごとに `sessionStorage` に覚え、再読み込みでは出さない。
+* テストは `tests/ScreenClose.Tests.ps1`（実際のサーバー）と `tests/app-functions.check.js`。
 
 ---
 
@@ -930,8 +951,16 @@ IP アドレスを持たないハブ（スイッチングハブ・PoE ハブ・P
 
 * **登録（管理画面の「IP のない機器 (ハブ)」の欄）**: 名前・種類（スイッチングハブ / PoE ハブ / PoE+ ハブ）・ポート数（任意）・グループ・親の機器（2 つまで）・メモを入れて 1 台ずつ登録・編集・削除する（`renderHubList` / `openHubForm`）。構成図の右クリックの「機器の編集」でも、この欄が開く。ダッシュボードのカード・遅延のグラフ・レポート・期間の比較には出さない（測っていないため）。CSV の取り込み・書き出しにも含めない。
 * **親子のつながり**: 機器とハブのどちらも、親に機器とハブのどちらでも選べる（「親の機器」の選択肢の「IP のない機器 (ハブ)」のまとまり。`fillParentOptions`）。構成図の「リンク追加」「リンク削除」もハブに使える（`saveTopologyParents`）。親が輪になるハブの編集は断る。機器の親が輪になるかは確かめない（今までと同じ）が、たどる処理はどれも、一度たどったものを二度たどらないので止まらない。
+* **リンク追加の上下の決まり（`planTopologyLink`）**: 線に矢印が無く、引く向きが大事だと利用者にはわからないため、ハブへの線は引く向きで上下を決めない。
+  * 機器とハブ: 機器を下にする。ただし、ハブに上の機器がまだ無く、機器のアイコンが `TOPO_UPPER_IMAGES`（`cloud` / `router` / `switch`）のとき、または機器がすでにハブの上のほうにいるとき（下にすると輪になる）は、機器を上にする。種類のわからない機器を下にするのは、上にすると、その機器が止まったときにハブの下の機器の通知まで止めてしまうため。
+  * ハブとハブ: 上のほうにいるハブを上にする。決まらなければ、上の機器があるほうを上にし、それも同じなら引き始めた側を下にする。
+  * 機器と機器: 引き始めた側を下、引いた先を上にする（無線では、ルーターの絵の機器が AP の下に付くこともあり、種類からは決められない）。
+  * 上の機器は 2 つまで。足せないときは理由を出して断り、今ある線は消さない。登録の無い親（線が描かれず、利用者が外せない）は数えず、保存するときにも残さない。一時停止中の親は数える。どちら向きでも、すでにつながっている 2 つには引かない。
+  * 引けたときは、どちらが上になったかと、ハブのポートの使用数を知らせる（`showToast`）。
+  * 以前は引く向きだけで上下を決め、上の機器が 2 つあると古い線を黙って消していた。ハブから機器へ引くと機器がハブの「上」になるため、5 ポートのハブでも 3 本ほどで頭打ちになり、次の線を引くたびに前の線が消えていた（2026-11-30 修正）。以前の版で逆に登録された線は、自動では直さない（どちらが正しいかは利用者にしかわからないため）。
+* **リンク削除の決まり（`unlinkTopologySelection`）**: 線をクリックするとその線だけ、機器やハブをクリックするとそこから上への線をすべて外す。機器のクリックでは vis-network がつながる線も選んだものとして渡すので、必ず機器を先に見る（以前は線を先に見ていて、ハブをクリックすると下の機器の線が消えていた。2026-11-30 修正）。「リンク削除」を押したときに機器が選ばれていても、それだけでは外さない。右クリックの「接続を解除」も同じ処理。
 * **ポート数**: ケーブル 1 本がポートを 1 つ使うとみなし、「上の機器への線（ハブの親の数）」と「下の機器やハブからの線（そのハブを親にしているものの数）」を足した数を使っているポートとする（サーバー `Get-HubPortsUsed` / 画面 `countHubPortsUsed`。一時停止中の機器も数える）。ポート数を決めたハブには、この数を超えて線をつなげない。
-  * 確かめる場所: ハブの登録・編集（自分のポートと、親にしたハブのポート。`Get-HubRecordProblem`）、機器の登録・編集（`Get-HubPortProblem`）。構成図の「リンク追加」はこの API を通るので止まり、画面も先に確かめて「空きがありません」と知らせる（`getHubLinkPortError`）。編集中の機器が前からつながっているハブの線は数えない（つなぎ直さないだけの編集を断らないため）。
+  * 確かめる場所: ハブの登録・編集（自分のポートと、親にしたハブのポート。`Get-HubRecordProblem`）、機器の登録・編集（`Get-HubPortProblem`）。構成図の「リンク追加」はこの API を通るので止まり、画面も先に確かめて「空きがありません」と知らせる（`planTopologyLink` の中の `getHubLinkPortError`）。編集中の機器が前からつながっているハブの線は数えない（つなぎ直さないだけの編集を断らないため）。
   * 「親の機器」の選択肢では、空きの無いハブを選べなくし「空きなし」と添える（`fillParentOptions`）。
   * ポート数を、今つながっている数より少なくはできない（どの線を外すかは利用者が決める）。
   * CSV・バックアップ・控えからの取り込みでは確かめない（取り込みを止めないため）。超えているときは、管理画面の一覧に赤で「ポート数を超えています」、構成図の絵に赤で「9/8」のように出す。
@@ -975,14 +1004,26 @@ flowchart TD
     CheckSound -- No --> CheckHook
 
     PlaySound --> CheckHook{"webhookEnabled == true ?"}
-    CheckHook -- Yes --> SendHook["ThreadPool で Webhook POST"]
+    CheckHook -- Yes --> SendHook["待ち行列に Webhook を追加 (Alert Sender が送る)"]
     CheckHook -- No --> CheckMail
 
     SendHook --> CheckMail{"emailEnabled == true ?"}
-    CheckMail -- Yes --> SendMail["ThreadPool で SMTP 送信"]
+    CheckMail -- Yes --> SendMail["待ち行列にメールを追加 (Alert Sender が送る)"]
     CheckMail -- No --> EndAlert["完了"]
     SendMail --> EndAlert
 ```
+
+#### 6.1.1 通知の送り直し（`AlertDelivery.psm1`）
+監視のスレッドは通知を待ち行列（`$syncHash.AlertDelivery.Queue`）に入れるだけで、送るのは Alert Sender のスレッドです。
+* **通知するかどうか（`Get-OfflineAlertAction`）**: 監視中に止まった機器（Success → 障害）はすぐに通知する。監視を始めた時点で止まっていた機器は、起動から 30 秒（`Get-StartupGraceSeconds`）は保留し、そのあとも止まったままなら通知する（PC の起動直後は、ネットワークがつながる前で全部の機器が止まって見えることがあるため）。同じ回に複数あるときは 1 通にまとめる（`New-StartupOfflineNotice`）。親の障害で抑止している間は保留する。通知済みの機器はくり返さない。
+* **送り直し（`Invoke-AlertDeliveryPass`）**: 送り先（Webhook・メール）ごとに、古いものから順に送る。送れなければその送り先はそこで止め、10 秒 → 30 秒 → 1 分 → 2 分 → 5 分おきに送り直す（順番を入れ替えないのは、復旧が障害より先に届かないようにするため）。新しい通知が来たら、待ち時間を切り上げて送ってみる（前の試みから 3 秒以上あける）。片方の送り先が不通でも、もう片方は送る。
+* **あきらめる条件**: 24 時間送れなかったもの、500 件を超えたときの古いもの、送り先が 400 / 413 / 415 / 422 を 3 回返したもの（内容を受け取れないため）。401 / 403 / 404 は設定の誤りで、直せば届くのであきらめない。設定で通知をオフにしたら、たまっていた分は片付ける。
+* **送る内容**: 発生時刻は出来事の時刻（`occurredAt`）。60 秒以上遅れたときは、遅れて届けていることを書き添える。URL やパスワードは待ち行列に入れず、送るたびに今の設定を読む（設定を直せば、たまっていた通知もそのまま送れる）。
+* **画面への知らせ（`Get-AlertDeliveryIssues`）**: `/api/status` の `_recording` に、`alert-undelivered`（送れていない件数と理由）・`alert-dropped`（あきらめた件数）・`alert-sender-stopped`（送信のスレッドが止まっている）を加える。これらは外部へは通知しない。送れなかった理由と、送れるようになったことは `debug.log` に `[ALERT]` の行で残す（URL は残さない）。
+* **状態の引き継ぎ**: 通知済みの機器と未送信の通知を、記録のスレッドが `Reports/_alert_state.json` に残す（5 秒ごとに調べ、中身が変わったときと 2 分ごとに書く）。異常終了して再起動したとき、10 分以内のものを読み、通知済みの機器は通知し直さず、復旧は通知する。IP と機器名の両方が同じ機器にだけ引き継ぐ。正しく終了したときはファイルを消すので、次の起動では止まっている機器を改めて通知する。
+* **終了するとき**: 残りの通知を 1 回だけ送ってみる（最大 10 秒待つ）。送れずに残ったものは `debug.log` に残す。
+* **同じ通知が 2 通届くことがある**: 送り先が受け取ったのに返事が遅れたときと、送った直後（状態をファイルに残す前の最大約 5 秒）に落ちたとき。届かないより良いので、この作りにしている。
+* 以前は、起動時に止まっていた機器と、落ちている間に止まった機器は通知されず、送信も 1 回だけで、失敗してもどこにも残らなかった（2026-11-30 修正）。テストは `tests/AlertDelivery.Tests.ps1`。
 
 ---
 
@@ -1021,7 +1062,7 @@ Slack、Microsoft Teams、Discord、汎用Webhookに自動対応するJSONペイ
 
 ### 6.4 音声アラート仕様
 * **実装方式**: Web Audio API (`AudioContext` によるビープ音シンセサイズ) および `Audio` オブジェクトによる音声ファイル再生。
-* **音量制御**: `soundVolume` (0.0 〜 1.0) に連動。
+* **音量制御**: `soundVolume` (0.0 〜 1.0) に連動。設定の画面の「テスト再生」は、つまみの音量で 1 回鳴らすだけで、設定（音量・ON/OFF）を変えない。
 * **サウンド種別**:
   * オフライン（障害）: 高音ビープ（警報音）
   * オンライン（復旧）: チャイム音
@@ -1068,7 +1109,7 @@ while ($syncHash.Running) {
 ```
 
 #### 7.2.1 サーバーが止まったときの画面の案内
-`Watchdog.ps1` は `Server.ps1` を同じコンソールで起動する（`UseShellExecute = false`）。そのため `Start-Monitor.bat` の黒い画面を閉じると、サーバーと見張り役が両方とも記録を残さずに止まり、自動では再起動しない。
+`Watchdog.ps1` は `Server.ps1` を同じコンソールで起動する（`UseShellExecute = false`）。そのため `Start-Monitor.bat` の黒い画面を閉じると、サーバーと見張り役が両方とも止まり、自動では再起動しない（サーバーは、記録を保存してから止まる。§8.3）。
 * 画面（`app.js` の `fetchStatus`）は、状態の取得が 3 回続けて失敗すると切断のバナーを出し、3.5 秒ごとに再試行する。
 * 最初に失敗した時刻（`offlineSinceMs`）から `OFFLINE_GUIDANCE_MS`（60 秒）続けてつながらないときは、`updateOfflineBannerText` がバナーの文言を「サーバーが停止している可能性があります。…Start-Monitor.bat をダブルクリックして、監視を起動し直してください」に変える。60 秒にしているのは、見張り役が固まったサーバーを再起動するまで（15 秒ごとの確認を 3 回 + 再起動）最大 1 分ほどかかり、自動で戻る途中に起動し直しを促さないため。
 * 再接続すると、文言を最初のもの（`OFFLINE_TEXT_RETRYING`。`index.html` と同じ文言）に戻す。テストは `tests/app-functions.check.js`。
@@ -1158,8 +1199,8 @@ NetworkDeviceMonitor/
     ├── devices.example.json  # devices.json の形式の見本
     ├── modules/              # 機能ごとのモジュール (役割ごとに 4 つのフォルダに分ける。読み込むときはフォルダ名まで書く)
     │   ├── core/             # 土台の部品: Common (下の部品をまとめて読み込む入口)・Secrets・AccessGuard・AppLog・
-    │   │                     #   HttpResponse・ConfigStore・Prerequisites・AppRunspace
-    │   ├── monitoring/       # 機器を見張る: PingEngine・SnmpService・ObrStatus・RecordingHealth・AlertManager
+    │   │                     #   HttpResponse・ConfigStore・Prerequisites・AppRunspace・ConsoleGuard (黒い画面を閉じたときの保存)
+    │   ├── monitoring/       # 機器を見張る: PingEngine・SnmpService・ObrStatus・RecordingHealth・AlertManager・AlertDelivery
     │   ├── operations/       # 機器を操作する・測る: RemoteExec・IperfRunner・NtpServer
     │   └── reports/          # 記録をまとめる: ReportGenerator・PeriodCompare
     ├── tests/                # 自動テスト
@@ -1208,11 +1249,16 @@ sequenceDiagram
 ---
 
 ### 8.3 終了シーケンス
-1. **ブラウザを閉じた場合**:
-   * ブラウザが `navigator.sendBeacon('/api/shutdown')` を送信。
-   * サーバー側で `PendingShutdown` フラグが立ち、ログファイルを安全に保存して `HttpListener` を停止、全Runspaceを解放してPowerShellプロセスが正常終了。
+1. **ブラウザを閉じた場合**: 標準では終わらない（§5.5）。「画面を閉じたら終わる」設定のときだけ、次のように終わる。
+   * ブラウザが `navigator.sendBeacon('/api/shutdown?reason=unload')` を送信。
+   * サーバー側で `PendingShutdown` フラグが立ち、10 秒後に、ログファイルを安全に保存して `HttpListener` を停止、全Runspaceを解放してPowerShellプロセスが正常終了。
 2. **コンソールで Enter キーを押した場合**:
    * `$keyScript` がキー入力を検知し、`$syncHash.Shutdown = $true` を設定。
    * 全スレッドを安全に停止し、CSVバッファをフラッシュして終了。
 3. **ブラウザ切断（クラッシュ・電源断）**:
-   * ハートビートが 600 秒間途絶えた場合、Watchdog Runspace が自動切断を検知し、安全にログを保存してサーバーを自動停止。
+   * 標準では終わらない。「画面を閉じたら終わる」設定のときだけ、ハートビートが 600 秒間途絶えると、安全にログを保存してサーバーを自動停止。
+4. **黒い画面を × で閉じた場合**（`modules/core/ConsoleGuard.psm1`）:
+   * Windows の知らせ（`CTRL_CLOSE_EVENT` など）を C# の小さなクラス（`SetConsoleCtrlHandler`）で受け取り、保存が済むまで返事を待たせる。`$keyScript` が 200ms ごとに `Test-ConsoleClosing` を調べ、`$syncHash.ConsoleClosing` を立てて `HttpListener` を止める。
+   * Windows は約 5 秒で強制的に止める。そのため、通知の送信の待ち・記録に関係のないスレッドを閉じる・古い記録の削除は飛ばし、CSV の残りとまとめ → 点検報告書の順に保存して、`Complete-ConsoleClose` で返事を返す。見本の機器での実測は約 1.3 秒。報告書が間に合わないときも、CSV の記録とまとめは残る。
+   * 以前は一瞬（実測 0.3 秒）で止められ、最後の最大 10 秒ほどの記録と、まとめ・点検報告書が失われていた。画面を閉じても監視が続くようにしたことで、残った黒い画面を × で閉じて終える人が増えるため、あわせて直した。
+   * Ctrl+C は扱わない（PowerShell に任せる）。

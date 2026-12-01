@@ -15,8 +15,8 @@ Windows 専用のネットワーク機器監視ツール。PowerShell 製の HTT
   - Ping・SNMP・Syslog などは Runspace で並行に動かし、データは `$syncHash` で共有する。
   - 時間のかかる処理は `Start-BackgroundScript`（RunspacePool `$asyncWorkerPool`）で実行し、メインループを止めない。
 - `system/modules/`：役割ごとに 4 つのフォルダに分けている。読み込むときは `Join-Path $modulesDir "monitoring\SnmpService.psm1"` のように、フォルダ名まで書く。
-  - `core/`：土台の部品。Common（下の部品をまとめて読み込む入口）、Secrets（DPAPI）、AccessGuard（接続元・CSRF・合言葉の判定）、AppLog（監査ログ）、HttpResponse、ConfigStore（設定ファイルの保存と控え）、Prerequisites、AppRunspace
-  - `monitoring/`：機器の見張り。PingEngine、SnmpService、ObrStatus、RecordingHealth、AlertManager
+  - `core/`：土台の部品。Common（下の部品をまとめて読み込む入口）、Secrets（DPAPI）、AccessGuard（接続元・CSRF・合言葉の判定）、AppLog（監査ログ）、HttpResponse、ConfigStore（設定ファイルの保存と控え）、Prerequisites、AppRunspace、ConsoleGuard（黒い画面を × で閉じられたときに、記録を保存してから終わる。Common には入れず、Server.ps1 だけが読み込む）
+  - `monitoring/`：機器の見張り。PingEngine、SnmpService、ObrStatus、RecordingHealth、AlertManager（通知を 1 通送る）、AlertDelivery（通知の待ち行列。届くまで送り直す）
   - `operations/`：機器の操作と計測。RemoteExec、IperfRunner、NtpServer（NTP サーバーの状態の読み取りと設定。設定の変更は管理者として実行する `tools\Set-NtpServer.ps1` からだけ呼ぶ）
   - `reports/`：記録のまとめ。ReportGenerator、PeriodCompare
   - モジュールを別のフォルダへ移すときは、読み込み先（Server.ps1・api・tools・テスト）に加えて、自分の場所を基準にほかのフォルダを探している部分も直す。該当するのは ConfigStore・Prerequisites・SnmpService・AlertManager・AppRunspace と `tools/Ensure-Utf8Bom.ps1`。同じ名前のモジュールを別のフォルダに置かないこと（AppRunspace は名前で探す）。

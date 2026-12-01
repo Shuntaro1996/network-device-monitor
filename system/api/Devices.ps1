@@ -262,7 +262,8 @@ Register-ApiRoute "GET" "/api/status" {
     $statusCopy["_ipConflicts"] = if ($syncHash.IpConflicts) { , @($syncHash.IpConflicts.Values) } else { , @() }
     # 記録の見守りの知らせ。ここは作ってある一覧を渡すだけで、ファイルには触らない
     # 注意: 上の _ipConflicts と違って「,」を付けない。if の出力を通さず直接入れるので、付けると二重の配列になる
-    $statusCopy["_recording"] = @($syncHash.RecordingIssues)
+    # 通知を送れていないことの知らせ (AlertIssues) も、同じ帯に出すので一緒に渡す
+    $statusCopy["_recording"] = @($syncHash.RecordingIssues) + @($syncHash.AlertIssues)
     Write-JsonResponse $response $statusCopy
 }
 

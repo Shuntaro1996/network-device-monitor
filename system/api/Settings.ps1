@@ -55,6 +55,9 @@ Register-ApiRoute "GET" "/api/config" {
         bwThreshMbps             = $syncHash.BwThreshMbps
         enableParentSuppression  = $syncHash.EnableParentSuppression
         groupFrames              = $syncHash.GroupFrames   # 構成図のグループの枠を、手で決めた大きさ
+        # 画面 (ブラウザー) を閉じたら監視も終わるか。環境変数で決められているときは、その名前も返す (画面で変えられないことを示すため)
+        autoShutdownOnDisconnect = [bool]$syncHash.AutoShutdownOnDisconnect
+        autoShutdownEnvName      = "$($syncHash.AutoShutdownEnvName)"
     }
 }
 
@@ -210,6 +213,8 @@ Register-ApiRoute "POST" "/api/config" {
     if ($null -ne $payload.enableParentSuppression) {
         $syncHash.EnableParentSuppression = [bool]$payload.enableParentSuppression
     }
+    # 画面を閉じたときの動き。すぐに反映される (環境変数で決められているときは、config.json に書くだけで、今の動きは変えない)
+    if ($null -ne $payload.autoShutdownOnDisconnect) { Set-AutoShutdownSetting $payload.autoShutdownOnDisconnect }
 
     Log-Audit -action "CONFIG_UPDATE" -target "System" -details "System configuration updated" -clientIp $request.RemoteEndPoint.Address.ToString() -reportsDirectory $ReportsDir
     
@@ -252,6 +257,7 @@ Register-ApiRoute "POST" "/api/config" {
             uiMode                  = $syncHash.UiMode
             bwThreshMbps            = $syncHash.BwThreshMbps
             enableParentSuppression = $syncHash.EnableParentSuppression
+            autoShutdownOnDisconnect = [bool]$syncHash.AutoShutdownOnDisconnect
         }
     }
     else {
@@ -406,13 +412,14 @@ Register-ApiRoute "POST" "/api/email/test" {
                 $subj = "【テスト通知】ネットワーク機器監視システム (SMTPテスト)"
                 $body = "これはネットワーク機器監視システムからのテスト通知メールです。`n送信日時: $ts`n正常にSMTPメールサーバーと通信できています。"
                 
-                $sent = Send-EmailNotification -smtpHost $sHost -smtpPort $sPort -useSsl $sSsl -smtpUser $sUser -smtpPass $sPass -from $sFrom -to $sTo -subject $subj -body $body
-                if ($sent) {
+                # -Detailed で失敗の理由も受け取り、画面に出す (何を直せばよいかがわかるように)
+                $sent = Send-EmailNotification -smtpHost $sHost -smtpPort $sPort -useSsl $sSsl -smtpUser $sUser -smtpPass $sPass -from $sFrom -to $sTo -subject $subj -body $body -Detailed
+                if ($sent.Ok) {
                     Log-Audit -action "EMAIL_TEST" -target $sTo -details "Test email sent successfully via $sHost" -clientIp $clientIp -reportsDirectory $repDir
                     Write-JsonResponse $respRef @{ status = "success"; message = "Test email sent successfully" }
                 }
                 else {
-                    Write-JsonResponse $respRef @{ error = "Failed to send email. Check SMTP settings and firewall." } 500
+                    Write-JsonResponse $respRef @{ error = "メールを送れませんでした: $($sent.Error)" } 500
                 }
             }
             catch {
@@ -432,7 +439,9 @@ Register-ApiRoute "POST" "/api/email/test" {
 
 Register-ApiRoute "GET" "/api/snapshots/list" {
     # 【設定の控えの一覧】自動で残した config.json / devices.json の控えを返す。入力: なし  結果: { snapshots: [...] }
-    $snapshots = Get-ConfigSnapshots -backupDir $syncHash.BackupDir
+    # @() で囲むのは、0 件・1 件のときも配列として返すため。囲まないと、PowerShell は 0 件を空、1 件を中身だけにするので、
+    # 画面が一覧として読めず「スナップショット取得エラー」になっていた
+    $snapshots = @(Get-ConfigSnapshots -backupDir $syncHash.BackupDir)
     Write-JsonResponse $response @{ snapshots = $snapshots }
 }
 

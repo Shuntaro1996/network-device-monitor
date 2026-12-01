@@ -77,7 +77,9 @@ if (-not (Get-Module -Name SNMP)) {
 $modulesDir = Join-Path $PSScriptRoot "modules"
 if (Test-Path $modulesDir) {
     Import-Module (Join-Path $modulesDir "core\Common.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
+Import-Module (Join-Path $modulesDir "core\ConsoleGuard.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
     Import-Module (Join-Path $modulesDir "monitoring\AlertManager.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $modulesDir "monitoring\AlertDelivery.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
     Import-Module (Join-Path $modulesDir "reports\ReportGenerator.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
     Import-Module (Join-Path $modulesDir "monitoring\SnmpService.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
     Import-Module (Join-Path $modulesDir "monitoring\PingEngine.psm1") -Force -DisableNameChecking -ErrorAction SilentlyContinue
@@ -264,6 +266,8 @@ $syncHash.Mac = [hashtable]::Synchronized(@{})  # MAC addresses
 $syncHash.SnmpDetail = [hashtable]::Synchronized(@{})  # link speed, neighbors, wifi band
 $syncHash.RecordingState = [hashtable]::Synchronized(@{})  # 機器ごとの CSV の書き込み状況 (最後に書けた時刻・失敗の理由)。記録の見守りが読む
 $syncHash.RecordingIssues = @()  # 記録の見守りが作る、画面に出す知らせの一覧
+$syncHash.AlertDelivery = New-AlertDeliveryState  # 通知 (Webhook・メール) の待ち行列と、送信の状態 (AlertDelivery.psm1)
+$syncHash.AlertIssues = @()      # 通知を送れていないときに、画面に出す知らせの一覧 (通知の送信のスレッドが作る)
     
 # Contact & Web extensions
 $syncHash.VendorContact = [hashtable]::Synchronized(@{})
@@ -944,6 +948,24 @@ function Update-HubParentReferences {
     return $true
 }
 
+# ─────────────────────────────────────────
+# 「画面 (ブラウザー) を閉じたら、監視も終わるか」の設定を反映する
+# 目的: 起動時の読み込み・バックアップや控えからの復元・画面の設定の保存のどれでも、同じ決まりで値を決める。
+# 入力: $Value = 終わるなら true、監視を続けるなら false (config.json を手で直したときの "false" のような文字も受け取る)
+# 結果: なし。$syncHash の 2 つの値を書き換える
+#   AutoShutdownInConfig     = config.json に書く値
+#   AutoShutdownOnDisconnect = 今の動き。環境変数で決められているときは、環境変数の値のままにする
+# なぜ 2 つに分けるか: 環境変数は、その回だけ動きを変えるためのもの。環境変数の値を config.json に保存すると、
+#   環境変数を消したあとも残ってしまう。逆に、設定の保存や復元で、環境変数の指定が途中で無効になるのも防ぐ。
+# 変更するときの注意: [bool]"false" は true になる (PowerShell では、空でない文字はすべて true)。
+#   「監視を続ける」つもりで書いた "false" が「終わる」にならないよう、はっきり true と読めるときだけ true にする
+# ─────────────────────────────────────────
+function Set-AutoShutdownSetting($Value) {
+    $endsWithScreen = ("$Value" -match '^\s*(true|1|yes)\s*$')
+    $syncHash.AutoShutdownInConfig = $endsWithScreen
+    if (-not $syncHash.AutoShutdownEnvName) { $syncHash.AutoShutdownOnDisconnect = $endsWithScreen }
+}
+
 # config.json の内容を $syncHash へ反映する (起動時とスナップショット復元時の共通処理)
 # ※ 以前は復元時に config.json を書き戻すだけで実行中の設定へ反映されず、次の設定保存で復元前の値に戻っていた
 function Import-ConfigToSyncHash($savedConfig) {
@@ -987,11 +1009,7 @@ if ($null -ne $savedConfig.sslWarnDays) { $syncHash.SslWarnDays = [int]$savedCon
     if ($null -ne $savedConfig.groupFrames) { $syncHash.GroupFrames = ConvertTo-GroupFrameList $savedConfig.groupFrames }
     # IP のない機器 (ハブ)。項目が無い古い設定やバックアップを読んだときは、今の一覧をそのまま残す (ほかの項目と同じ決まり)
     if ($null -ne $savedConfig.hubs) { $syncHash.Hubs = ConvertTo-HubList $savedConfig.hubs }
-    if ($null -ne $savedConfig.autoShutdownOnDisconnect) {
-        $syncHash.AutoShutdownOnDisconnect = [bool]$savedConfig.autoShutdownOnDisconnect
-        # ファイルに書かれていた値を覚えておく (保存のたびに消えないように。環境変数で一時的に変えた値は保存しない)
-        $syncHash.AutoShutdownInConfig = [bool]$savedConfig.autoShutdownOnDisconnect
-    }
+    if ($null -ne $savedConfig.autoShutdownOnDisconnect) { Set-AutoShutdownSetting $savedConfig.autoShutdownOnDisconnect }
 }
 
 # ─────────────────────────────────────────
@@ -1125,8 +1143,7 @@ function New-ConfigSaveObject {
         groupFrames              = $syncHash.GroupFrames
         hubs                     = @($syncHash.Hubs)   # IP のない機器 (ハブ)。@() は 0 件・1 件でも配列として書くため
     }
-    # 画面に項目がない無人運用の設定は、config.json に書かれていた値をそのまま保つ
-    # (以前は保存のたびに消え、次の再起動で「ブラウザを閉じたら終了」に戻っていた)
+    # 「画面を閉じたとき」の設定は、config.json か画面の設定で決められたときだけ書く (環境変数で決めた値は書かない)
     if ($null -ne $syncHash.AutoShutdownInConfig) { $configObj.autoShutdownOnDisconnect = $syncHash.AutoShutdownInConfig }
     return $configObj
 }
@@ -1144,12 +1161,13 @@ if ($cfgRead.ok -and $null -ne $cfgRead.data) {
     }
 }
 
-# 環境変数による 24/7 無人運用モード上書き判定
+# 環境変数で「画面を閉じたとき」の動きが決められていれば、設定よりも優先する
+# 使われた環境変数の名前を覚えておく (画面の設定で「環境変数で決められている」と出し、設定の保存では変えないようにするため)
 foreach ($envKey in @("NETWORK_MONITOR_AUTOSHUTDOWN", "AUTOSHUTDOWN_ON_DISCONNECT")) {
     $envVal = [Environment]::GetEnvironmentVariable($envKey)
     if (-not [string]::IsNullOrWhiteSpace($envVal)) {
-        if ($envVal -match '^(false|0|no)$') { $syncHash.AutoShutdownOnDisconnect = $false }
-        elseif ($envVal -match '^(true|1|yes)$') { $syncHash.AutoShutdownOnDisconnect = $true }
+        if ($envVal -match '^(false|0|no)$') { $syncHash.AutoShutdownOnDisconnect = $false; $syncHash.AutoShutdownEnvName = $envKey }
+        elseif ($envVal -match '^(true|1|yes)$') { $syncHash.AutoShutdownOnDisconnect = $true; $syncHash.AutoShutdownEnvName = $envKey }
     }
 }
 
@@ -1458,11 +1476,15 @@ $syncHash.PendingShutdownTime = [DateTime]::MinValue
 $syncHash.PendingShutdownForced = $false   # 「監視終了」ボタンによる終了 (画面の通信が来ても取り消さない)
 $syncHash.HasClientConnected = $false
 $syncHash.LastClientActivity = [DateTime]::UtcNow
-# 無人運用モードの設定は、上の config.json・環境変数の読み込みで決まっている。ここで決め直すと設定が効かなくなるため、
-# どちらにも指定がないときだけ標準値 (ブラウザを閉じたら終了) にする
-# (以前は無条件に $true で上書きしており、「無人運用モード (false)」がまったく働いていなかった)
-if ($null -eq $syncHash.AutoShutdownOnDisconnect) { $syncHash.AutoShutdownOnDisconnect = $true }
-$syncHash.HeartbeatTimeoutSec = 600  # ブラウザのバックグラウンドスロットリングやタブ切替・リロードでの誤終了を防ぐため 600 秒にしている
+# 「画面を閉じたとき」の動きは、上の config.json・環境変数の読み込みで決まっている。ここで決め直すと設定が効かなくなるため、
+# どちらにも指定がないときだけ標準値 (画面を閉じても監視を続ける) にする。
+# なぜ続けるのが標準か: 以前の標準は「閉じたら終了」で、実証実験の監視中に画面を閉じたり、ブラウザーが落ちたり、
+#   PC がスリープして 10 分以上たったりすると、誰も気づかないうちに監視が終わっていた。
+#   終える操作は「監視終了＆報告書」と Enter キーにそろえ、画面を閉じるのは「見るのをやめる」だけにした (2026-12-01)
+if ($null -eq $syncHash.AutoShutdownOnDisconnect) { $syncHash.AutoShutdownOnDisconnect = $false }
+$syncHash.HeartbeatTimeoutSec = 600  # 「閉じたら終了」のときに、画面からの通信が途絶えてから終わるまでの秒数。タブの休止や再読み込みでの誤終了を防ぐため長くしている
+$syncHash.ScreenClosedUtc = $null   # 監視を続ける設定で、画面が閉じられた時刻 (黒い画面に知らせたあとや、画面が開き直されたら $null に戻す)
+$syncHash.ConsoleClosing = $false   # 黒い画面が × で閉じられ、急いで記録を保存しているところか (ConsoleGuard.psm1)
 $syncHash.DevicesLock = [object]::new()  # Issue 5: デバイス設定保存専用ロックオブジェクト（$syncHash全体ロックを回避）
 $syncHash.Listener = $null   # will be set after listener creation
 $syncHash.PSScriptRoot = $PSScriptRoot
@@ -2068,7 +2090,8 @@ function Initialize-DeviceLog {
                 JitterCount      = 0      # セッション累計ジッター計測回数
                 PreviousStatus   = "Initial"
                 OfflineNotified  = $false  # 障害通知 (Webhook/メール) を実際に送ったか。送った機器にだけ復旧通知を送る
-                PendingOfflineAlert = $false  # 親機器の障害で通知を抑止中。親が復旧しても止まったままなら、その時点で通知する
+                PendingOfflineAlert = $false  # 通知を保留中 (親機器の障害での抑止中や、起動直後の待ち時間中)。条件がそろっても止まったままなら、その時点で通知する
+                InitialDown      = $false     # 監視を始めた時点で止まっていた機器か (保留中の通知の文を変えるために覚えておく)
 })
     }
     
@@ -2118,6 +2141,21 @@ foreach ($ip in $syncHash.Devices) {
     Initialize-DeviceLog -ip $ip
 }
 
+# 【落ちる前の、通知の状態を引き継ぐ】
+# 目的: サーバーが異常終了して見張り (Watchdog) に再起動されたとき、
+#   同じ障害を 2 度通知せず、復旧はきちんと通知し、まだ送れていなかった通知も送るため。
+# 正しく終了したときはファイルを消しているので、ふだんの起動では何も引き継がれない (止まっている機器は通知される)。
+# 変更するときの注意: 監視のスレッドを始める前に行うこと (始めたあとだと、引き継ぐ前の状態で通知が出てしまう)
+$alertStatePath = Get-AlertStatePath -ReportsDirectory $ReportsDir
+$syncHash.AlertStatePath = $alertStatePath
+try {
+    $restoredAlerts = Restore-AlertState -Shared $syncHash -Saved (Read-AlertState -Path $alertStatePath)
+    if ($restoredAlerts.Devices -gt 0 -or $restoredAlerts.Queue -gt 0) {
+        Write-Host "Restored alert state: $($restoredAlerts.Devices) notified device(s), $($restoredAlerts.Queue) unsent notification(s)." -ForegroundColor Cyan
+    }
+}
+catch { Write-Host "Could not restore the alert state: $($_.Exception.Message)" -ForegroundColor Yellow }
+
 # ─────────────────────────────────────────
 # 1. Start background PING runspace (1s loop)
 # ─────────────────────────────────────────
@@ -2130,30 +2168,20 @@ $runspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 $pingScript = {
     # 依存モジュールの明示的インポート（独立 Runspace スコープ保護）
     Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\PingEngine.psm1") -DisableNameChecking -Force -ErrorAction SilentlyContinue
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\AlertManager.psm1") -DisableNameChecking -Force -ErrorAction SilentlyContinue
-    $alertModPath = Join-Path $syncHash.PSScriptRoot "modules\monitoring\AlertManager.psm1"
+    # 通知するかどうかの判定と、待ち行列へ入れる処理。送るのは別のスレッド ($alertSendScript) なので、監視は待たされない
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\AlertDelivery.psm1") -DisableNameChecking -Force -ErrorAction SilentlyContinue
+    $startupGraceSec = Get-StartupGraceSeconds
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $lastSlowPingTime = [DateTime]::MinValue
     $lastArpCheckTime = [DateTime]::MinValue
     # 超高速モードの低頻度Ping (5秒ごと) は次サイクル以降に結果を回収する (100msループを待たせない)
     $pendingSlowPings = @{}
-    # 通知 (Webhook/メール) 送信用に作った PowerShell を、送信が終わったら片付けるための一覧
-    # (以前は作りっぱなしで、通知1回ごとに約3MBが解放されずに残り、機器が不安定で通知が続くとメモリを使い続けていた)
-    $alertJobs = [System.Collections.ArrayList]::new()
     # 統計の更新でエラーになった機器の IP。debug.log へは機器ごとに最初の 1 回だけ書くために使う (下の「統計の更新」の catch)
     $statsErrorLogged = @{}
 
     while ($syncHash.Running) {
         $syncHash.LastPingLoopUtc = [DateTime]::UtcNow
-        for ($ai = $alertJobs.Count - 1; $ai -ge 0; $ai--) {
-            $aj = $alertJobs[$ai]
-            if ($aj.Handle.IsCompleted) {
-                try { $null = $aj.PS.EndInvoke($aj.Handle) } catch {}
-                try { $aj.PS.Dispose() } catch {}
-                $alertJobs.RemoveAt($ai)
-            }
-        }
         if ($syncHash.PollInterval -lt 0) {
             Start-Sleep -Seconds 2
             continue
@@ -2178,6 +2206,12 @@ $pingScript = {
         if ($isSlowPingDue -or -not $isUltraHighFreq) {
             $lastSlowPingTime = $now
         }
+
+        # 起動直後の待ち時間の中か。この間は、監視を始めた時点で止まっている機器の通知を待つ
+        # (PC の起動直後はネットワークがまだつながっておらず、全部の機器が止まって見えることがあるため)
+        $inStartupGrace = ([DateTime]::UtcNow - $syncHash.StartTime).TotalSeconds -lt $startupGraceSec
+        # この回で「監視を始めた時点で止まっていた」と通知する機器。回の最後に、まとめて 1 通にする
+        $initialDownNow = [System.Collections.Generic.List[object]]::new()
 
         # Initiate asynchronous ping for devices
         $dataSize = if ($syncHash.PingDataSize) { [int]$syncHash.PingDataSize } else { 32 }
@@ -2484,39 +2518,14 @@ $pingScript = {
                         # 障害通知を送った機器にだけ復旧通知を送る (親機器ダウンで障害通知を抑止した子機器まで
                         # 親の復旧時に一斉に「復旧」を送り、抑止したはずの通知の嵐になっていた)
                         if ($stats.PreviousStatus -eq "Failed" -and $stats.OfflineNotified) {
-                            if ($syncHash.WebhookEnabled) {
-                                $webhookUrl = $syncHash.WebhookUrl
-                                $capturedName = $devName; $capturedIp = $ip
-                                $psWh = [powershell]::Create().AddScript({
-                                        param($modPath, $url, $dName, $dIp)
-                                        try {
-                                            Import-Module $modPath -DisableNameChecking -ErrorAction SilentlyContinue
-                                            Send-WebhookNotification -url $url -deviceName $dName -ip $dIp -eventType "online" -details "正常に応答が復旧しました。"
-                                        }
-                                        catch {}
-                                    }).AddArgument($alertModPath).AddArgument($webhookUrl).AddArgument($capturedName).AddArgument($capturedIp)
-                                $null = $alertJobs.Add(@{ PS = $psWh; Handle = $psWh.BeginInvoke() })
-                            }
-                            if ($syncHash.EmailEnabled -and $syncHash.SmtpHost -and $syncHash.SmtpTo) {
-                                $sHost = $syncHash.SmtpHost; $sPort = $syncHash.SmtpPort; $sSsl = $syncHash.SmtpSsl
-                                $sUser = $syncHash.SmtpUser; $sPass = $syncHash.SmtpPass; $sFrom = $syncHash.SmtpFrom; $sTo = $syncHash.SmtpTo
-                                $capturedName = $devName; $capturedIp = $ip
-                                $psEm = [powershell]::Create().AddScript({
-                                        param($modPath, $sHost, $sPort, $sSsl, $sUser, $sPass, $sFrom, $sTo, $dName, $dIp)
-                                        try {
-                                            Import-Module $modPath -DisableNameChecking -ErrorAction SilentlyContinue
-                                            $subj = "[復旧通知] ネットワーク機器 $dName ($dIp) がオンラインに復旧しました"
-                                            $body = "ネットワーク機器 $dName ($dIp) のPing応答が正常に復旧しました。`n発生時刻: $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))"
-                                            $null = Send-EmailNotification -smtpHost $sHost -smtpPort $sPort -useSsl $sSsl -smtpUser $sUser -smtpPass $sPass -from $sFrom -to $sTo -subject $subj -body $body
-                                        }
-                                        catch {}
-                                    }).AddArgument($alertModPath).AddArgument($sHost).AddArgument($sPort).AddArgument($sSsl).AddArgument($sUser).AddArgument($sPass).AddArgument($sFrom).AddArgument($sTo).AddArgument($capturedName).AddArgument($capturedIp)
-                                $null = $alertJobs.Add(@{ PS = $psEm; Handle = $psEm.BeginInvoke() })
-                            }
+                            $null = Add-AlertNotification -Shared $syncHash -DeviceName $devName -Ip $ip -EventType "online" -Details "正常に応答が復旧しました。" `
+                                -Subject "[復旧通知] ネットワーク機器 $devName ($ip) がオンラインに復旧しました" `
+                                -Body "ネットワーク機器 $devName ($ip) のPing応答が正常に復旧しました。"
                         }
                         $stats.PreviousStatus = "Success"
                         $stats.OfflineNotified = $false
                         $stats.PendingOfflineAlert = $false
+                        $stats.InitialDown = $false
 
                         # Device recovered from offline: finalize outage duration & check thresholds
                         if ($null -ne $stats.OutageStartTime -or $stats.CurrentOutageSec -gt 0) {
@@ -2598,46 +2607,31 @@ $pingScript = {
                         }
                     }
                     elseif ($syncHash.Status[$ip].rawStatus -ne "Success") {
-                        # Webhook & Email on failure (Online -> Offline) only if not suppressed by parent offline
-                        if (($st -eq "Failed" -or $st -eq "Error") -and ($stats.PreviousStatus -eq "Success" -or $stats.PendingOfflineAlert)) {
-                            if (-not $isSuppressed) {
+                        # 障害の通知。通知するか・保留するかの決まりは AlertDelivery.psm1 の Get-OfflineAlertAction にある
+                        # (親の機器の障害での抑止、起動時に止まっている機器、起動直後の待ち時間を、まとめて判断する)
+                        if ($st -eq "Failed" -or $st -eq "Error") {
+                            $alertAction = Get-OfflineAlertAction -PreviousStatus ([string]$stats.PreviousStatus) -Pending ([bool]$stats.PendingOfflineAlert) -InitialDown ([bool]$stats.InitialDown) -InGrace $inStartupGrace -IsSuppressed $isSuppressed
+                            if ($alertAction -eq "send") {
                                 $stats.OfflineNotified = $true
                                 $stats.PendingOfflineAlert = $false
-if ($syncHash.WebhookEnabled) {
-                                    $webhookUrl = $syncHash.WebhookUrl
-                                    $capturedName = $devName; $capturedIp = $ip
-                                    $psWh = [powershell]::Create().AddScript({
-                                            param($modPath, $url, $dName, $dIp)
-                                            try {
-                                                Import-Module $modPath -DisableNameChecking -ErrorAction SilentlyContinue
-                                                Send-WebhookNotification -url $url -deviceName $dName -ip $dIp -eventType "offline" -details "Ping応答が途絶しました。"
-                                            }
-                                            catch {}
-                                        }).AddArgument($alertModPath).AddArgument($webhookUrl).AddArgument($capturedName).AddArgument($capturedIp)
-                                    $null = $alertJobs.Add(@{ PS = $psWh; Handle = $psWh.BeginInvoke() })
-                                }
-                                if ($syncHash.EmailEnabled -and $syncHash.SmtpHost -and $syncHash.SmtpTo) {
-                                    $sHost = $syncHash.SmtpHost; $sPort = $syncHash.SmtpPort; $sSsl = $syncHash.SmtpSsl
-                                    $sUser = $syncHash.SmtpUser; $sPass = $syncHash.SmtpPass; $sFrom = $syncHash.SmtpFrom; $sTo = $syncHash.SmtpTo
-                                    $capturedName = $devName; $capturedIp = $ip
-                                    $psEm = [powershell]::Create().AddScript({
-                                            param($modPath, $sHost, $sPort, $sSsl, $sUser, $sPass, $sFrom, $sTo, $dName, $dIp)
-                                            try {
-                                                Import-Module $modPath -DisableNameChecking -ErrorAction SilentlyContinue
-                                                $subj = "[障害検知] ネットワーク機器 $dName ($dIp) がオフラインになりました"
-                                                $body = "ネットワーク機器 $dName ($dIp) のPing応答が途絶しました。`n発生時刻: $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))"
-                                                $null = Send-EmailNotification -smtpHost $sHost -smtpPort $sPort -useSsl $sSsl -smtpUser $sUser -smtpPass $sPass -from $sFrom -to $sTo -subject $subj -body $body
-                                            }
-                                            catch {}
-                                        }).AddArgument($alertModPath).AddArgument($sHost).AddArgument($sPort).AddArgument($sSsl).AddArgument($sUser).AddArgument($sPass).AddArgument($sFrom).AddArgument($sTo).AddArgument($capturedName).AddArgument($capturedIp)
-                                    $null = $alertJobs.Add(@{ PS = $psEm; Handle = $psEm.BeginInvoke() })
+                                $null = Add-AlertNotification -Shared $syncHash -DeviceName $devName -Ip $ip -EventType "offline" -Details "Ping応答が途絶しました。" `
+                                    -Subject "[障害検知] ネットワーク機器 $devName ($ip) がオフラインになりました" `
+                                    -Body "ネットワーク機器 $devName ($ip) のPing応答が途絶しました。"
+                            }
+                            elseif ($alertAction -eq "sendInitial") {
+                                $stats.OfflineNotified = $true
+                                $stats.PendingOfflineAlert = $false
+                                $stats.InitialDown = $false
+                                $initialDownNow.Add(@{ Ip = $ip; Name = $devName })
+                            }
+                            elseif ($alertAction -eq "hold") {
+                                if ($stats.PreviousStatus -ne "Success" -and $stats.PreviousStatus -ne "Failed") { $stats.InitialDown = $true }
+                                if (-not $stats.PendingOfflineAlert) {
+                                    $stats.PendingOfflineAlert = $true
+                                    if ($isSuppressed) { Write-Host "Alert suppressed for $ip (Parent device is down)" -ForegroundColor Yellow }
                                 }
                             }
-                            elseif (-not $stats.PendingOfflineAlert) {
-                                $stats.PendingOfflineAlert = $true
-                                Write-Host "Alert suppressed for $ip (Parent device is down)" -ForegroundColor Yellow
-                            }
-}
+                        }
                         if ($st -eq "Failed" -or $st -eq "Error") { $stats.PreviousStatus = "Failed" }
 
                         $stats.Failed = $stats.Failed + 1
@@ -2675,6 +2669,15 @@ if ($syncHash.WebhookEnabled) {
             }
         }
 
+        # 監視を始めた時点で止まっていた機器を、1 通にまとめて通知する
+        if ($initialDownNow.Count -gt 0) {
+            try {
+                $notice = New-StartupOfflineNotice -Devices $initialDownNow.ToArray()
+                $null = Add-AlertNotification -Shared $syncHash -DeviceName $notice.deviceName -Ip $notice.ip -EventType "offline" -Details $notice.details -Subject $notice.subject -Body $notice.body
+            }
+            catch { try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] Startup offline notice error: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {} }
+        }
+
         # Record last ping loop timestamp for external watchdog health checking
         $syncHash.LastPingLoopUtc = [DateTime]::UtcNow
 
@@ -2691,6 +2694,59 @@ $null = $pipeline.Commands.AddScript($pingScript)
 $asyncResult = $pipeline.InvokeAsync()
 
 # ─────────────────────────────────────────
+# 1a. 通知の送信 Runspace (0.5 秒ごと)
+# 目的: 待ち行列 ($syncHash.AlertDelivery) の通知を、送れるまで送り直す。
+# 結果: 送れていないときは、画面に出す知らせを $syncHash.AlertIssues に入れる (/api/status の _recording で画面へ渡す)。
+#       送れなかった理由と、送れるようになったことは、debug.log に残す。
+# なぜ専用の Runspace か: 送り先の返事を待つ間 (最大で数秒) も、監視と記録を止めないため。
+#       1 本だけにしているのは、送る順番を守るため (「復旧」が「障害」より先に届かないように)。
+# 変更するときの注意: 送る順番・送り直す間隔・あきらめる条件は AlertDelivery.psm1 にある。ここは設定を読んで送ることだけを行う。
+#       送り先の URL やパスワードは、送るたびに今の設定を読むこと (設定を直したら、たまっていた通知もそのまま送れるように)。
+# ─────────────────────────────────────────
+$alertRunspace = [runspacefactory]::CreateRunspace()
+$alertRunspace.ApartmentState = "STA"
+$alertRunspace.ThreadOptions = "ReuseThread"
+$alertRunspace.Open()
+$alertRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
+$alertSendScript = {
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\AlertManager.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\AlertDelivery.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+
+    # 1 通を送る。結果は @{ Ok; StatusCode; Error }
+    $sendOne = {
+        param($item)
+        if ($item.channel -eq "webhook") {
+            $details = Get-AlertTextWithDelay -Text $item.details -CreatedUtc $item.createdUtc -NowUtc ([DateTime]::UtcNow)
+            return (Send-WebhookNotification -url $syncHash.WebhookUrl -deviceName $item.deviceName -ip $item.ip -eventType $item.eventType -details $details -severity $item.severity -occurredAt $item.occurredAt -Detailed)
+        }
+        $body = Get-AlertTextWithDelay -Text $item.body -CreatedUtc $item.createdUtc -NowUtc ([DateTime]::UtcNow)
+        return (Send-EmailNotification -smtpHost $syncHash.SmtpHost -smtpPort $syncHash.SmtpPort -useSsl $syncHash.SmtpSsl -smtpUser $syncHash.SmtpUser -smtpPass $syncHash.SmtpPass -from $syncHash.SmtpFrom -to $syncHash.SmtpTo -subject $item.subject -body "$body`n発生時刻: $($item.occurredAt)" -Detailed)
+    }
+    $writeLogs = {
+        param($logs)
+        foreach ($line in @($logs)) {
+            try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] [ALERT] $line`r`n", [System.Text.Encoding]::UTF8) } catch {}
+        }
+    }
+
+    while ($syncHash.Running) {
+        try {
+            $syncHash.AlertDelivery.LastLoopUtc = [DateTime]::UtcNow
+            $logs = Invoke-AlertDeliveryPass -Shared $syncHash -Send $sendOne
+            $syncHash.AlertIssues = Get-AlertDeliveryIssues -State $syncHash.AlertDelivery
+            & $writeLogs $logs
+        }
+        catch { & $writeLogs @("通知の送信の処理でエラーが起きました (処理は続けます): $($_.Exception.Message)") }
+        Start-Sleep -Milliseconds 500
+    }
+    # 終了するとき: 残っている通知を、待ち時間を無視して 1 回だけ送ってみる (終了の直前に起きた障害を、できるだけ届けるため)
+    try { & $writeLogs (Invoke-AlertDeliveryPass -Shared $syncHash -Send $sendOne -Force) } catch {}
+}
+$alertPipeline = $alertRunspace.CreatePipeline()
+$null = $alertPipeline.Commands.AddScript($alertSendScript)
+$alertPipeline.InvokeAsync()
+
+# ─────────────────────────────────────────
 # 1b. 記録ファイル書き込み専用 Runspace (CSV ログ: 10秒ごと / 統計チェックポイント: 60秒ごと)
 # 以前は Ping 監視ループの中でファイルに書き込んでいたため、保存先のドライブ (Google ドライブの同期フォルダ等) が
 # 書き込みで止まると Ping 監視そのものが止まり、障害の検知・通知もできなくなっていた。
@@ -2703,6 +2759,13 @@ $diskWriterRunspace.Open()
 $diskWriterRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 $diskWriterScript = {
     Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\ObrStatus.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    # 通知の状態 (通知済みの機器と、まだ送れていない通知) をファイルに残す処理。記録のドライブが止まっていると待たされるので、
+    # 監視や通知の送信のスレッドではなく、記録のスレッドで行う
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\AlertDelivery.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    $lastAlertStateTime = [DateTime]::Now
+    $lastAlertSaveTime = [DateTime]::Now
+    $lastAlertStateText = ""
+    $alertStateErrorLogged = $false
     $lastObrFlushTime = [DateTime]::Now
     $lastFlushTime = [DateTime]::Now
 $lastCheckpointTime = [DateTime]::Now   # 60秒ごとに Stats を _checkpoint.json へ保存
@@ -2862,6 +2925,30 @@ try {
         }
 
 
+        # 通知の状態 (5 秒ごとに調べる)。落ちたあとの再起動で読む。
+        # 書くのは、中身が変わったときと、2 分たったとき (古すぎる状態は使わない決まりなので、時刻を新しくしておく)。
+        # 毎回書かないのは、Google ドライブなどの同期フォルダで、何も変わらないのに同期が続くのを避けるため
+        if (([DateTime]::Now - $lastAlertStateTime).TotalSeconds -ge 5.0) {
+            $lastAlertStateTime = [DateTime]::Now
+            try {
+                # 時刻を固定して作った文字どうしを比べると、時刻以外の中身が変わったかどうかがわかる
+                $alertStateText = ConvertTo-AlertStateJson -Shared $syncHash -NowUtc ([DateTime]::MinValue)
+                if ($alertStateText -cne $lastAlertStateText -or ([DateTime]::Now - $lastAlertSaveTime).TotalSeconds -ge 120) {
+                    Save-AlertState -Path $syncHash.AlertStatePath -Json (ConvertTo-AlertStateJson -Shared $syncHash)
+                    $lastAlertStateText = $alertStateText
+                    $lastAlertSaveTime = [DateTime]::Now
+                    $alertStateErrorLogged = $false
+                }
+            }
+            catch {
+                # 残せないと、落ちて再起動したときに同じ障害をもう一度通知してしまう。気づけるように、続けて失敗したうちの最初の 1 回を残す
+                if (-not $alertStateErrorLogged) {
+                    $alertStateErrorLogged = $true
+                    try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] [ALERT] 通知の状態をファイルに残せませんでした: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {}
+                }
+            }
+        }
+
         # OBR の無線状態の履歴 (10 秒ごと)。書き込めなかった分は待ち行列に戻して次回書き直す
         if (([DateTime]::Now - $lastObrFlushTime).TotalSeconds -ge 10.0 -and $syncHash.ObrHistoryQueue.Count -gt 0) {
             $lastObrFlushTime = [DateTime]::Now
@@ -2900,7 +2987,7 @@ $recordingRunspace.Open()
 $recordingRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 $recordingScript = {
     Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\RecordingHealth.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
-    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\AlertManager.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
+    Import-Module (Join-Path $syncHash.PSScriptRoot "modules\monitoring\AlertDelivery.psm1") -DisableNameChecking -ErrorAction SilentlyContinue
     $notified = @{}
     # 機器を見始めた時刻。これより前の記録がなくても「止まっている」と判断しないための基準
     $watchStart = @{}
@@ -2908,17 +2995,11 @@ $recordingScript = {
     $byteSamples = @{}
     $lastPass = [DateTime]::UtcNow
 
-    # Webhook とメールの両方へ送る。失敗しても見守りを止めない (Send- 系は失敗を例外にしない)
+    # Webhook とメールの待ち行列に入れる。送るのは通知の送信のスレッドで、送れなければ送り直される
     $sendNotice = {
         param([string]$eventType, [string]$severity, [string]$subject, [string]$message)
-        if ($syncHash.WebhookEnabled) {
-            $null = Send-WebhookNotification -url $syncHash.WebhookUrl -deviceName "記録の見守り" -ip "このPC" -eventType $eventType -severity $severity -details $message
-        }
-        if ($syncHash.EmailEnabled -and $syncHash.SmtpHost -and $syncHash.SmtpTo) {
-            $null = Send-EmailNotification -smtpHost $syncHash.SmtpHost -smtpPort $syncHash.SmtpPort -useSsl $syncHash.SmtpSsl -smtpUser $syncHash.SmtpUser -smtpPass $syncHash.SmtpPass -from $syncHash.SmtpFrom -to $syncHash.SmtpTo -subject $subject -body "$message`n発生時刻: $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))"
-        }
+        $null = Add-AlertNotification -Shared $syncHash -DeviceName "記録の見守り" -Ip "このPC" -EventType $eventType -Severity $severity -Details $message -Subject $subject -Body $message
     }
-
     while ($syncHash.Running) {
         try {
             $now = [DateTime]::UtcNow
@@ -2996,6 +3077,19 @@ $recordingScript = {
             # 一度変数に入れてからつなぐ。@(関数の呼び出し) と書くと、配列のまま返す関数の結果が二重の配列になり、中身のない知らせが混ざる
             $lossIssues = Get-DataLossIssues -CsvLimits $csvLimits -LosingIps $losingIps -RetentionItems $retentionItems -RetentionDays $retentionDays
             $issues = @($issues) + $lossIssues
+
+            # 通知の送信のスレッドが止まっていないかも、ここで見る。止まると障害が外部へ届かないのに、画面にも何も出ないため。
+            # 送り先の返事を待つ時間 (1 通で十数秒になることがある) を考え、2 分動きがなければ止まったとみなす。
+            # 通知の送信が止まっているので、外部への通知はしない (notify = $false)
+            if (($now - $syncHash.AlertDelivery.LastLoopUtc).TotalSeconds -gt 120) {
+                $issues = @($issues) + @(@{
+                        kind     = "alert-sender-stopped"
+                        severity = "critical"
+                        title    = "障害の通知"
+                        message  = "障害の通知を送る処理が止まっています。監視は続いていますが、Webhook とメールは届きません。監視を再起動してください。"
+                        notify   = $false
+                    })
+            }
 
             $syncHash.RecordingIssues = $issues
 
@@ -4225,6 +4319,14 @@ try {
     $syncHash.Listener = $listener
     Write-Host "Network Monitor Server running at http://localhost:$port/" -ForegroundColor Green
     Write-Host "Press [Enter] to stop and save logs." -ForegroundColor Yellow
+    # 監視画面 (ブラウザー) を閉じるとどうなるかは設定で変わるので、起動のたびに、今の動きを黒い画面に出す
+    if ($syncHash.AutoShutdownOnDisconnect) {
+        Write-Host "監視画面 (ブラウザー) を閉じると、約 10 秒後に監視も終わります。" -ForegroundColor Yellow
+    }
+    else {
+        Write-Host "監視画面 (ブラウザー) を閉じても、監視は続きます。終えるときは、この黒い画面で Enter キーを押してください。" -ForegroundColor Yellow
+        Write-Host "監視画面を開き直すときは、Start-Monitor.bat をダブルクリックしてください。" -ForegroundColor Yellow
+    }
 }
 catch {
     Write-Host "Failed to start HTTP listener: $($_.Exception.Message)" -ForegroundColor Red
@@ -4242,7 +4344,30 @@ $keyRunspace.SessionStateProxy.SetVariable("syncHash", $syncHash)
 $keyRunspace.SessionStateProxy.SetVariable("ListenerRef", $listener)
 
 $keyScript = {
-    $initialStartupTime = [DateTime]::UtcNow
+    # 黒い画面に 1 行出す (必要なら debug.log にも残す)
+    # 入力: $Text = 出す文、$ToLog = debug.log にも残すか  結果: なし (書けなくても監視には影響させない)
+    # なぜ Write-Host ではないか: このスレッドは黒い画面とつながっていないので、Write-Host では何も出ない。
+    #   以前は終わった理由を Write-Host で書いていたので、監視が終わっても、どこにも理由が残っていなかった
+    $writeNotice = {
+        param([string]$Text, [bool]$ToLog = $false)
+        try { [System.Console]::WriteLine($Text) } catch {}
+        if ($ToLog) {
+            try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] [SHUTDOWN] $Text`r`n", [System.Text.Encoding]::UTF8) } catch {}
+        }
+    }
+
+    # 黒い画面が × で閉じられたときに、記録を保存してから終われるようにする (しくみは ConsoleGuard.psm1 の説明を参照)
+    # 用意できなくても監視は続ける (× で閉じたときに、最後の記録と報告書が残らないだけ)。気づけるように debug.log に残す
+    $hasConsoleGuard = $false
+    try {
+        Import-Module (Join-Path $syncHash.PSScriptRoot "modules\core\ConsoleGuard.psm1") -DisableNameChecking -ErrorAction Stop
+        $hasConsoleGuard = Install-ConsoleCloseGuard
+    }
+    catch {
+        try { [System.IO.File]::AppendAllText((Join-Path $syncHash.PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] [WARNING] 黒い画面を × で閉じたときの保存を用意できませんでした: $($_.Exception.Message)`r`n", [System.Text.Encoding]::UTF8) } catch {}
+    }
+
+    $stopReason = ""   # 監視を終える理由。黒い画面と debug.log に残し、「なぜ終わったか」をあとから調べられるようにする
     # iperf3 の計測中か。計測の終わりに届くサーバー側のログを失わないよう、ブラウザを閉じたことによる終了を計測の完了まで待つ
     # DeadlineUtc を過ぎたら計測中とみなさない (iperf3 が応答しなくなっても、サーバーが止まれなくならないようにするため)
     $isIperfMeasuring = {
@@ -4254,6 +4379,13 @@ $keyScript = {
     $enterPressedOnce = $false     # Enter キーを押して、計測の完了を待っているか
     $waitedForIperf = $false       # 「監視終了」ボタンの終了で、計測の完了を待っていたか
     while ($true) {
+        # 0. 黒い画面が × で閉じられた。Windows に約 5 秒で止められるので、ほかの確認より先に調べる
+        if ($hasConsoleGuard -and (Test-ConsoleClosing)) {
+            $syncHash.ConsoleClosing = $true
+            $stopReason = "黒い画面が閉じられたので、記録を保存して監視を終わります。"
+            break
+        }
+
         # 1. Console key detection (if console handle is available)
         try {
             if ([System.Console]::KeyAvailable) {
@@ -4262,10 +4394,10 @@ $keyScript = {
                     # UDP の計測中は、1 回目は完了を待つ。急ぐときのために、2 回目はすぐに終了する
                     if ((& $isUdpMeasuring) -and -not $enterPressedOnce) {
                         $enterPressedOnce = $true
-                        Write-Host "[Enter] key pressed. Waiting for the UDP measurement to save the server-side log. Press Enter again to stop now." -ForegroundColor Yellow
+                        & $writeNotice "Enter キーが押されました。UDP の計測が終わるのを待っています (相手側のログを保存するため)。すぐに終えるときは、もう一度 Enter キーを押してください。"
                     }
                     else {
-                        Write-Host "[Enter] key pressed. Shutting down server gracefully..." -ForegroundColor Yellow
+                        $stopReason = "黒い画面で Enter キーが押されたので、記録を保存して監視を終わります。"
                         break
                     }
                 }
@@ -4274,7 +4406,7 @@ $keyScript = {
         catch { }
 
         if ($enterPressedOnce -and -not (& $isUdpMeasuring)) {
-            Write-Host "UDP measurement finished. Shutting down server gracefully..." -ForegroundColor Yellow
+            $stopReason = "Enter キーが押され、UDP の計測も終わったので、記録を保存して監視を終わります。"
             break
         }
 
@@ -4291,20 +4423,32 @@ $keyScript = {
                 $syncHash.PendingShutdownTime = [DateTime]::UtcNow.AddSeconds(15)
             }
             else {
-                Write-Host "Browser shutdown signal received. Shutting down server gracefully..." -ForegroundColor Yellow
+                $stopReason = if ($syncHash.PendingShutdownForced) { "画面の「監視終了＆報告書」で、監視の終了が指示されました。" }
+                else { "監視画面 (ブラウザー) が閉じられたので、記録を保存して監視を終わります (左のメニューの「画面を閉じても監視を続ける」が OFF のため)。" }
                 break
             }
         }
 
-        # 3. Client heartbeat & disconnect detection (Auto-shutdown when browser closed)
-        #    タイムアウトを20秒に設定: F5リロードやWi-Fi→有線切替による瞬断（通常3〜10秒）での誤終了を防ぐ
-        if ($syncHash.AutoShutdownOnDisconnect -ne $false) {
+        # 2b. 監視を続ける設定で、画面が閉じられた: 黒い画面に、続いていることと、終え方・開き直し方を出す
+        #     再読み込み (F5) でも「閉じた」合図が届くので、10 秒待っても画面が戻らないときだけ出す (戻ると受付のループが $null に戻す)
+        $screenClosedUtc = $syncHash.ScreenClosedUtc
+        if ($null -ne $screenClosedUtc -and ([DateTime]::UtcNow - $screenClosedUtc).TotalSeconds -ge 10) {
+            $syncHash.ScreenClosedUtc = $null
+            & $writeNotice ""
+            & $writeNotice "【お知らせ】監視画面 (ブラウザー) が閉じられました。監視は続いています ($((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')))。"
+            & $writeNotice "  画面を開き直すとき: Start-Monitor.bat をダブルクリックしてください。"
+            & $writeNotice "  監視を終えるとき  : この黒い画面で Enter キーを押してください。"
+        }
+
+        # 3. 「画面を閉じたら終わる」設定のとき: 画面からの通信が途絶えたまま HeartbeatTimeoutSec を過ぎたら終わる
+        #    (ブラウザーが落ちたときなど、閉じた合図が届かなかった場合の備え)
+        if ($syncHash.AutoShutdownOnDisconnect -eq $true) {
             $timeoutSec = if ($syncHash.HeartbeatTimeoutSec) { [int]$syncHash.HeartbeatTimeoutSec } else { 600 }
             
             if ($syncHash.HasClientConnected) {
                 $timeSinceLastActivity = ([DateTime]::UtcNow - $syncHash.LastClientActivity).TotalSeconds
                 if ($timeSinceLastActivity -gt $timeoutSec -and -not (& $isIperfMeasuring)) {
-                    Write-Host "Browser disconnected ($([int]$timeSinceLastActivity)s since last heartbeat). Automatically saving logs and shutting down..." -ForegroundColor Yellow
+                    $stopReason = "監視画面 (ブラウザー) からの通信が $([int]$timeSinceLastActivity) 秒間ないので、記録を保存して監視を終わります (左のメニューの「画面を閉じても監視を続ける」が OFF のため)。"
                     break
                 }
             }
@@ -4313,6 +4457,7 @@ $keyScript = {
         [System.Threading.Thread]::Sleep(200)
     }
 
+    & $writeNotice $stopReason $true
     $syncHash.Shutdown = $true
     try { $ListenerRef.Stop() } catch {}
 }
@@ -4439,6 +4584,7 @@ try {
         }
 
         if ($isBrowserActivity -and $urlPath -ne "/api/shutdown") {
+            $syncHash.ScreenClosedUtc = $null   # 画面が開いている (再読み込みや、別のタブが残っているときも含む)
             if ($syncHash.PendingShutdown -and -not $syncHash.PendingShutdownForced) {
                 $syncHash.PendingShutdown = $false
                 Write-Host "Shutdown cancelled (client reconnected/active)." -ForegroundColor Green
@@ -4560,16 +4706,41 @@ finally {
         Write-Host "Stopping server..." -ForegroundColor Yellow
     }
 
+    # 黒い画面が × で閉じられたときは、Windows に約 5 秒で止められる。記録の保存を先に済ませるため、
+    # 通知の送信を待つ・記録に関係のないスレッドを閉じる・古い記録を削除する、の 3 つを飛ばす
+    # (スレッドはプログラムが終わると一緒に止まる。古い記録の削除は、次の起動のときにも行われる)
+    $isConsoleClosing = [bool]$syncHash.ConsoleClosing
+
     # Stop and close the background runspaces first to ensure no concurrent writes
     if ($null -ne $runspace) { try { $runspace.Close(); $runspace.Dispose() } catch {} }
+    # 通知の送信のスレッドが、残りの通知を送ってみるのを待つ (最大 10 秒。送り先が不通のときに、終了が長引かないようにするため)
+    if ($null -ne $alertPipeline -and -not $isConsoleClosing) {
+        $alertWaitUntil = [DateTime]::UtcNow.AddSeconds(10)
+        while ($alertPipeline.PipelineStateInfo.State -eq "Running" -and [DateTime]::UtcNow -lt $alertWaitUntil) { Start-Sleep -Milliseconds 100 }
+    }
     if ($null -ne $diskWriterRunspace) { try { $diskWriterRunspace.Close(); $diskWriterRunspace.Dispose() } catch {} }
-    if ($null -ne $recordingRunspace) { try { $recordingRunspace.Close(); $recordingRunspace.Dispose() } catch {} }
-    if ($null -ne $trapRunspace) { try { $trapRunspace.Close(); $trapRunspace.Dispose() } catch {} }
-    if ($null -ne $obrRunspace) { try { $obrRunspace.Close(); $obrRunspace.Dispose() } catch {} }
-    if ($null -ne $snmpRunspace) { try { $snmpRunspace.Close(); $snmpRunspace.Dispose() } catch {} }
-    if ($null -ne $macRunspace) { try { $macRunspace.Close(); $macRunspace.Dispose() } catch {} }
-    if ($null -ne $snmpDetailRunspace) { try { $snmpDetailRunspace.Close(); $snmpDetailRunspace.Dispose() } catch {} }
-    if ($null -ne $asyncWorkerPool) { try { $asyncWorkerPool.Close(); $asyncWorkerPool.Dispose() } catch {} }
+    # 記録に関係のないスレッド。応答のない機器を待っている途中だと、閉じるのに数秒かかることがある
+    if (-not $isConsoleClosing) {
+        if ($null -ne $alertRunspace) { try { $alertRunspace.Close(); $alertRunspace.Dispose() } catch {} }
+        if ($null -ne $recordingRunspace) { try { $recordingRunspace.Close(); $recordingRunspace.Dispose() } catch {} }
+        if ($null -ne $trapRunspace) { try { $trapRunspace.Close(); $trapRunspace.Dispose() } catch {} }
+        if ($null -ne $obrRunspace) { try { $obrRunspace.Close(); $obrRunspace.Dispose() } catch {} }
+        if ($null -ne $snmpRunspace) { try { $snmpRunspace.Close(); $snmpRunspace.Dispose() } catch {} }
+        if ($null -ne $macRunspace) { try { $macRunspace.Close(); $macRunspace.Dispose() } catch {} }
+        if ($null -ne $snmpDetailRunspace) { try { $snmpDetailRunspace.Close(); $snmpDetailRunspace.Dispose() } catch {} }
+        if ($null -ne $asyncWorkerPool) { try { $asyncWorkerPool.Close(); $asyncWorkerPool.Dispose() } catch {} }
+    }
+
+    # 正しく終了したので、通知の状態のファイルを消す (次の起動では、止まっている機器を改めて通知するため)。
+    # 送れずに残った通知があれば、失われることを debug.log に残す
+    $unsentAlerts = @($syncHash.AlertDelivery.Queue.ToArray())
+    if ($unsentAlerts.Count -gt 0) {
+        $unsentText = ($unsentAlerts | Select-Object -First 20 | ForEach-Object { "$($_.channel):$($_.eventType) $($_.deviceName) $($_.occurredAt)" }) -join " / "
+        try { [System.IO.File]::AppendAllText((Join-Path $PSScriptRoot "debug.log"), "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] [ALERT] 送れないまま終了した通知が $($unsentAlerts.Count) 件あります: $unsentText`r`n", [System.Text.Encoding]::UTF8) } catch {}
+    }
+    foreach ($alertFile in @($alertStatePath, "$alertStatePath.tmp")) {
+        try { if ([System.IO.File]::Exists($alertFile)) { [System.IO.File]::Delete($alertFile) } } catch {}
+    }
 
     # 終了時に、まだ書き込んでいない OBR の無線状態の履歴を保存する
     if ($syncHash.ObrHistoryQueue.Count -gt 0) {
@@ -4732,7 +4903,7 @@ $devices = $syncHash.Devices
     }
 
     # Auto-purge old reports exceeding retention days on server shutdown
-    if ($syncHash.LogRetentionDays -gt 0) {
+    if ($syncHash.LogRetentionDays -gt 0 -and -not $isConsoleClosing) {
         try {
             Invoke-PurgeOldReports -reportsDirectory $ReportsDir -retentionDays $syncHash.LogRetentionDays -activeSessionDir $syncHash.SessionDir | Out-Null
         }
@@ -4745,6 +4916,9 @@ $devices = $syncHash.Devices
     if ($null -ne $syncHash.IperfState.Process -and -not $syncHash.IperfState.Process.HasExited) {
         try { $syncHash.IperfState.Process.Kill() } catch {}
     }
+
+    # ここまでで保存は済んだので、× で閉じられたときに待たせていた Windows に返事を返す (直後にプログラムが終わる)
+    try { Complete-ConsoleClose } catch {}
 
     if ($null -ne $listener) { try { $listener.Stop(); $listener.Close() } catch {} }
     if ($null -ne $syslogRunspace) { try { $syslogRunspace.Close(); $syslogRunspace.Dispose() } catch {} }

@@ -202,6 +202,50 @@ function Get-ChartTimeAxis {
     return $positions.ToArray()
 }
 
+function Get-CsvBodyLines {
+    <#
+    .SYNOPSIS
+        監視記録の CSV の全行から、記録の部分 (見出しと測定の行) だけを取り出します。
+    .PARAMETER Lines
+        CSV の全行 (ファイルを読んだままの配列)。
+    .OUTPUTS
+        記録の部分の行の配列。先頭の空行は除き、そのあとの最初の「空行」か「---」の行から後ろ (終了時のまとめ) は含みません。
+    .NOTES
+        【なぜ 1 行ずつ調べないのか】
+        0.1 秒監視を 2 日続けると、1 台で約 150 万行になります。PowerShell 7 は、.NET の命令 (文字列の StartsWith や
+        一覧の Add など) を呼ぶたびに約 14 マイクロ秒かかるため (5.1 の数十倍)、1 行ずつ調べると 1 台あたり約 50 秒かかり、
+        その間サーバー全体が止まっていました。
+        【なぜこの方法か】5.1 と 7 の両方で速い書き方を測って選びました (1 台分 110MB の記録での時間)。
+          1 行ずつ命令を呼ぶ: 5.1 は約 2 秒、7 は約 49 秒 ／ 全部の行に -match: 5.1 は約 9 秒、7 は約 2 秒
+          全文を 1 つの文字列にして IndexOf で探す: 5.1 は約 3 秒、7 は約 14 秒 (7 は、命令に渡す文字が長いほど遅い)
+        測定の行は必ず「"」で始まるので、全部の行に -notlike を 1 回だけ使って「"」で始まらない行 (見出し・空行・
+        「---」・終了時のまとめ) に絞り、その数行だけを詳しく調べます。
+        【変更するときの注意】全行をくり返す foreach の中に、命令の呼び出しを書かないでください。
+    #>
+    param([string[]]$Lines)
+    if ($null -eq $Lines -or $Lines.Length -eq 0) { return , ([string[]]@()) }
+    # 先頭の空行と「---」の行を飛ばす (ふつうは 0 行なので、ここは 1 行ずつでよい)
+    $first = 0
+    while ($first -lt $Lines.Length -and $Lines[$first] -match '^\s*$|^---') { $first++ }
+    if ($first -ge $Lines.Length) { return , ([string[]]@()) }
+
+    # 記録の終わりを探す。絞り込みでは行の「中身」しかわからないので、終わりの印になる行の最初の位置を調べ、いちばん前を使う
+    $marks = @{}
+    foreach ($line in ($Lines -notlike '"*')) {
+        if ($line -match '^\s*$|^---') { $marks[$line] = $true }
+    }
+    $end = $Lines.Length
+    foreach ($mark in $marks.Keys) {
+        $at = [System.Array]::IndexOf($Lines, $mark, $first)
+        if ($at -ge 0 -and $at -lt $end) { $end = $at }
+    }
+    if ($first -eq 0 -and $end -eq $Lines.Length) { return , $Lines }
+    $body = [string[]]::new($end - $first)
+    [System.Array]::Copy($Lines, $first, $body, 0, $body.Length)
+    # 先頭の「,」は、配列を配列のまま返すための書き方
+    return , $body
+}
+
 function Update-RollupCache {
     <#
     .SYNOPSIS
@@ -510,22 +554,16 @@ function Generate-SessionReportHtml {
 
                 $validLines = [System.Collections.Generic.List[string]]::new(8192)
                 foreach ($segPath in $csvSegmentPaths) {
-                    $rawLines = [System.IO.File]::ReadAllLines($segPath, [System.Text.Encoding]::GetEncoding(932))
-                    $isFirstNonEmptyInSeg = $true
-                    foreach ($line in $rawLines) {
-                        if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith("---")) {
-                            if (-not $isFirstNonEmptyInSeg) { break }
-                            continue
-                        }
-                        if ($isFirstNonEmptyInSeg) {
-                            $isFirstNonEmptyInSeg = $false
-                            # 2ファイル目以降のヘッダー行はスキップ
-                            if ($validLines.Count -gt 0 -and ($line -match 'タイムスタンプ|Timestamp')) {
-                                continue
-                            }
-                        }
-                        $validLines.Add($line)
+                    $segLines = Get-CsvBodyLines -Lines ([System.IO.File]::ReadAllLines($segPath, [System.Text.Encoding]::GetEncoding(932)))
+                    if ($segLines.Length -eq 0) { continue }
+                    # 2ファイル目以降のヘッダー行はスキップ
+                    if ($validLines.Count -gt 0 -and ($segLines[0] -match 'タイムスタンプ|Timestamp')) {
+                        if ($segLines.Length -eq 1) { continue }
+                        $withoutHeader = [string[]]::new($segLines.Length - 1)
+                        [System.Array]::Copy($segLines, 1, $withoutHeader, 0, $withoutHeader.Length)
+                        $segLines = $withoutHeader
                     }
+                    $validLines.AddRange([string[]]$segLines)
                 }
                 if ($validLines.Count -gt 1) {
                     # ConvertFrom-Csv の前に生テキスト行を最大1,200件へ間引くことで O(N^2) 遅延を完全に防止
@@ -1515,4 +1553,4 @@ function Safe-ExportCsv {
     }
 }
 
-Export-ModuleMember -Function Clean-IperfLogLines, Purge-OldReports, Invoke-PurgeOldReports, Get-ChartTimeAxis, Update-RollupCache, Generate-SessionReportHtml, Safe-ExportCsv
+Export-ModuleMember -Function Clean-IperfLogLines, Purge-OldReports, Invoke-PurgeOldReports, Get-ChartTimeAxis, Get-CsvBodyLines, Update-RollupCache, Generate-SessionReportHtml, Safe-ExportCsv
