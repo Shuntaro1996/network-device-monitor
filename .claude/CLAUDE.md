@@ -22,7 +22,7 @@ Windows 専用のネットワーク機器監視ツール。PowerShell 製の HTT
   - モジュールを別のフォルダへ移すときは、読み込み先（Server.ps1・api・tools・テスト）に加えて、自分の場所を基準にほかのフォルダを探している部分も直す。該当するのは ConfigStore・Prerequisites・SnmpService・AlertManager・AppRunspace と `tools/Ensure-Utf8Bom.ps1`。同じ名前のモジュールを別のフォルダに置かないこと（AppRunspace は名前で探す）。
   - Runspace 内では関数が見えないため、各スクリプトブロックで明示的に `Import-Module` するか、`$iss` に登録する。
 - `system/public/`：`index.html` / `app.js`（約 8,800 行）/ `style.css`。vis-network と Chart.js は同梱のファイルを使い、npm は使わない。
-- 設定ファイルは `system/config.json` と `system/devices.json`。社内の機器情報が入るので git の管理対象外で、形式の見本は `system/devices.example.json`。パスワードは DPAPI で暗号化して保存する。実行時の生成物は `Reports/` に出力され、git の管理対象外。
+- 設定ファイルは `system/config.json` と `system/devices.json`。社内の機器情報が入るので git の管理対象外で、形式の見本は `system/config.example.json` と `system/devices.example.json`（初回はファイルが無くても既定値で起動する。SPECIFICATION.md §2.2.1）。パスワードは DPAPI で暗号化して保存する。実行時の生成物は `Reports/` に出力され、git の管理対象外。
 
 ## テスト
 

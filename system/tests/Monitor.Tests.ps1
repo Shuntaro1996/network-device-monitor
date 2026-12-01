@@ -813,6 +813,66 @@ Describe "10. トポロジー描画強化・UIアセット整合性検証" {
         $first.ip | Should Not BeNullOrEmpty
     }
 
+    # ── 設定ファイルの見本 (config.example.json / devices.example.json) ──────────────
+    # 目的: 見本は git に入れて公開するファイルなので、
+    #   ① 実在の機器のアドレスやパスワードが紛れ込んでいないこと
+    #   ② サーバーが実際に読む項目名とずれていないこと (名前を間違えた項目は黙って無視され、見本どおりに書いても効かない)
+    #   ③ 本物の config.json / devices.json が .gitignore で git の管理対象外になっていること
+    #   を確かめる。
+    # 変更するときの注意: config.json に項目を増やしたときは、見本に足すかどうかを決める。
+    #   見本に足す項目は、Server.ps1 の Import-ConfigToSyncHash で読み、New-ConfigSaveObject で書くものだけにする。
+    It "config.example.json が有効な JSON で、サーバーが読み書きする項目だけが入っていること" {
+        $configExamplePath = Join-Path $projectRoot "system\config.example.json"
+        (Test-Path $configExamplePath) | Should Be $true
+        $cfg = [System.IO.File]::ReadAllText($configExamplePath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        $keys = @($cfg.PSObject.Properties | ForEach-Object { $_.Name })
+        $keys.Count | Should BeGreaterThan 0
+
+        # Server.ps1 の本文から、起動時に読む項目 ($savedConfig.名前) と、保存のときに書く項目 (New-ConfigSaveObject の中の「名前 = $syncHash.～」) を集める
+        $serverText = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\Server.ps1"), [System.Text.Encoding]::UTF8)
+        $readKeys = @([regex]::Matches($serverText, '\$savedConfig\.(\w+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+        $saveBlock = [regex]::Match($serverText, '(?s)function New-ConfigSaveObject \{(.*?)\r?\n\}').Groups[1].Value
+        $writeKeys = @([regex]::Matches($saveBlock, '(?m)^\s+(\w+)\s+=\s+(?:@\()?\$syncHash\.') | ForEach-Object { $_.Groups[1].Value })
+        $readKeys.Count | Should BeGreaterThan 0
+        $writeKeys.Count | Should BeGreaterThan 0
+        foreach ($k in $keys) {
+            ($readKeys -ccontains $k) | Should Be $true
+            ($writeKeys -ccontains $k) | Should Be $true
+        }
+    }
+
+    It "config.example.json にパスワードや送り先などの実際の値が入っていないこと" {
+        $cfg = [System.IO.File]::ReadAllText((Join-Path $projectRoot "system\config.example.json"), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        # パスワードは画面から入れて暗号化して保存するものなので、見本には項目ごと置かない
+        ($null -eq $cfg.PSObject.Properties['smtpPass']) | Should Be $true
+        # 送り先やアカウントは空にしておく (見本のまま使ったときに、知らない宛先へ通知が飛ばないように)
+        foreach ($name in @('webhookUrl', 'smtpHost', 'smtpUser', 'smtpFrom', 'smtpTo', 'highFreqTargetIps')) {
+            [string]$cfg.$name | Should Be ""
+        }
+        $cfg.emailEnabled | Should Be $false
+        $cfg.webhookEnabled | Should Be $false
+    }
+
+    It "devices.example.json のアドレスが説明用のアドレス (実在しない範囲) だけであること" {
+        $json = @([System.IO.File]::ReadAllText((Join-Path $projectRoot "system\devices.example.json"), [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
+        foreach ($d in $json) {
+            # 192.0.2.0/24・198.51.100.0/24・203.0.113.0/24 は説明用 (RFC 5737) で、実在の機器には使われない
+            ([string]$d.ip) | Should Match '^(192\.0\.2|198\.51\.100|203\.0\.113)\.\d{1,3}$'
+            # パスワード類は見本に入れない (暗号化された値も、作った PC でしか読めないので意味がない)
+            foreach ($p in $d.PSObject.Properties) {
+                if ($p.Name -match 'pass|secret|key') { [string]$p.Value | Should Be "" }
+            }
+        }
+    }
+
+    It ".gitignore が本物の config.json と devices.json を git の管理対象外にしていること" {
+        $ignoreLines = @([System.IO.File]::ReadAllLines((Join-Path $projectRoot ".gitignore"), [System.Text.Encoding]::UTF8) | ForEach-Object { $_.Trim() })
+        ($ignoreLines -contains "system/config.json") | Should Be $true
+        ($ignoreLines -contains "system/devices.json") | Should Be $true
+        # 見本のほうは除外しない (除外すると、取得した直後に見本が無くなる)
+        @($ignoreLines | Where-Object { $_ -match 'example' }).Count | Should Be 0
+    }
+
     It "index.html に階層ツリー整列・シアターモード・アニメーションFX切替ボタンが存在すること" {
         $htmlPath = Join-Path $projectRoot "system\public\index.html"
         (Test-Path $htmlPath) | Should Be $true
