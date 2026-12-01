@@ -28,12 +28,14 @@
 #   API の処理 : system\api の機能ごとのファイルにある。起動時に読み込み、Register-ApiRoute で登録する
 #     (探すときは system\api の中で「"/api/config"」のように検索する)
 #     Devices.ps1       : 機器の一覧・登録・編集・削除・並べ替え・一括操作、全機器の状態 (/api/devices, /api/device, /api/status など)
+#     Hubs.ps1          : IP のない機器 (スイッチングハブ・PoE ハブ) の登録・編集・削除 (/api/hub, /api/hub/edit, /api/hub/delete)
 #     DeviceRemote.ps1  : リモート操作とログの取得、機器の設定のバックアップ (/api/device/remote-exec, /api/config-backup/* など)
 #     DeviceSnmp.ps1    : SNMP で取得する機器の詳細 (/api/device/snmp-details)
 #     Settings.ps1      : 設定の読み書き・書き出し・取り込み、通知のテスト、控えからの復元 (/api/config*, /api/snapshots/* など)
 #     NetworkTools.ps1  : 経路の調査・機器の探索・Web の応答確認 (/api/mtr, /api/traceroute, /api/scan, /api/web-check)
 #     Iperf.ps1         : 帯域の計測と iperf3 サーバー (/api/iperf*)
 #     History.ps1       : 履歴・OBR の無線履歴・期間の比較・点検報告書・Syslog・操作履歴
+#     Ntp.ps1           : この PC の NTP サーバーの状態の読み取り (/api/ntp/status。設定の変更は tools\Set-NtpServer.ps1 だけ)
 #     SystemControl.ps1 : 生存確認・終了・古い記録の削除・動作に必要なものの確認 (/api/heartbeat, /api/shutdown, /api/health, /api/system/*)
 #
 # 【変更するときの注意】

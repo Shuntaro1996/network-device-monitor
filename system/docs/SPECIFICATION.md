@@ -657,6 +657,7 @@ Ping監視Runspace（`$pingScript`）内で、約10秒周期でOSの近隣キャ
   | `NetworkTools.ps1` | MTR・traceroute・機器の探索・Web の応答確認 |
   | `Iperf.ps1` | iperf3 による帯域の計測と iperf3 サーバー |
   | `History.ps1` | 監視の履歴・OBR の無線履歴・期間の比較・点検報告書・Syslog・操作履歴 |
+  | `Ntp.ps1` | この PC の NTP サーバー（Windows Time サービス）の状態の読み取り（設定の変更は `tools\Set-NtpServer.ps1` だけ） |
   | `SystemControl.ps1` | 生存確認・終了・古い記録の削除・動作に必要なものの確認 |
 
   処理は受付のループと同じスコープで実行される（`. $handler`）。そのため `$request` / `$response` / `$syncHash` などをそのまま使え、`continue` で次の要求へ進む。`api` のファイルの中では `$PSScriptRoot` が `system/api` になるので、`system` フォルダは `$ServerRoot` で参照する。
