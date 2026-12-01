@@ -123,7 +123,8 @@ NetworkDeviceMonitor/
 │   ├── api/                           # 画面から呼ばれる API の処理（機器・リモート操作・設定・iperf3・履歴など機能ごとのファイル）
 │   ├── config.json                    # システム全体設定ファイル（Git の管理対象外）
 │   ├── devices.json                   # 監視対象デバイス設定ファイル（社内の機器情報が入るので Git の管理対象外）
-│   ├── devices.example.json           # devices.json の形式の見本
+│   ├── config.example.json            # config.json の形式の見本（既定値。送り先・パスワードは空）
+│   ├── devices.example.json           # devices.json の形式の見本（説明用のアドレス）
 │   ├── tools/                         # 起動前の点検と補助のスクリプト
 │   │   ├── Check-Prerequisites.ps1    # 前提モジュール自動検査・インストール
 │   │   ├── Ensure-Utf8Bom.ps1         # PowerShell 5.1 文字化け防止（UTF-8 BOM）検証ツール
@@ -233,6 +234,18 @@ NetworkDeviceMonitor/
 
 > **💡 選択プロンプトの自動進行について**:
 > システム起動時やセットアップ確認時の選択肢プロンプトは、運用ルールに基づき原則として「4」を選択したものとしてスムーズに自動進行します。
+
+### 設定ファイル（初回起動）
+設定（`system/config.json`）と機器の一覧（`system/devices.json`）は、社内のアドレスや通知の送り先が入るので Git の管理対象外です。取得した直後はありませんが、**そのまま起動して問題ありません**。設定は既定値、機器は 0 台で始まり、画面で設定を保存したり機器を登録したりしたときに作られます。
+
+手で書いて用意したいときは、見本をコピーしてから書き換えます。
+```powershell
+Copy-Item system\config.example.json system\config.json
+Copy-Item system\devices.example.json system\devices.json
+```
+* 見本の機器（`192.0.2.1`）は説明用の実在しないアドレスです。自分の機器に書き換えてください。
+* パスワードは見本に書かず、起動してから画面で入れてください（保存するときに暗号化されます）。
+* 項目の意味は [SPECIFICATION.md の 2.1・2.2・2.2.1](../system/docs/SPECIFICATION.md#221-設定ファイルの見本と初回起動) にあります。
 
 ---
 

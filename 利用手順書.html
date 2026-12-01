@@ -149,7 +149,8 @@ li { margin: 4px 0; }
 └── system/                    # ツールの本体
     ├── Server.ps1             # 監視サーバー
     ├── Watchdog.ps1           # サーバーの見張りと自動再起動
-    ├── config.json / devices.json  # 設定と機器一覧（自動保存）
+    ├── config.json / devices.json  # 設定と機器一覧（自動保存。はじめは無くても大丈夫）
+    ├── config.example.json / devices.example.json  # 設定と機器一覧の見本
     ├── backups/               # 設定と機器一覧の自動スナップショット（それぞれ最新 5 世代）
     ├── api/ modules/ public/  # サーバーと画面の部品
     ├── tools/                 # 補助のスクリプト
@@ -175,6 +176,7 @@ li { margin: 4px 0; }
 </ol>
 <blockquote>
 <p><strong>💡 ヒント</strong>: 登録済みの機器と設定（表示位置・閾値・通知など）は自動で読み込まれます。</p>
+<p><strong>💡 はじめて起動するとき</strong>: 取得した直後は、設定ファイル（<code>system\config.json</code>）と機器の一覧（<code>system\devices.json</code>）がありません（社内のアドレスや通知の送り先が入るので、GitHub には置いていません）。そのまま起動して大丈夫です。設定は初期値、機器は 0 台で始まり、画面で設定を保存したり機器を登録したりしたときに、ファイルが自動で作られます。ファイルを手で書いて用意したいときは、見本の <code>system\config.example.json</code> と <code>system\devices.example.json</code> をコピーし、名前の <code>.example</code> を消してから書き換えてください。見本の機器（<code>192.0.2.1</code>）は説明用の実在しないアドレスです。パスワードは見本に書かず、起動してから画面で入れてください（保存するときに暗号化されます）。</p>
 <p><strong>💡 PowerShell のバージョン</strong>: Windows に最初から入っている Windows PowerShell 5.1 で起動します。PowerShell 7 でも同じように動きます。<code>Start-Monitor.bat</code> は 5.1 を使い、5.1 が使えない PC では PowerShell 7 で起動します（PowerShell 7 が入っている PC でも、ふだんは 5.1 で起動します）。5.1 で入れた SNMP モジュールも、7 で入れた SNMP モジュールも、どちらで起動しても使えます。</p>
 </blockquote>
 <h3 id="終了手順">終了手順</h3>

@@ -15,6 +15,7 @@
 2. [データモデルと設定ファイル仕様](#2-データモデルと設定ファイル仕様)
    - [2.1 devices.json スキーマ定義](#21-devicesjson-スキーマ定義)
    - [2.2 config.json スキーマ定義](#22-configjson-スキーマ定義)
+   - [2.2.1 設定ファイルの見本と初回起動](#221-設定ファイルの見本と初回起動)
    - [2.3 $syncHash インメモリデータ構造](#23-synchash-インメモリデータ構造)
    - [2.4 出力ログ・CSV仕様](#24-出力ログcsv仕様)
 3. [コア監視・計測エンジン仕様](#3-コア監視計測エンジン仕様)
@@ -308,37 +309,44 @@ flowchart LR
 ---
 
 ### 2.2 config.json スキーマ定義
-監視エンジンの動作パラメータ（`system/config.json`）のスキーマ定義です。
+監視エンジンの動作パラメータ（`system/config.json`）のスキーマ定義です。項目名は `Server.ps1` の `Import-ConfigToSyncHash`（読み込み）と `New-ConfigSaveObject`（保存）にそろえています。書いていない項目は既定値（`Server.ps1` の `$syncHash` の初期化）で動きます。
 
 ```json
 {
   "pollInterval": 1000,
-  "pingDataSize": 32,
+  "pingDataSize": 1,
   "loggingEnabled": true,
-  "highFreqTargetIps": [],
+  "highFreqTargetIps": "",
   "outageThresh1Ms": 600,
   "outageThresh2Ms": 5000,
-  "latencyThreshMs": 50,
-  "packetLossThreshPct": 5.0,
-  "jitterThreshMs": 15.0,
+  "latencyThreshMs": 100,
+  "latencyWarningMs": 80,
+  "consecutiveFailThresh": 2,
+  "lossWarningThreshPercent": 5.0,
+  "jitterWarningThreshMs": 20.0,
   "logRetentionDays": 30,
   "webhookUrl": "https://hooks.slack.com/services/...",
   "webhookEnabled": false,
   "webhookOfflineOnly": true,
-  "smtpHost": "smtp.gmail.com",
+  "soundEnabled": true,
+  "soundVolume": 0.5,
+  "emailEnabled": false,
+  "smtpHost": "smtp.example.com",
   "smtpPort": 587,
   "smtpSsl": true,
   "smtpUser": "alerts@example.com",
-  "smtpPass": "********",
+  "smtpPass": "enc:...",
   "smtpFrom": "alerts@example.com",
   "smtpTo": "admin@example.com",
-  "emailEnabled": false,
-  "soundEnabled": true,
-  "soundVolume": 0.8,
   "syslogEnabled": true,
   "syslogPort": 514,
   "trapPort": 162,
+  "sslWarnDays": 30,
+  "uiMode": "detail",
+  "bwThreshMbps": 10.0,
+  "enableParentSuppression": true,
   "autoShutdownOnDisconnect": false,
+  "groupFrames": [ { "name": "ホーム", "x": 0.0, "y": 0.0, "w": 400.0, "h": 300.0 } ],
   "hubs": [
     { "id": "hub_3f2a9c1b7d4e5f60", "name": "1 番線 PoE ハブ", "kind": "poe", "ports": 8, "group": "ホーム",
       "connectedTo": "192.168.1.2", "memo": "ホーム端の盤内", "x": -190.0, "y": 0.0 }
@@ -346,11 +354,32 @@ flowchart LR
 }
 ```
 
+* **`smtpPass`**: 保存するときに DPAPI で暗号化し、`enc:...` の形で書く（§7.5）。平文で書いておいても読めるが、次に保存したときに暗号化される。
+* **`autoShutdownOnDisconnect`**: 画面か config.json で決めたときだけ書く。環境変数（`NETWORK_MONITOR_AUTOSHUTDOWN` など）で決めた値は書かない。
+* **`groupFrames`**: 構成図のグループの枠の位置と大きさ。画面で枠を動かすと書かれる。
 * **`hubs`**: 構成図に「通り道の機器」として載せる、IP アドレスのない機器（スイッチングハブ・PoE ハブ）の一覧（§5.6）。機器の一覧（`devices.json`）とは分けて、ここに保存する。
   * `id`: `hub_` + 16 けたの英数字（小文字）。形は `Test-HubId`（`PingEngine.psm1`）と画面の `isHubId` で確かめる。機器の `connectedTo` には、IP アドレスの代わりにこの `id` を書く（「`-`」を使わないのは、画面が線の名前 `edge-子-親` を「`-`」で分けて読むため）。
   * `name`（1〜100 文字。改行などの見えない文字は不可）、`kind`（`switch` = スイッチングハブ / `poe` = PoE ハブ / `poeplus` = PoE+ ハブ。`Test-HubKind` と画面の `HUB_KIND_LABELS`）、`ports`（ポート数 1〜256。`null` なら決めていない＝つなげる数に上限なし）、`group`、`connectedTo`（親の IP かハブの `id` を「,」区切りで 2 つまで）、`memo`（500 文字まで）、`x` / `y`（構成図の位置。未配置は `null`）。
   * 読み込むときは `ConvertTo-HubList`（`Server.ps1`）が確かめ、正しくない項目は黙って捨てる（id の形が違う・名前が空・同じ id の 2 件目・201 件目以降）。種類が分からなければ `switch`、ポート数が 1〜256 の整数でなければ `null`、使えないグループ名は「グループなし」、親は IP かハブの id の形のものだけ残す。つながっている数がポート数を超えていても直さない（画面で知らせる）。親が登録済みかどうかは確かめない（起動時は機器の一覧より先に設定を読むため。画面と見張りの処理は、見つからない親を無視する）。
   * なぜ機器の一覧と分けたか: Ping・SNMP・記録・レポートなど、ほぼすべての処理が IP アドレスで機器を見分けているため。分ければ見張りの処理はそのままで、構成図と親子のつながりだけがハブを知ればよい。CSV の取り込み（機器の一覧の入れ替え）でハブが消えないのも、この分け方による。設定のバックアップと設定の控えには一緒に入る。
+
+### 2.2.1 設定ファイルの見本と初回起動
+`config.json` と `devices.json` には社内のアドレス・機器名・通知の送り先・暗号化したパスワードが入るので、`.gitignore` で git の管理対象外にしている。代わりに、形式の見本を git に入れている。
+
+| 見本 | 本物 | 見本の中身 |
+|---|---|---|
+| `system/config.example.json` | `system/config.json` | 既定値と同じ値。通知の送り先・アカウントは空、`smtpPass` は項目ごと置かない |
+| `system/devices.example.json` | `system/devices.json` | 説明用のアドレス（`192.0.2.1`。RFC 5737 の実在しない範囲）の機器 1 台 |
+
+* **ファイルが無いとき**: サーバーはどちらのファイルも無くても起動する。`config.json` が無ければ既定値で動き、`devices.json` が無ければ機器 0 台で始まる。画面で設定を保存したり機器を登録したりすると、そのときに作られる。見本を自動でコピーすることはしない（見本の機器を本物の機器と取り違えて見張ったり、通知したりしないため）。
+* **手で用意するとき**: 見本をコピーして名前を変え、中身を書き換える。
+  ```powershell
+  Copy-Item system\config.example.json system\config.json
+  Copy-Item system\devices.example.json system\devices.json
+  ```
+  パスワードは見本に書かず、起動してから画面で入れる（保存のときに暗号化される）。`devices.json` を手で書くときは、ほかの PC で暗号化した `enc:...` の値は使えない（DPAPI は暗号化した Windows ユーザーでしか戻せない）。
+* **テストのとき**: `Run-Tests.ps1` は `devices.json` が無ければ、テストの間だけ `devices.example.json` を置いて、終わったら消す。`Run-InCopy.ps1` は本物の設定ファイルをコピーせずに動く。
+* **見本を守るテスト**: `tests/Monitor.Tests.ps1` の 10 で、見本の項目名がサーバーの読み書きする名前とずれていないこと、送り先やパスワードが入っていないこと、機器のアドレスが説明用の範囲だけであること、本物の 2 つのファイルが `.gitignore` に入っていることを確かめる。config.json に項目を増やしたときは、見本に足すかを決め、足すなら既定値と同じ値にする。
 
 ---
 
@@ -1196,7 +1225,8 @@ NetworkDeviceMonitor/
     │   └── PLAN.md / PROGRESS.md   # タスクと進捗の記録
     ├── config.json           # システム設定ファイル (Git の管理対象外)
     ├── devices.json          # 監視対象機器リスト (Git の管理対象外)
-    ├── devices.example.json  # devices.json の形式の見本
+    ├── config.example.json   # config.json の形式の見本 (既定値。§2.2.1)
+    ├── devices.example.json  # devices.json の形式の見本 (§2.2.1)
     ├── modules/              # 機能ごとのモジュール (役割ごとに 4 つのフォルダに分ける。読み込むときはフォルダ名まで書く)
     │   ├── core/             # 土台の部品: Common (下の部品をまとめて読み込む入口)・Secrets・AccessGuard・AppLog・
     │   │                     #   HttpResponse・ConfigStore・Prerequisites・AppRunspace・ConsoleGuard (黒い画面を閉じたときの保存)
